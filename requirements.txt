@@ -1,0 +1,11 @@
+kafka-python
+psycopg[binary]
+sqlalchemy
+fastapi
+uvicorn
+pydantic
+black
+ruff
+pytest
+mypy
+httpx

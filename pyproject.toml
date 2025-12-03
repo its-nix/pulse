@@ -1,0 +1,51 @@
+[project]
+name = "pdm-poc"
+version = "0.1.0"
+description = "Predictive Maintenance PoC"
+requires-python = ">=3.11"
+dependencies = [
+    "kafka-python",
+    "psycopg[binary]",
+    "sqlalchemy",
+    "fastapi",
+    "uvicorn",
+    "pydantic",
+]
+
+[project.optional-dependencies]
+dev = [
+  "black",
+  "ruff",
+  "pytest",
+  "mypy"
+]
+
+[tool.black]
+line-length = 100
+target-version = ["py311"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I"]
+ignore = []
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = false
+
+[build-system]
+requires = ["setuptools", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[dependency-groups]
+dev = [
+    "httpx>=0.28.1",
+]
+
+[tool.setuptools]
+packages = ["common", "services"]
