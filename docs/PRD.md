@@ -10,8 +10,8 @@ The PoC must:
 - Detect anomalies using simple, interpretable models (EWMA, later Isolation Forest).
 - Convert anomalies into prioritized alerts with human-readable messages.
 - Provide AI-style insights per alert (summary, likely cause, recommended action).
-- Notify operators via Telegram for high/critical alerts.
-- Expose a triage-first dashboard API and Web UI.
+- Notify operators via ThingsBoard (Mobile App/Email) for high/critical alerts.
+- Surface alert triage and detail views through ThingsBoard dashboards (via `thingsboard-bridge`).
 - Support a deterministic demo mode with scripted scenarios.
 
 Non-goals: full BMS protocol integration, multi-building support, advanced RUL models, complex RBAC, or edge deployment.
@@ -25,7 +25,7 @@ Non-goals: full BMS protocol integration, multi-building support, advanced RUL m
 - Monitors building systems.
 - Needs a prioritized view of active issues.
 - Needs clear, actionable recommendations.
-- Receives urgent alerts on Telegram.
+- Receives urgent alerts via ThingsBoard Mobile App.
 
 ### Facility Manager / Investor
 
@@ -124,35 +124,15 @@ Payload (JSON):
 
 - Handle basic retry and logging.
 
-### 3.7 Dashboard API (dashboard-api) and Web UI
+### 3.7 Operator Dashboards (ThingsBoard)
 
-Dashboard API endpoints (see `docs/API.md` for details):
-
-- `GET /alerts` — triage list of alerts.
-- `GET /alerts/{alertId}` — alert detail (alert + insight + sensor + trend + anomalies).
-- `PATCH /alerts/{alertId}` — update status (ACKNOWLEDGED, RESOLVED).
-- `GET /trends/{sensorId}` — time-series data.
-- `GET /overview` — system-level stats.
-- `POST /demo/start`, `POST /demo/reset` — control demo mode.
-
-Web UI (React/TypeScript under `web-ui/`):
-
-- Triage view:
-
-  - List of alerts with severity, message, system, location, timestamp.
-  - Filters by severity and system.
-
-- Alert detail view:
-
-  - AI insight.
-  - Trend chart(s).
-  - Sensor metadata.
-  - Anomalies overlay.
-  - Actions: acknowledge, resolve.
-
-- Demo controls:
-
-  - Start / reset demo mode.
+- ThingsBoard Community Edition is the sole operator UI for the PoC.
+- The `thingsboard-bridge` service forwards telemetry, creates alarms, and syncs AI insight attributes.
+- Dashboards (configured inside ThingsBoard) must provide:
+  - Triage table with severity/system/status filters, acknowledge/clear workflow, and alarm status mirroring alert lifecycle.
+  - Alert detail widgets that show sensor metadata, telemetry, anomaly overlays, and AI summaries.
+  - Demo controls (button or rule chain) that trigger the synthetic-generator `/demo/start` endpoint.
+- No custom FastAPI/React stack is maintained; older docs referencing `dashboard-api`/`web-ui` are obsolete.
 
 ---
 

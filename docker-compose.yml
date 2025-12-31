@@ -1,40 +1,146 @@
-version: "3.9"
 services:
   zookeeper:
     image: confluentinc/cp-zookeeper:7.6.0
     environment:
       ZOOKEEPER_CLIENT_PORT: 2181
+    healthcheck:
+      test: ["CMD", "nc", "-z", "localhost", "2181"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
 
   kafka:
     image: confluentinc/cp-kafka:7.6.0
     depends_on:
-      - zookeeper
+      zookeeper:
+        condition: service_healthy
     environment:
       KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
       KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
     ports:
       - "9092:9092"
+    healthcheck:
+      test: ["CMD", "kafka-broker-api-versions", "--bootstrap-server", "localhost:9092"]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+      start_period: 30s
 
   postgres:
-    image: postgres:16
+    image: timescale/timescaledb:latest-pg16
     environment:
       POSTGRES_USER: pdm
-      POSTGRES_PASSWORD: pdm
+      POSTGRES_PASSWORD: pdm123
       POSTGRES_DB: pdm
     ports:
       - "5432:5432"
     volumes:
       - ./scripts/init_db.sql:/docker-entrypoint-initdb.d/01_init.sql
       - ./scripts/seed_sensors.sql:/docker-entrypoint-initdb.d/02_seed.sql
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pdm -d pdm"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
 
-  timescale:
-    image: timescale/timescaledb-ha:pg16-latest
+  anomaly-service:
+    build:
+      context: .
+      dockerfile: services/anomaly/Dockerfile
+    depends_on:
+      kafka:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
     environment:
-      POSTGRES_USER: ts
-      POSTGRES_PASSWORD: ts
-      POSTGRES_DB: ts
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      DATABASE_URL: postgresql+psycopg://pdm:pdm123@postgres:5432/pdm
+
+  synthetic-generator:
+    build:
+      context: .
+      dockerfile: services/synthetic_generator/Dockerfile
+    depends_on:
+      kafka:
+        condition: service_healthy
     ports:
-      - "5433:5432"
+      - "8000:8000"
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+
+  ingestion-service:
+    build:
+      context: .
+      dockerfile: services/ingestion/Dockerfile
+    depends_on:
+      kafka:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      DATABASE_URL: postgresql+psycopg://pdm:pdm123@postgres:5432/pdm
+
+  alert-service:
+    build:
+      context: .
+      dockerfile: services/alert/Dockerfile
+    depends_on:
+      kafka:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      DATABASE_URL: postgresql+psycopg://pdm:pdm123@postgres:5432/pdm
+
+  thingsboard:
+    image: thingsboard/tb-postgres
+    restart: always
+    ports:
+      - "9090:9090"
+      - "1883:1883"
+      - "7070:7070"
+      - "5683-5688:5683-5688/udp"
+    environment:
+      TB_QUEUE_TYPE: in-memory
     volumes:
-      - ./scripts/init_timescale.sql:/docker-entrypoint-initdb.d/01_init.sql
+      - tb-data:/data
+      - tb-logs:/var/log/thingsboard
+
+  ollama:
+    image: ollama/ollama:latest
+    restart: always
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama-data:/root/.ollama
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:11434/api/tags"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  thingsboard-bridge:
+    build:
+      context: .
+      dockerfile: services/thingsboard_bridge/Dockerfile
+    depends_on:
+      - kafka
+      - postgres
+      - thingsboard
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      DATABASE_URL: postgresql+psycopg://pdm:pdm123@postgres:5432/pdm
+      THINGSBOARD_URL: http://thingsboard:9090
+      THINGSBOARD_USERNAME: tenant@thingsboard.org
+      THINGSBOARD_PASSWORD: tenant
+
+volumes:
+  postgres-data:
+  tb-data:
+  tb-logs:
+  ollama-data:

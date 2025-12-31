@@ -29,7 +29,7 @@ Example payload:
 ## Topic: sensor.normalized
 
 Producer: ingestion-service
-Consumers: anomaly-service, thingsboard-bridge (later)
+Consumers: anomaly-service, thingsboard-bridge
 
 Example payload:
 ```json
@@ -66,7 +66,7 @@ Example payload:
 ## Topic: alerts.created
 
 Producer: alert-service
-Consumers: ai-insight-service, telegram-service, dashboard-api
+Consumers: ai-insight-service, thingsboard-bridge
 
 Example payload:
 
@@ -91,7 +91,7 @@ Example payload:
 ## Topic: alerts.updated
 
 Producer: alert-service
-Consumers: dashboard-api (optional), others
+Consumers: thingsboard-bridge (alarm status sync), others
 
 Example payload:
 ```json
@@ -103,4 +103,23 @@ Example payload:
 ```
 
 
+## Topic: insights.generated
+
+Producer: ai-insight-service  
+Consumers: thingsboard-bridge
+
+Example payload:
+
+```json
+{
+  "alertId": "f7e3b5c0-9b30-4e2b-9e9a-2d55e07a1234",
+  "sensorId": "LEAK_SENSOR_01",
+  "summary": "Water flow ...",
+  "likelyCause": "Possible slow water leak or valve left partially open.",
+  "recommendedAction": "Inspect leak zone and close valve if leak is confirmed.",
+  "severityRationale": "High severity due to potential water damage and waste.",
+  "confidenceExplanation": "Confidence 0.92 based on EWMA drift above threshold.",
+  "generatedAt": "2025-12-01T10:06:00Z"
+}
+```
 

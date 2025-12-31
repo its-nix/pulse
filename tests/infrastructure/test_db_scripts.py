@@ -19,9 +19,9 @@ def test_seed_sensors_script_exists(project_root):
     
     with open(script_path, "r") as f:
         content = f.read()
-        assert "LEAK_SENSOR_01" in content, "Should seed LEAK_SENSOR_01"
-        assert "HVAC_SENSOR_01" in content, "Should seed HVAC_SENSOR_01"
-        assert "ELEC_SENSOR_01" in content, "Should seed ELEC_SENSOR_01"
+        assert "PLUMB_LEAK_01" in content, "Should seed PLUMB_LEAK_01"
+        assert "HVAC_TEMP_01" in content, "Should seed HVAC_TEMP_01"
+        assert "ELEC_POWER_01" in content, "Should seed ELEC_POWER_01"
 
 def test_init_timescale_script_exists(project_root):
     """Verify that scripts/init_timescale.sql exists."""

@@ -20,7 +20,6 @@ When working on a specific service, also read:
 Examples:
 
 - `anomaly-service` → `services/anomaly_service.md`
-- `dashboard-api` → `services/dashboard_api.md`
 - `synthetic-generator` → `services/synthetic_generator.md`
 
 ## 2. Picking a Task
@@ -69,7 +68,7 @@ Follow `docs/ENGINEERING_GUIDELINES.md`:
   - YAGNI — implement only what PRD + current tasks require.
   - KISS — keep solutions simple and readable.
   - Single Responsibility — each module/service has one main reason to change.
-  - Dependency Inversion — external integrations (Kafka, DB, Telegram, ThingsBoard) via small adapter modules.
+  - Dependency Inversion — external integrations (Kafka, DB, ThingsBoard) via small adapter modules.
 
 ## 5. After Completing a Task
 

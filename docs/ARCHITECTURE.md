@@ -1,124 +1,289 @@
 # PdM PoC — Architecture
 
-## 1. Overview
+## 1. System Overview
 
-The system is composed of several microservices, a Kafka event bus, and two databases (TimescaleDB + Postgres). A Web UI interacts only with the `dashboard-api`.
+This PoC demonstrates an **AI/ML platform layer** for Building Management Systems (BMS), designed to provide predictive maintenance capabilities for smart buildings at scale.
 
-Backend services:
+**Business Context:**
+- **Target Deployment:** Poalim Center, Tel Aviv (42 floors, ~65,000 m²)
+- **Scale:** 9,388 sensors across 11 building systems
+- **Purpose:** Fill BMS gap with ML-driven anomaly detection, failure prediction, and AI insights
 
-- `synthetic-generator`
-- `ingestion-service`
-- `anomaly-service`
-- `alert-service`
-- `ai-insight-service`
-- `telegram-service`
-- `dashboard-api`
-- Optional: `thingsboard-bridge` (later milestone)
+**Architecture Style:** Event-driven microservices with Kafka message bus
 
-Datastores:
+**Core Components:**
+- **5 Backend Microservices:** Data processing and ML pipeline
+- **Kafka Event Bus:** Scalable message backbone for ML algorithms
+- **Postgres + TimescaleDB:** Unified database for metadata and time-series data
+- **ThingsBoard + Ollama:** IoT platform with native AI-powered insights (local LLM)
 
-- **TimescaleDB** for time-series data.
-- **Postgres** for metadata, alerts, insights, users.
-- **Kafka** as the event bus.
+---
 
-Web/UI:
+## 2. Service Architecture
 
-- React/TypeScript SPA under `web-ui/`.
-- External platform: ThingsBoard (for later milestones; not in M1).
+### 2.1 synthetic-generator (PoC Only)
 
-## 2. Services and Responsibilities
+**Purpose:** Simulates realistic building sensor data for testing
 
-### synthetic-generator
+**Responsibilities:**
+- Generates sensor readings for 26+ sensor types across 11 building systems
+- Supports demo mode with scripted anomaly scenarios
+- Publishes to Kafka topic: `sensor.readings`
 
-- Generates synthetic sensor readings for different systems.
-- Publishes JSON messages to Kafka topic `sensor.readings`.
+**Production Replacement:** MQTT/Modbus/BACnet bridge services from real BMS
 
-### ingestion-service
+---
 
-- Consumes `sensor.readings`.
-- Validates and normalizes messages.
-- Writes to `raw_readings` (TimescaleDB).
-- Publishes normalized messages to Kafka topic `sensor.normalized`.
+### 2.2 ingestion-service
 
-### anomaly-service
+**Purpose:** Data validation and persistence layer
 
-- Consumes `sensor.normalized`.
-- Applies anomaly detection (EWMA in M1).
-- Writes anomalies to TimescaleDB `anomalies`.
-- Publishes anomaly events to Kafka topic `anomalies.detected`.
+**Responsibilities:**
+- Consumes raw sensor data from `sensor.readings`
+- Validates message structure using Pydantic schemas
+- Persists to TimescaleDB `raw_readings` table (5-year retention)
+- ~~Publishes to `sensor.normalized`~~ (DEPRECATED - will be removed in cleanup)
 
-### alert-service
+**Design Note:** Currently publishes normalized topic, but this will be eliminated as it's redundant. Anomaly service will consume directly from `sensor.readings`.
 
-- Consumes `anomalies.detected`.
-- Computes `priorityScore` and `severity`.
-- Generates alert messages and recommendations.
-- Writes alerts to Postgres `alerts`.
-- Publishes `alerts.created` and `alerts.updated` to Kafka.
+---
 
-### ai-insight-service
+### 2.3 anomaly-service
 
-- Consumes `alerts.created`.
-- Queries Postgres (`alerts`, `sensors`) and TimescaleDB (`raw_readings`, `anomalies`).
-- Generates insight objects for each alert.
-- Writes to Postgres `alert_insights`.
+**Purpose:** ML algorithm execution engine
 
-### telegram-service
+**Responsibilities:**
+- Consumes sensor data from `sensor.normalized` (soon: `sensor.readings`)
+- Applies custom ML algorithms:
+  - **M1:** EWMA drift detection for slow leaks
+  - **M2-M5:** Isolation Forest, vibration analysis, THD monitoring, RUL estimation
+- Maintains stateful detection state in `detector_states` table
+- Writes anomalies to TimescaleDB `anomalies` table
+- Publishes anomaly events to `anomalies.detected`
 
-- Consumes `alerts.created`.
-- For HIGH/CRITICAL alerts:
-  - Queries Postgres `users`.
-  - Sends Telegram messages via Bot API.
-- Logs successes/failures.
+**Extensibility:** New ML models can be added as pluggable detectors
 
-### dashboard-api
+---
 
-- REST + optional WebSocket API for the Web UI.
-- Reads from Postgres and TimescaleDB.
-- Exposes endpoints described in `docs/API.md`.
-- Optionally proxies demo control commands to `synthetic-generator` (e.g. `/demo/start`).
+### 2.4 alert-service
 
-### thingsboard-bridge (later milestone)
+**Purpose:** Convert anomalies to prioritized, actionable alerts
 
-- Optional service that forwards telemetry and/or alerts to ThingsBoard.
+**Responsibilities:**
+- Consumes `anomalies.detected`
+- Calculates priority score (0-1) from detection confidence
+- Maps to severity levels (CRITICAL, HIGH, MEDIUM, LOW)
+- Generates human-readable alert messages
+- Persists alerts to Postgres `alerts` table
+- Publishes to `alerts.created` and `alerts.updated`
 
-For M1, ThingsBoard integration is **out of scope**.
+**Design Principle:** Fast path - no blocking on slow operations (LLM inference)
 
-## 3. Datastores
+---
 
-### TimescaleDB
+### 2.5 thingsboard-bridge
 
-Tables:
+**Purpose:** Integration layer between ML platform and operator dashboards
 
-- `raw_readings(timestamp, sensor_id, system, value, metadata)`
-- `anomalies(timestamp, sensor_id, detection_method, confidence, metric, extra)`
+**Responsibilities:**
+- **3 Parallel Kafka Consumers:**
+  1. Telemetry: `sensor.readings` → ThingsBoard time-series telemetry
+  2. Alarms: `alerts.created` → ThingsBoard alarms with severity mapping
+  3. Status Sync: `alerts.updated` → ThingsBoard alarm status updates
 
-### Postgres
+- **Device Management:**
+  - Creates ThingsBoard devices for each sensor
+  - Caches device tokens for performance
+  - Updates device attributes with metadata
 
-Tables:
+- **Severity Mapping:**
+  - priority_score 0.8-1.0 → CRITICAL
+  - priority_score 0.6-0.8 → MAJOR
+  - priority_score 0.4-0.6 → MINOR
+  - priority_score 0.0-0.4 → WARNING
 
-- `sensors(sensor_id, system, floor, location, metadata)`
-- `alerts(alert_id, sensor_id, severity, priority_score, message, recommended_action, status, timestamp, last_updated)`
-- `alert_insights(alert_id, summary, likely_cause, recommended_action, severity_rationale, confidence_explanation, generated_at)`
-- `users(user_id, telegram_chat_id, active)`
-- `config(key, value)`
+- **Status Mapping:**
+  - NEW → ACTIVE_UNACK
+  - ACKNOWLEDGED → ACTIVE_ACK
+  - RESOLVED → CLEARED_ACK
 
-See `docs/SCHEMA.md` for detailed columns and types.
+---
 
-## 4. Kafka Topics
+### 2.6 ThingsBoard IoT Platform + AI
 
-See `docs/EVENTS.md` for detailed schemas.
+**Purpose:** Operator dashboards, alarm management, and AI-powered insights
 
-Canonical topics:
+**Capabilities:**
+- Real-time telemetry visualization (time-series charts)
+- Alarm triage dashboard (filtering, status updates, assignment)
+- Alert detail views (AI insights, sensor trends, metadata)
+- **Native AI Rule Chains:** LLM-powered insight generation via Ollama
+- Mobile app notifications for critical alarms
+- Rule engine for automated responses
 
-- `sensor.readings` — raw synthetic readings (synthetic-generator → ingestion-service).
-- `sensor.normalized` — normalized readings (ingestion-service → anomaly-service, thingsboard-bridge).
-- `anomalies.detected` — anomaly events (anomaly-service → alert-service).
-- `alerts.created` — new alerts (alert-service → ai-insight-service, telegram-service, dashboard-api).
-- `alerts.updated` — alert updates (alert-service → dashboard-api, optional).
+**AI Integration:**
+- **Ollama LLM:** Local AI model (llama3.2:3b) running alongside ThingsBoard
+- **AI Rule Chain:** Automatically triggers on alarm creation
+  1. Fetches recent telemetry (last 20 readings)
+  2. Gets device metadata (floor, location, system)
+  3. Sends context to Ollama with structured prompt
+  4. Saves AI-generated insights as device attributes
+- **No External APIs:** All processing local, zero API costs, data stays private
 
-## 5. Architectural Rules
+**Data Model:**
+- **Devices:** One per sensor (sensor_id as device name)
+- **Server Attributes:**
+  - Static: floor, location, system
+  - AI-generated: ai_summary, ai_likely_cause, ai_recommended_action, ai_severity_rationale, ai_confidence_explanation
+- **Telemetry:** Sensor value time-series
+- **Alarms:** Mapped from alerts with severity and status
 
-- Web UI talks only to `dashboard-api`.
-- Services never access each other’s private tables directly.
-- All cross-service communication is via Kafka or HTTP APIs.
-- Services are stateless; persistent state is in TimescaleDB/Postgres and Kafka.
+**Access:**
+- URL: http://localhost:9090
+- Credentials: tenant@thingsboard.org / tenant
+
+---
+
+## 3. Data Flow
+
+```
+┌──────────────────────┐
+│ Synthetic Generator  │ (PoC) / BMS Sensors (Production)
+└──────────┬───────────┘
+           │ sensor.readings (Kafka)
+           ↓
+┌──────────────────────┐
+│ Ingestion Service    │ → TimescaleDB (raw_readings)
+└──────────┬───────────┘
+           │ sensor.normalized (Kafka) [TO BE REMOVED]
+           ↓
+┌──────────────────────┐
+│ Anomaly Service      │ → TimescaleDB (anomalies, detector_states)
+│  (ML Algorithms)     │
+└──────────┬───────────┘
+           │ anomalies.detected (Kafka)
+           ↓
+┌──────────────────────┐
+│ Alert Service        │ → Postgres (alerts)
+└──────────┬───────────┘
+           │ alerts.created (Kafka)
+           ├────────────────────────────┐
+           ↓                            ↓
+┌──────────────────────┐    ┌──────────────────────┐
+│ AI Insight Service   │    │ ThingsBoard Bridge   │
+│  (LLM Integration)   │    │                      │
+└──────────┬───────────┘    └──────────┬───────────┘
+           │ insights.generated         │
+           └────────────────────────────┤
+                                        ↓
+                            ┌──────────────────────┐
+                            │  ThingsBoard UI      │
+                            │  - Dashboards        │
+                            │  - Alarms            │
+                            │  - Mobile App        │
+                            └──────────────────────┘
+```
+
+---
+
+## 4. Datastores
+
+### 4.1 TimescaleDB (Time-Series Data)
+
+**Tables:**
+- `raw_readings` (hypertable) - Sensor telemetry with 5-year retention
+  - timestamp, sensor_id, system, value, unit, metadata
+- `anomalies` (hypertable) - Detected anomalies
+  - timestamp, sensor_id, detection_method, confidence, metric, details
+- `detector_states` - Stateful ML algorithm state
+  - sensor_id, detection_method, state (JSON), updated_at
+
+**Configuration:** Postgres 16 with TimescaleDB extension (will be consolidated in cleanup)
+
+---
+
+### 4.2 Postgres (Metadata & Alerts)
+
+**Tables:**
+- `sensors` - Sensor metadata
+  - sensor_id (PK), system, floor, location, unit, metadata
+- `alerts` - Alert lifecycle management
+  - alert_id (PK), sensor_id, severity, priority_score, message, recommended_action, status, timestamp, last_updated
+- `alert_insights` - AI-generated insights
+  - alert_id (FK), summary, likely_cause, recommended_action, severity_rationale, confidence_explanation, generated_at
+- ~~`users`~~ - UNUSED (will be removed in cleanup)
+- ~~`config`~~ - UNUSED (will be removed in cleanup)
+
+---
+
+## 5. Kafka Topics
+
+**Current Topics (6):**
+1. `sensor.readings` - Raw sensor data from generator
+2. `sensor.normalized` - Validated, normalized readings [DEPRECATED - TO BE REMOVED]
+3. `anomalies.detected` - ML algorithm outputs
+4. `alerts.created` - New alerts from alert service
+5. `alerts.updated` - Alert status changes
+6. `insights.generated` - AI insights from insight service
+
+**Target Topics (4):** After cleanup, eliminate `sensor.normalized` (redundant)
+
+**Event Schemas:** See [docs/EVENTS.md](EVENTS.md) for Pydantic model definitions
+
+---
+
+## 6. Architectural Principles
+
+### 6.1 Event-Driven Architecture
+- **Kafka as ML Bus:** Enables multiple ML algorithms to process same data stream in parallel
+- **Horizontal Scalability:** Consumer groups allow independent scaling of each service
+- **Replay Capability:** Historical data replay for ML model training and A/B testing
+
+### 6.2 Separation of Concerns
+- **ThingsBoard = Visualization Only:** No business logic, pure presentation layer
+- **thingsboard-bridge = Integration Layer:** One-way data push to ThingsBoard
+- **ML Platform = Backend Services:** All anomaly detection, alerting, and AI logic
+
+### 6.3 Single Responsibility
+- Each service has one clear purpose
+- No direct database access across service boundaries
+- Communication via Kafka topics or HTTP APIs only
+
+### 6.4 Stateless Services
+- All persistent state in databases (Postgres, TimescaleDB) or Kafka
+- Services can be restarted without losing state
+- Enables horizontal scaling and failover
+
+### 6.5 Production-Ready Design
+- **Scalability:** Architecture supports 9,388 sensors (Poalim Center scale)
+- **Extensibility:** New ML models plug into anomaly service
+- **Data Retention:** 5-year time-series storage per BMS requirements
+- **LLM Integration:** AI insight service ready for language model integration
+
+---
+
+## 7. Future Enhancements
+
+### M2-M5 Milestones
+- **Isolation Forest** for HVAC failure detection
+- **THD Monitoring** for electrical anomalies
+- **Vibration Analysis** for rotating equipment
+- **RUL Estimation** (Remaining Useful Life models)
+- **Multi-Alert Correlation** across systems
+
+### Production Deployment
+- Replace synthetic-generator with BMS bridge services (MQTT, Modbus, BACnet)
+- Add authentication and authorization (OAuth2, RBAC)
+- Deploy to cloud infrastructure (Kubernetes)
+- Implement monitoring and observability (Prometheus, Grafana)
+- Add backup and disaster recovery
+
+---
+
+## 8. References
+
+- **PRD:** [docs/PRD.md](PRD.md) - Product requirements and business context
+- **Events:** [docs/EVENTS.md](EVENTS.md) - Kafka message schemas
+- **Decisions:** [docs/DECISIONS.md](DECISIONS.md) - Architecture decision log
+- **Guidelines:** [docs/ENGINEERING_GUIDELINES.md](ENGINEERING_GUIDELINES.md) - Code standards
+- **Service Docs:** Individual service specifications in `services/<service-name>.md`

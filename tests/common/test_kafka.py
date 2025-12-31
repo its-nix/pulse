@@ -11,8 +11,8 @@ def test_kafka_producer_send(mock_producer_cls):
     mock_future = MagicMock()
     mock_producer_instance.send.return_value = mock_future
 
-    # Initialize adapter
-    adapter = KafkaProducerAdapter(bootstrap_servers="localhost:9092")
+    # Initialize adapter (skip wait_for_kafka to avoid retry logic in tests)
+    adapter = KafkaProducerAdapter(bootstrap_servers="localhost:9092", wait_for_kafka=False)
 
     # Test send
     topic = "test.topic"
@@ -47,9 +47,12 @@ def test_kafka_consumer_consume(mock_consumer_cls):
     msg2.value = {"data": 2}
     mock_consumer_instance.__iter__.return_value = iter([msg1, msg2])
 
-    # Initialize adapter
+    # Initialize adapter (skip wait_for_kafka to avoid retry logic in tests)
     adapter = KafkaConsumerAdapter(
-        topic="test.topic", bootstrap_servers="localhost:9092", group_id="test-group"
+        topic="test.topic",
+        bootstrap_servers="localhost:9092",
+        group_id="test-group",
+        wait_for_kafka=False,
     )
 
     # Test consume

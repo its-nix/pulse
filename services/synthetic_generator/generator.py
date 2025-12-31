@@ -1,60 +1,53 @@
 """
-Sensor Class Hierarchy
-======================
+YAML-Driven Sensor Simulation
+==============================
 
-This module defines the sensor simulation classes used by the synthetic generator.
+Lightweight sensor simulation using configuration-driven architecture.
 
-Class Hierarchy:
-
-    BaseSensor (ABC)
-        Abstract base class defining the sensor interface:
-        - generate_reading() -> Dict
-        - trigger_anomaly(anomaly_type) -> None  
-        - reset() -> None
-        
-    LinearRampSensor(BaseSensor)
-        Base implementation for sensors that simulate anomalies as a linear ramp
-        from normal_baseline to anomaly_target over ramp_up_duration seconds.
-        Most concrete sensors inherit from this class.
-        
-    Concrete Sensor Classes (all inherit from LinearRampSensor):
-        - Electrical: PowerMeterSensor, VoltageSensor, THDSensor
-        - HVAC: HVACSensor, TemperatureSensor, HumiditySensor, CO2Sensor, 
-                AirflowSensor, PressureSensor
-        - Plumbing: LeakSensor
-        - Fire Safety: SmokeDetectorSensor, HeatSensor, SprinklerSensor
-        - Lighting: OccupancySensor, LightLevelSensor, EmergencyLightSensor
-        - Security: MotionSensor, AccessControlSensor
-        - Elevators: ElevatorPositionSensor, ElevatorDoorSensor, ElevatorLoadSensor
-        - Environmental: AirQualitySensor, VibrationSensor, FloodSensor
-        - Smart Rooms: SmartRoomSensor
-        - Parking: ParkingOccupancySensor
-        - Other: WasteBinSensor, IrrigationSensor, KitchenSensor
+Architecture:
+- 3 base classes (BaseSensor, LinearRampSensor, SinusoidalSensor, DiscreteSensor)
+- 1 factory function (create_sensor)
+- All sensor types defined in config/sensors.yaml
 
 Usage:
-    sensor = LeakSensor(sensor_id="LEAK_01", metadata={"floor": 1})
-    reading = sensor.generate_reading()  # Normal reading
-    sensor.trigger_anomaly()             # Start anomaly (gradual ramp)
-    reading = sensor.generate_reading()  # Value ramping toward target
-    sensor.reset()                       # Back to normal
+    from services.synthetic_generator.generator import create_sensor
+
+    sensor = create_sensor(
+        sensor_type="LeakSensor",
+        sensor_id="LEAK_01",
+        metadata={"floor": 1, "location": "Pump Room"}
+    )
+
+    reading = sensor.generate_reading()
+    sensor.trigger_anomaly()
+    sensor.reset()
 """
 
+import math
+import os
 import random
 import time
 from abc import ABC, abstractmethod
 from datetime import datetime, timezone
-from typing import Any, Dict, Optional
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+import yaml
 
 
 class BaseSensor(ABC):
+    """Abstract base class for all sensors."""
+
     def __init__(
-        self, 
-        sensor_id: str, 
-        system: str, 
+        self,
+        sensor_id: str,
+        system: str,
+        unit: str,
         metadata: Optional[Dict[str, Any]] = None
     ):
         self.sensor_id = sensor_id
         self.system = system
+        self.unit = unit
         self.metadata = metadata or {}
 
     @abstractmethod
@@ -72,39 +65,37 @@ class BaseSensor(ABC):
         """Reset the sensor to normal state."""
         pass
 
-    def _create_payload(self, value: float, unit: str) -> Dict[str, Any]:
+    def _create_payload(self, value: float) -> Dict[str, Any]:
         return {
             "timestamp": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
             "sensorId": self.sensor_id,
             "system": self.system,
             "value": round(value, 4),
-            "unit": unit,
+            "unit": self.unit,
             "metadata": self.metadata
         }
 
 
 class LinearRampSensor(BaseSensor):
-    """
-    A sensor that simulates a linear ramp anomaly.
-    """
+    """Sensor with linear ramp anomaly behavior."""
+
     def __init__(
-        self, 
-        sensor_id: str, 
+        self,
+        sensor_id: str,
         system: str,
         unit: str,
         normal_baseline: float,
         anomaly_target: float,
-        metadata: Optional[Dict[str, Any]] = None,
         noise_std_dev: float = 0.1,
         ramp_up_duration: float = 60.0,
+        metadata: Optional[Dict[str, Any]] = None,
     ):
-        super().__init__(sensor_id, system=system, metadata=metadata)
-        self.unit = unit
+        super().__init__(sensor_id, system, unit, metadata)
         self.normal_baseline = normal_baseline
         self.anomaly_target = anomaly_target
         self.noise_std_dev = noise_std_dev
         self.ramp_up_duration = ramp_up_duration
-        
+
         self.is_anomalous = False
         self.anomaly_start_time: Optional[float] = None
 
@@ -120,11 +111,11 @@ class LinearRampSensor(BaseSensor):
     def _get_current_baseline(self) -> float:
         if not self.is_anomalous or self.anomaly_start_time is None:
             return self.normal_baseline
-        
+
         elapsed = time.time() - self.anomaly_start_time
         if elapsed >= self.ramp_up_duration:
             return self.anomaly_target
-        
+
         # Linear interpolation
         progress = elapsed / self.ramp_up_duration
         return self.normal_baseline + (self.anomaly_target - self.normal_baseline) * progress
@@ -132,739 +123,173 @@ class LinearRampSensor(BaseSensor):
     def generate_reading(self) -> Dict[str, Any]:
         baseline = self._get_current_baseline()
         value = random.gauss(baseline, self.noise_std_dev)
-        
-        # Ensure value is not negative
-        value = max(0.0, value)
-
-        return self._create_payload(value, unit=self.unit)
+        value = max(0.0, value)  # Ensure non-negative
+        return self._create_payload(value)
 
 
-class LeakSensor(LinearRampSensor):
+class SinusoidalSensor(LinearRampSensor):
+    """Sensor with sinusoidal pattern overlaid on linear ramp."""
+
     def __init__(
-        self, 
-        sensor_id: str, 
+        self,
+        sensor_id: str,
+        system: str,
+        unit: str,
+        normal_baseline: float,
+        anomaly_target: float,
+        noise_std_dev: float = 0.1,
+        ramp_up_duration: float = 60.0,
+        period: float = 300.0,
+        amplitude: float = 1.0,
+        phase_shift: float = 0.0,
         metadata: Optional[Dict[str, Any]] = None,
-        normal_baseline: float = 0.5,
-        leak_target: float = 3.0,
-        noise_std_dev: float = 0.05,
-        ramp_up_duration: float = 120.0,
-        unit: str = "L/min"
     ):
         super().__init__(
             sensor_id=sensor_id,
-            system="plumbing",
+            system=system,
             unit=unit,
             normal_baseline=normal_baseline,
-            anomaly_target=leak_target,
-            metadata=metadata,
+            anomaly_target=anomaly_target,
             noise_std_dev=noise_std_dev,
-            ramp_up_duration=ramp_up_duration
+            ramp_up_duration=ramp_up_duration,
+            metadata=metadata
         )
-    
-    @property
-    def is_leaking(self) -> bool:
-        return self.is_anomalous
-        
-    @property
-    def leak_start_time(self) -> Optional[float]:
-        return self.anomaly_start_time
-    
-    @leak_start_time.setter
-    def leak_start_time(self, value: Optional[float]):
-        self.anomaly_start_time = value
+        self.period = period
+        self.amplitude = amplitude
+        self.phase_shift = phase_shift
+
+    def _get_current_baseline(self) -> float:
+        base = super()._get_current_baseline()
+        t = time.time()
+        sine_component = self.amplitude * math.sin(2 * math.pi * t / self.period + self.phase_shift)
+        return base + sine_component
 
 
-class HVACSensor(LinearRampSensor):
+class DiscreteSensor(BaseSensor):
+    """Sensor that emits discrete values (e.g., 0/1, ON/OFF)."""
+
     def __init__(
-        self, 
-        sensor_id: str, 
+        self,
+        sensor_id: str,
+        system: str,
+        unit: str,
+        states: List[Any],
+        probabilities: List[float],
+        anomaly_state: Any,
         metadata: Optional[Dict[str, Any]] = None,
-        normal_baseline: float = 10.0,
-        overload_target: float = 15.0,
-        noise_std_dev: float = 0.2,
-        ramp_up_duration: float = 60.0,
-        unit: str = "Amps"
     ):
-        super().__init__(
-            sensor_id=sensor_id,
-            system="hvac",
-            unit=unit,
-            normal_baseline=normal_baseline,
-            anomaly_target=overload_target,
-            metadata=metadata,
-            noise_std_dev=noise_std_dev,
-            ramp_up_duration=ramp_up_duration
-        )
+        super().__init__(sensor_id, system, unit, metadata)
+        self.states = states
+        self.probabilities = probabilities
+        self.anomaly_state = anomaly_state
+        self.is_anomalous = False
 
-    @property
-    def is_overloaded(self) -> bool:
-        return self.is_anomalous
-        
-    @property
-    def overload_start_time(self) -> Optional[float]:
-        return self.anomaly_start_time
-    
-    @overload_start_time.setter
-    def overload_start_time(self, value: Optional[float]):
-        self.anomaly_start_time = value
+    def trigger_anomaly(self, anomaly_type: str = "default") -> None:
+        self.is_anomalous = True
+
+    def reset(self) -> None:
+        self.is_anomalous = False
+
+    def generate_reading(self) -> Dict[str, Any]:
+        if self.is_anomalous:
+            value = self.anomaly_state
+        else:
+            value = random.choices(self.states, weights=self.probabilities, k=1)[0]
+
+        return self._create_payload(value)
 
 
 # =============================================================================
-# Electrical Sensors
+# Factory Function
 # =============================================================================
 
-class PowerMeterSensor(LinearRampSensor):
-    """Power consumption sensor (kW)."""
-    def __init__(
-        self, 
-        sensor_id: str, 
-        metadata: Optional[Dict[str, Any]] = None,
-        normal_baseline: float = 150.0,
-        anomaly_target: float = 250.0,
-        noise_std_dev: float = 5.0,
-        ramp_up_duration: float = 60.0,
-    ):
-        super().__init__(
+def load_sensor_config(config_path: Optional[str] = None) -> Dict[str, Any]:
+    """Load sensor configuration from YAML file."""
+    if config_path is None:
+        # Default to config/sensors.yaml relative to project root
+        project_root = Path(__file__).parent.parent.parent
+        config_path = project_root / "config" / "sensors.yaml"
+
+    with open(config_path, 'r') as f:
+        return yaml.safe_load(f)
+
+
+_sensor_config = None
+
+
+def create_sensor(
+    sensor_type: str,
+    sensor_id: str,
+    metadata: Optional[Dict[str, Any]] = None,
+    config_path: Optional[str] = None,
+) -> BaseSensor:
+    """
+    Factory function to create sensors from YAML configuration.
+
+    Args:
+        sensor_type: Type of sensor (e.g., "LeakSensor", "TemperatureSensor")
+        sensor_id: Unique sensor identifier
+        metadata: Optional metadata dict
+        config_path: Optional path to YAML config (defaults to config/sensors.yaml)
+
+    Returns:
+        Configured sensor instance
+
+    Raises:
+        ValueError: If sensor_type not found in config
+        ValueError: If pattern is invalid
+    """
+    global _sensor_config
+
+    # Load config once and cache
+    if _sensor_config is None:
+        _sensor_config = load_sensor_config(config_path)
+
+    sensor_types = _sensor_config.get("sensor_types", {})
+
+    if sensor_type not in sensor_types:
+        raise ValueError(f"Unknown sensor type: {sensor_type}")
+
+    config = sensor_types[sensor_type]
+    pattern = config.get("pattern")
+
+    if pattern == "linear":
+        return LinearRampSensor(
             sensor_id=sensor_id,
-            system="electrical",
-            unit="kW",
-            normal_baseline=normal_baseline,
-            anomaly_target=anomaly_target,
-            metadata=metadata,
-            noise_std_dev=noise_std_dev,
-            ramp_up_duration=ramp_up_duration
+            system=config["system"],
+            unit=config["unit"],
+            normal_baseline=config["normal_baseline"],
+            anomaly_target=config["anomaly_target"],
+            noise_std_dev=config.get("noise_std_dev", 0.1),
+            ramp_up_duration=config.get("ramp_up_duration", 60.0),
+            metadata=metadata
         )
 
-
-class VoltageSensor(LinearRampSensor):
-    """Voltage sensor (V)."""
-    def __init__(
-        self, 
-        sensor_id: str, 
-        metadata: Optional[Dict[str, Any]] = None,
-        normal_baseline: float = 230.0,
-        anomaly_target: float = 195.0,  # Undervoltage
-        noise_std_dev: float = 2.0,
-        ramp_up_duration: float = 30.0,
-    ):
-        super().__init__(
+    elif pattern == "sinusoidal":
+        return SinusoidalSensor(
             sensor_id=sensor_id,
-            system="electrical",
-            unit="V",
-            normal_baseline=normal_baseline,
-            anomaly_target=anomaly_target,
-            metadata=metadata,
-            noise_std_dev=noise_std_dev,
-            ramp_up_duration=ramp_up_duration
+            system=config["system"],
+            unit=config["unit"],
+            normal_baseline=config["normal_baseline"],
+            anomaly_target=config["anomaly_target"],
+            noise_std_dev=config.get("noise_std_dev", 0.1),
+            ramp_up_duration=config.get("ramp_up_duration", 60.0),
+            period=config.get("period", 300.0),
+            amplitude=config.get("amplitude", 1.0),
+            phase_shift=config.get("phase_shift", 0.0),
+            metadata=metadata
         )
 
-
-class THDSensor(LinearRampSensor):
-    """Total Harmonic Distortion sensor (%)."""
-    def __init__(
-        self, 
-        sensor_id: str, 
-        metadata: Optional[Dict[str, Any]] = None,
-        normal_baseline: float = 2.0,
-        anomaly_target: float = 8.0,
-        noise_std_dev: float = 0.3,
-        ramp_up_duration: float = 90.0,
-    ):
-        super().__init__(
+    elif pattern == "discrete":
+        return DiscreteSensor(
             sensor_id=sensor_id,
-            system="electrical",
-            unit="%",
-            normal_baseline=normal_baseline,
-            anomaly_target=anomaly_target,
-            metadata=metadata,
-            noise_std_dev=noise_std_dev,
-            ramp_up_duration=ramp_up_duration
+            system=config["system"],
+            unit=config["unit"],
+            states=config["states"],
+            probabilities=config["probabilities"],
+            anomaly_state=config["anomaly_state"],
+            metadata=metadata
         )
 
-
-# =============================================================================
-# HVAC Sensors
-# =============================================================================
-
-class TemperatureSensor(LinearRampSensor):
-    """Temperature sensor (°C)."""
-    def __init__(
-        self, 
-        sensor_id: str, 
-        metadata: Optional[Dict[str, Any]] = None,
-        normal_baseline: float = 22.0,
-        anomaly_target: float = 28.0,
-        noise_std_dev: float = 0.3,
-        ramp_up_duration: float = 120.0,
-    ):
-        super().__init__(
-            sensor_id=sensor_id,
-            system="hvac",
-            unit="°C",
-            normal_baseline=normal_baseline,
-            anomaly_target=anomaly_target,
-            metadata=metadata,
-            noise_std_dev=noise_std_dev,
-            ramp_up_duration=ramp_up_duration
-        )
-
-
-class HumiditySensor(LinearRampSensor):
-    """Humidity sensor (% RH)."""
-    def __init__(
-        self, 
-        sensor_id: str, 
-        metadata: Optional[Dict[str, Any]] = None,
-        normal_baseline: float = 45.0,
-        anomaly_target: float = 75.0,
-        noise_std_dev: float = 2.0,
-        ramp_up_duration: float = 90.0,
-    ):
-        super().__init__(
-            sensor_id=sensor_id,
-            system="hvac",
-            unit="% RH",
-            normal_baseline=normal_baseline,
-            anomaly_target=anomaly_target,
-            metadata=metadata,
-            noise_std_dev=noise_std_dev,
-            ramp_up_duration=ramp_up_duration
-        )
-
-
-class CO2Sensor(LinearRampSensor):
-    """CO2 sensor (ppm)."""
-    def __init__(
-        self, 
-        sensor_id: str, 
-        metadata: Optional[Dict[str, Any]] = None,
-        normal_baseline: float = 420.0,
-        anomaly_target: float = 1200.0,
-        noise_std_dev: float = 20.0,
-        ramp_up_duration: float = 60.0,
-    ):
-        super().__init__(
-            sensor_id=sensor_id,
-            system="hvac",
-            unit="ppm",
-            normal_baseline=normal_baseline,
-            anomaly_target=anomaly_target,
-            metadata=metadata,
-            noise_std_dev=noise_std_dev,
-            ramp_up_duration=ramp_up_duration
-        )
-
-
-class AirflowSensor(LinearRampSensor):
-    """Airflow sensor (m³/h)."""
-    def __init__(
-        self, 
-        sensor_id: str, 
-        metadata: Optional[Dict[str, Any]] = None,
-        normal_baseline: float = 500.0,
-        anomaly_target: float = 150.0,  # Low airflow
-        noise_std_dev: float = 20.0,
-        ramp_up_duration: float = 45.0,
-    ):
-        super().__init__(
-            sensor_id=sensor_id,
-            system="hvac",
-            unit="m³/h",
-            normal_baseline=normal_baseline,
-            anomaly_target=anomaly_target,
-            metadata=metadata,
-            noise_std_dev=noise_std_dev,
-            ramp_up_duration=ramp_up_duration
-        )
-
-
-class PressureSensor(LinearRampSensor):
-    """Pressure sensor (Pa)."""
-    def __init__(
-        self, 
-        sensor_id: str, 
-        metadata: Optional[Dict[str, Any]] = None,
-        normal_baseline: float = 50.0,
-        anomaly_target: float = 10.0,  # Low pressure
-        noise_std_dev: float = 3.0,
-        ramp_up_duration: float = 30.0,
-    ):
-        super().__init__(
-            sensor_id=sensor_id,
-            system="hvac",
-            unit="Pa",
-            normal_baseline=normal_baseline,
-            anomaly_target=anomaly_target,
-            metadata=metadata,
-            noise_std_dev=noise_std_dev,
-            ramp_up_duration=ramp_up_duration
-        )
-
-
-# =============================================================================
-# Fire Safety Sensors
-# =============================================================================
-
-class SmokeDetectorSensor(LinearRampSensor):
-    """Smoke detector (% obs/m)."""
-    def __init__(
-        self, 
-        sensor_id: str, 
-        metadata: Optional[Dict[str, Any]] = None,
-        normal_baseline: float = 0.1,
-        anomaly_target: float = 5.0,
-        noise_std_dev: float = 0.05,
-        ramp_up_duration: float = 20.0,
-    ):
-        super().__init__(
-            sensor_id=sensor_id,
-            system="fire_safety",
-            unit="% obs/m",
-            normal_baseline=normal_baseline,
-            anomaly_target=anomaly_target,
-            metadata=metadata,
-            noise_std_dev=noise_std_dev,
-            ramp_up_duration=ramp_up_duration
-        )
-
-
-class HeatSensor(LinearRampSensor):
-    """Heat sensor for fire detection (°C)."""
-    def __init__(
-        self, 
-        sensor_id: str, 
-        metadata: Optional[Dict[str, Any]] = None,
-        normal_baseline: float = 25.0,
-        anomaly_target: float = 60.0,
-        noise_std_dev: float = 1.0,
-        ramp_up_duration: float = 30.0,
-    ):
-        super().__init__(
-            sensor_id=sensor_id,
-            system="fire_safety",
-            unit="°C",
-            normal_baseline=normal_baseline,
-            anomaly_target=anomaly_target,
-            metadata=metadata,
-            noise_std_dev=noise_std_dev,
-            ramp_up_duration=ramp_up_duration
-        )
-
-
-class SprinklerSensor(LinearRampSensor):
-    """Sprinkler system pressure sensor (bar)."""
-    def __init__(
-        self, 
-        sensor_id: str, 
-        metadata: Optional[Dict[str, Any]] = None,
-        normal_baseline: float = 4.0,
-        anomaly_target: float = 1.5,  # Low pressure
-        noise_std_dev: float = 0.2,
-        ramp_up_duration: float = 60.0,
-    ):
-        super().__init__(
-            sensor_id=sensor_id,
-            system="fire_safety",
-            unit="bar",
-            normal_baseline=normal_baseline,
-            anomaly_target=anomaly_target,
-            metadata=metadata,
-            noise_std_dev=noise_std_dev,
-            ramp_up_duration=ramp_up_duration
-        )
-
-
-# =============================================================================
-# Lighting Sensors
-# =============================================================================
-
-class OccupancySensor(LinearRampSensor):
-    """Occupancy sensor (0-1 presence index)."""
-    def __init__(
-        self, 
-        sensor_id: str, 
-        metadata: Optional[Dict[str, Any]] = None,
-        normal_baseline: float = 0.3,
-        anomaly_target: float = 1.0,  # Constantly occupied / stuck
-        noise_std_dev: float = 0.05,
-        ramp_up_duration: float = 10.0,
-    ):
-        super().__init__(
-            sensor_id=sensor_id,
-            system="lighting",
-            unit="presence",
-            normal_baseline=normal_baseline,
-            anomaly_target=anomaly_target,
-            metadata=metadata,
-            noise_std_dev=noise_std_dev,
-            ramp_up_duration=ramp_up_duration
-        )
-
-
-class LightLevelSensor(LinearRampSensor):
-    """Light level sensor (Lux)."""
-    def __init__(
-        self, 
-        sensor_id: str, 
-        metadata: Optional[Dict[str, Any]] = None,
-        normal_baseline: float = 500.0,
-        anomaly_target: float = 50.0,  # Lights failing
-        noise_std_dev: float = 20.0,
-        ramp_up_duration: float = 45.0,
-    ):
-        super().__init__(
-            sensor_id=sensor_id,
-            system="lighting",
-            unit="Lux",
-            normal_baseline=normal_baseline,
-            anomaly_target=anomaly_target,
-            metadata=metadata,
-            noise_std_dev=noise_std_dev,
-            ramp_up_duration=ramp_up_duration
-        )
-
-
-class EmergencyLightSensor(LinearRampSensor):
-    """Emergency light battery level (%)."""
-    def __init__(
-        self, 
-        sensor_id: str, 
-        metadata: Optional[Dict[str, Any]] = None,
-        normal_baseline: float = 100.0,
-        anomaly_target: float = 20.0,  # Low battery
-        noise_std_dev: float = 1.0,
-        ramp_up_duration: float = 180.0,
-    ):
-        super().__init__(
-            sensor_id=sensor_id,
-            system="lighting",
-            unit="%",
-            normal_baseline=normal_baseline,
-            anomaly_target=anomaly_target,
-            metadata=metadata,
-            noise_std_dev=noise_std_dev,
-            ramp_up_duration=ramp_up_duration
-        )
-
-
-# =============================================================================
-# Security Sensors
-# =============================================================================
-
-class MotionSensor(LinearRampSensor):
-    """Motion detection activity index."""
-    def __init__(
-        self, 
-        sensor_id: str, 
-        metadata: Optional[Dict[str, Any]] = None,
-        normal_baseline: float = 0.2,
-        anomaly_target: float = 0.9,  # High unexpected activity
-        noise_std_dev: float = 0.05,
-        ramp_up_duration: float = 5.0,
-    ):
-        super().__init__(
-            sensor_id=sensor_id,
-            system="security",
-            unit="activity",
-            normal_baseline=normal_baseline,
-            anomaly_target=anomaly_target,
-            metadata=metadata,
-            noise_std_dev=noise_std_dev,
-            ramp_up_duration=ramp_up_duration
-        )
-
-
-class AccessControlSensor(LinearRampSensor):
-    """Access attempts per minute."""
-    def __init__(
-        self, 
-        sensor_id: str, 
-        metadata: Optional[Dict[str, Any]] = None,
-        normal_baseline: float = 2.0,
-        anomaly_target: float = 15.0,  # Brute force attempt
-        noise_std_dev: float = 0.5,
-        ramp_up_duration: float = 10.0,
-    ):
-        super().__init__(
-            sensor_id=sensor_id,
-            system="security",
-            unit="attempts/min",
-            normal_baseline=normal_baseline,
-            anomaly_target=anomaly_target,
-            metadata=metadata,
-            noise_std_dev=noise_std_dev,
-            ramp_up_duration=ramp_up_duration
-        )
-
-
-# =============================================================================
-# Elevator Sensors
-# =============================================================================
-
-class ElevatorPositionSensor(LinearRampSensor):
-    """Elevator position (floor number)."""
-    def __init__(
-        self, 
-        sensor_id: str, 
-        metadata: Optional[Dict[str, Any]] = None,
-        normal_baseline: float = 20.0,
-        anomaly_target: float = 20.0,  # Stuck at same floor
-        noise_std_dev: float = 0.0,  # No noise for stuck elevator
-        ramp_up_duration: float = 1.0,
-    ):
-        super().__init__(
-            sensor_id=sensor_id,
-            system="elevators",
-            unit="floor",
-            normal_baseline=normal_baseline,
-            anomaly_target=anomaly_target,
-            metadata=metadata,
-            noise_std_dev=noise_std_dev,
-            ramp_up_duration=ramp_up_duration
-        )
-
-
-class ElevatorDoorSensor(LinearRampSensor):
-    """Elevator door cycle count."""
-    def __init__(
-        self, 
-        sensor_id: str, 
-        metadata: Optional[Dict[str, Any]] = None,
-        normal_baseline: float = 50.0,
-        anomaly_target: float = 200.0,  # Door malfunction - excessive cycles
-        noise_std_dev: float = 5.0,
-        ramp_up_duration: float = 30.0,
-    ):
-        super().__init__(
-            sensor_id=sensor_id,
-            system="elevators",
-            unit="cycles/hr",
-            normal_baseline=normal_baseline,
-            anomaly_target=anomaly_target,
-            metadata=metadata,
-            noise_std_dev=noise_std_dev,
-            ramp_up_duration=ramp_up_duration
-        )
-
-
-class ElevatorLoadSensor(LinearRampSensor):
-    """Elevator load sensor (kg)."""
-    def __init__(
-        self, 
-        sensor_id: str, 
-        metadata: Optional[Dict[str, Any]] = None,
-        normal_baseline: float = 300.0,
-        anomaly_target: float = 1200.0,  # Overload
-        noise_std_dev: float = 50.0,
-        ramp_up_duration: float = 5.0,
-    ):
-        super().__init__(
-            sensor_id=sensor_id,
-            system="elevators",
-            unit="kg",
-            normal_baseline=normal_baseline,
-            anomaly_target=anomaly_target,
-            metadata=metadata,
-            noise_std_dev=noise_std_dev,
-            ramp_up_duration=ramp_up_duration
-        )
-
-
-# =============================================================================
-# Environmental Sensors
-# =============================================================================
-
-class AirQualitySensor(LinearRampSensor):
-    """Air quality index (AQI)."""
-    def __init__(
-        self, 
-        sensor_id: str, 
-        metadata: Optional[Dict[str, Any]] = None,
-        normal_baseline: float = 50.0,
-        anomaly_target: float = 150.0,  # Unhealthy
-        noise_std_dev: float = 5.0,
-        ramp_up_duration: float = 60.0,
-    ):
-        super().__init__(
-            sensor_id=sensor_id,
-            system="environmental",
-            unit="AQI",
-            normal_baseline=normal_baseline,
-            anomaly_target=anomaly_target,
-            metadata=metadata,
-            noise_std_dev=noise_std_dev,
-            ramp_up_duration=ramp_up_duration
-        )
-
-
-class VibrationSensor(LinearRampSensor):
-    """Vibration sensor (g)."""
-    def __init__(
-        self, 
-        sensor_id: str, 
-        metadata: Optional[Dict[str, Any]] = None,
-        normal_baseline: float = 0.02,
-        anomaly_target: float = 0.5,  # Mechanical fault
-        noise_std_dev: float = 0.005,
-        ramp_up_duration: float = 30.0,
-    ):
-        super().__init__(
-            sensor_id=sensor_id,
-            system="environmental",
-            unit="g",
-            normal_baseline=normal_baseline,
-            anomaly_target=anomaly_target,
-            metadata=metadata,
-            noise_std_dev=noise_std_dev,
-            ramp_up_duration=ramp_up_duration
-        )
-
-
-class FloodSensor(LinearRampSensor):
-    """Flood detection water level (mm)."""
-    def __init__(
-        self, 
-        sensor_id: str, 
-        metadata: Optional[Dict[str, Any]] = None,
-        normal_baseline: float = 0.0,
-        anomaly_target: float = 50.0,  # Flooding
-        noise_std_dev: float = 0.5,
-        ramp_up_duration: float = 20.0,
-    ):
-        super().__init__(
-            sensor_id=sensor_id,
-            system="environmental",
-            unit="mm",
-            normal_baseline=normal_baseline,
-            anomaly_target=anomaly_target,
-            metadata=metadata,
-            noise_std_dev=noise_std_dev,
-            ramp_up_duration=ramp_up_duration
-        )
-
-
-# =============================================================================
-# Smart Room Sensors
-# =============================================================================
-
-class SmartRoomSensor(LinearRampSensor):
-    """Multi-sensor for smart rooms (comfort index)."""
-    def __init__(
-        self, 
-        sensor_id: str, 
-        metadata: Optional[Dict[str, Any]] = None,
-        normal_baseline: float = 80.0,
-        anomaly_target: float = 40.0,  # Poor comfort
-        noise_std_dev: float = 3.0,
-        ramp_up_duration: float = 90.0,
-    ):
-        super().__init__(
-            sensor_id=sensor_id,
-            system="smart_rooms",
-            unit="comfort",
-            normal_baseline=normal_baseline,
-            anomaly_target=anomaly_target,
-            metadata=metadata,
-            noise_std_dev=noise_std_dev,
-            ramp_up_duration=ramp_up_duration
-        )
-
-
-# =============================================================================
-# Parking Sensors
-# =============================================================================
-
-class ParkingOccupancySensor(LinearRampSensor):
-    """Parking occupancy (% full)."""
-    def __init__(
-        self, 
-        sensor_id: str, 
-        metadata: Optional[Dict[str, Any]] = None,
-        normal_baseline: float = 60.0,
-        anomaly_target: float = 100.0,  # Full
-        noise_std_dev: float = 2.0,
-        ramp_up_duration: float = 120.0,
-    ):
-        super().__init__(
-            sensor_id=sensor_id,
-            system="parking",
-            unit="%",
-            normal_baseline=normal_baseline,
-            anomaly_target=anomaly_target,
-            metadata=metadata,
-            noise_std_dev=noise_std_dev,
-            ramp_up_duration=ramp_up_duration
-        )
-
-
-# =============================================================================
-# Other Systems Sensors
-# =============================================================================
-
-class WasteBinSensor(LinearRampSensor):
-    """Waste bin fill level (%)."""
-    def __init__(
-        self, 
-        sensor_id: str, 
-        metadata: Optional[Dict[str, Any]] = None,
-        normal_baseline: float = 40.0,
-        anomaly_target: float = 100.0,  # Overflow
-        noise_std_dev: float = 3.0,
-        ramp_up_duration: float = 180.0,
-    ):
-        super().__init__(
-            sensor_id=sensor_id,
-            system="waste_management",
-            unit="%",
-            normal_baseline=normal_baseline,
-            anomaly_target=anomaly_target,
-            metadata=metadata,
-            noise_std_dev=noise_std_dev,
-            ramp_up_duration=ramp_up_duration
-        )
-
-
-class IrrigationSensor(LinearRampSensor):
-    """Irrigation soil moisture (%)."""
-    def __init__(
-        self, 
-        sensor_id: str, 
-        metadata: Optional[Dict[str, Any]] = None,
-        normal_baseline: float = 60.0,
-        anomaly_target: float = 20.0,  # Dry soil
-        noise_std_dev: float = 3.0,
-        ramp_up_duration: float = 240.0,
-    ):
-        super().__init__(
-            sensor_id=sensor_id,
-            system="irrigation",
-            unit="%",
-            normal_baseline=normal_baseline,
-            anomaly_target=anomaly_target,
-            metadata=metadata,
-            noise_std_dev=noise_std_dev,
-            ramp_up_duration=ramp_up_duration
-        )
-
-
-class KitchenSensor(LinearRampSensor):
-    """Kitchen equipment temperature (°C)."""
-    def __init__(
-        self, 
-        sensor_id: str, 
-        metadata: Optional[Dict[str, Any]] = None,
-        normal_baseline: float = 4.0,  # Fridge temp
-        anomaly_target: float = 12.0,  # Fridge failing
-        noise_std_dev: float = 0.5,
-        ramp_up_duration: float = 60.0,
-    ):
-        super().__init__(
-            sensor_id=sensor_id,
-            system="kitchen",
-            unit="°C",
-            normal_baseline=normal_baseline,
-            anomaly_target=anomaly_target,
-            metadata=metadata,
-            noise_std_dev=noise_std_dev,
-            ramp_up_duration=ramp_up_duration
-        )
+    else:
+        raise ValueError(f"Unknown pattern: {pattern}")

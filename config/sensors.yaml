@@ -1,0 +1,323 @@
+# Sensor Type Definitions
+# =======================
+# This file defines all sensor types for the synthetic generator.
+# Each sensor inherits behavior from one of three base patterns:
+# - linear: Linear ramp anomaly (most sensors)
+# - sinusoidal: Linear ramp + sine wave overlay (temp, humidity, power)
+# - discrete: Discrete states with probabilities (occupancy, motion)
+
+sensor_types:
+  # ===========================================================================
+  # Electrical Sensors
+  # ===========================================================================
+
+  PowerMeterSensor:
+    pattern: sinusoidal
+    system: electrical
+    unit: kW
+    normal_baseline: 150.0
+    anomaly_target: 250.0
+    noise_std_dev: 5.0
+    ramp_up_duration: 60.0
+    period: 300.0
+    amplitude: 30.0
+    phase_shift: 0.0
+
+  VoltageSensor:
+    pattern: linear
+    system: electrical
+    unit: V
+    normal_baseline: 230.0
+    anomaly_target: 195.0  # Undervoltage
+    noise_std_dev: 2.0
+    ramp_up_duration: 30.0
+
+  THDSensor:
+    pattern: linear
+    system: electrical
+    unit: "%"
+    normal_baseline: 2.0
+    anomaly_target: 8.0
+    noise_std_dev: 0.3
+    ramp_up_duration: 90.0
+
+  # ===========================================================================
+  # HVAC Sensors
+  # ===========================================================================
+
+  HVACSensor:
+    pattern: linear
+    system: hvac
+    unit: Amps
+    normal_baseline: 10.0
+    anomaly_target: 15.0
+    noise_std_dev: 0.2
+    ramp_up_duration: 60.0
+
+  TemperatureSensor:
+    pattern: sinusoidal
+    system: hvac
+    unit: °C
+    normal_baseline: 22.0
+    anomaly_target: 28.0
+    noise_std_dev: 0.3
+    ramp_up_duration: 120.0
+    period: 600.0
+    amplitude: 2.0
+    phase_shift: 0.0
+
+  HumiditySensor:
+    pattern: sinusoidal
+    system: hvac
+    unit: "% RH"
+    normal_baseline: 45.0
+    anomaly_target: 75.0
+    noise_std_dev: 2.0
+    ramp_up_duration: 90.0
+    period: 600.0
+    amplitude: 5.0
+    phase_shift: 3.14159  # pi
+
+  CO2Sensor:
+    pattern: linear
+    system: hvac
+    unit: ppm
+    normal_baseline: 420.0
+    anomaly_target: 1200.0
+    noise_std_dev: 20.0
+    ramp_up_duration: 60.0
+
+  AirflowSensor:
+    pattern: linear
+    system: hvac
+    unit: m³/h
+    normal_baseline: 500.0
+    anomaly_target: 150.0  # Low airflow
+    noise_std_dev: 20.0
+    ramp_up_duration: 45.0
+
+  PressureSensor:
+    pattern: linear
+    system: hvac
+    unit: Pa
+    normal_baseline: 50.0
+    anomaly_target: 10.0  # Low pressure
+    noise_std_dev: 3.0
+    ramp_up_duration: 30.0
+
+  # ===========================================================================
+  # Plumbing Sensors
+  # ===========================================================================
+
+  LeakSensor:
+    pattern: linear
+    system: plumbing
+    unit: L/min
+    normal_baseline: 0.5
+    anomaly_target: 3.0
+    noise_std_dev: 0.05
+    ramp_up_duration: 120.0
+
+  # ===========================================================================
+  # Fire Safety Sensors
+  # ===========================================================================
+
+  SmokeDetectorSensor:
+    pattern: linear
+    system: fire_safety
+    unit: "% obs/m"
+    normal_baseline: 0.1
+    anomaly_target: 5.0
+    noise_std_dev: 0.05
+    ramp_up_duration: 20.0
+
+  HeatSensor:
+    pattern: linear
+    system: fire_safety
+    unit: °C
+    normal_baseline: 25.0
+    anomaly_target: 60.0
+    noise_std_dev: 1.0
+    ramp_up_duration: 30.0
+
+  SprinklerSensor:
+    pattern: linear
+    system: fire_safety
+    unit: bar
+    normal_baseline: 4.0
+    anomaly_target: 1.5  # Low pressure
+    noise_std_dev: 0.2
+    ramp_up_duration: 60.0
+
+  # ===========================================================================
+  # Lighting Sensors
+  # ===========================================================================
+
+  OccupancySensor:
+    pattern: discrete
+    system: lighting
+    unit: presence
+    states: [0, 1]
+    probabilities: [0.7, 0.3]
+    anomaly_state: 1
+
+  LightLevelSensor:
+    pattern: linear
+    system: lighting
+    unit: Lux
+    normal_baseline: 500.0
+    anomaly_target: 50.0  # Lights failing
+    noise_std_dev: 20.0
+    ramp_up_duration: 45.0
+
+  EmergencyLightSensor:
+    pattern: linear
+    system: lighting
+    unit: "%"
+    normal_baseline: 100.0
+    anomaly_target: 20.0  # Low battery
+    noise_std_dev: 1.0
+    ramp_up_duration: 180.0
+
+  # ===========================================================================
+  # Security Sensors
+  # ===========================================================================
+
+  MotionSensor:
+    pattern: discrete
+    system: security
+    unit: activity
+    states: [0, 1]
+    probabilities: [0.8, 0.2]
+    anomaly_state: 1
+
+  AccessControlSensor:
+    pattern: linear
+    system: security
+    unit: attempts/min
+    normal_baseline: 2.0
+    anomaly_target: 15.0  # Brute force attempt
+    noise_std_dev: 0.5
+    ramp_up_duration: 10.0
+
+  # ===========================================================================
+  # Elevator Sensors
+  # ===========================================================================
+
+  ElevatorPositionSensor:
+    pattern: linear
+    system: elevators
+    unit: floor
+    normal_baseline: 20.0
+    anomaly_target: 20.0  # Stuck at same floor
+    noise_std_dev: 0.0  # No noise for stuck elevator
+    ramp_up_duration: 1.0
+
+  ElevatorDoorSensor:
+    pattern: linear
+    system: elevators
+    unit: cycles/hr
+    normal_baseline: 50.0
+    anomaly_target: 200.0  # Door malfunction
+    noise_std_dev: 5.0
+    ramp_up_duration: 30.0
+
+  ElevatorLoadSensor:
+    pattern: linear
+    system: elevators
+    unit: kg
+    normal_baseline: 300.0
+    anomaly_target: 1200.0  # Overload
+    noise_std_dev: 50.0
+    ramp_up_duration: 5.0
+
+  # ===========================================================================
+  # Environmental Sensors
+  # ===========================================================================
+
+  AirQualitySensor:
+    pattern: linear
+    system: environmental
+    unit: AQI
+    normal_baseline: 50.0
+    anomaly_target: 150.0  # Unhealthy
+    noise_std_dev: 5.0
+    ramp_up_duration: 60.0
+
+  VibrationSensor:
+    pattern: linear
+    system: environmental
+    unit: g
+    normal_baseline: 0.02
+    anomaly_target: 0.5  # Mechanical fault
+    noise_std_dev: 0.005
+    ramp_up_duration: 30.0
+
+  FloodSensor:
+    pattern: linear
+    system: environmental
+    unit: mm
+    normal_baseline: 0.0
+    anomaly_target: 50.0  # Flooding
+    noise_std_dev: 0.5
+    ramp_up_duration: 20.0
+
+  # ===========================================================================
+  # Smart Rooms Sensors
+  # ===========================================================================
+
+  SmartRoomSensor:
+    pattern: linear
+    system: smart_rooms
+    unit: comfort
+    normal_baseline: 80.0
+    anomaly_target: 40.0  # Poor comfort
+    noise_std_dev: 3.0
+    ramp_up_duration: 90.0
+
+  # ===========================================================================
+  # Parking Sensors
+  # ===========================================================================
+
+  ParkingOccupancySensor:
+    pattern: sinusoidal
+    system: parking
+    unit: "%"
+    normal_baseline: 60.0
+    anomaly_target: 100.0
+    noise_std_dev: 2.0
+    ramp_up_duration: 120.0
+    period: 600.0
+    amplitude: 40.0
+    phase_shift: 0.0
+
+  # ===========================================================================
+  # Other Systems Sensors
+  # ===========================================================================
+
+  WasteBinSensor:
+    pattern: linear
+    system: waste_management
+    unit: "%"
+    normal_baseline: 40.0
+    anomaly_target: 100.0  # Overflow
+    noise_std_dev: 3.0
+    ramp_up_duration: 180.0
+
+  IrrigationSensor:
+    pattern: linear
+    system: irrigation
+    unit: "%"
+    normal_baseline: 60.0
+    anomaly_target: 20.0  # Dry soil
+    noise_std_dev: 3.0
+    ramp_up_duration: 240.0
+
+  KitchenSensor:
+    pattern: linear
+    system: kitchen
+    unit: °C
+    normal_baseline: 4.0  # Fridge temp
+    anomaly_target: 12.0  # Fridge failing
+    noise_std_dev: 0.5
+    ramp_up_duration: 60.0

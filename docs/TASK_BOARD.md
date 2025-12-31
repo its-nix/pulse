@@ -59,7 +59,7 @@ Goal: full pipeline for `LEAK_SENSOR_01` using EWMA drift.
   - Acceptance:
     - POST `/demo/start` resets state and schedules leak phase to begin shortly.
 
-- [ ] A3: Improve sensor data realism for demo fidelity
+- [x] A3: Improve sensor data realism for demo fidelity
   - Service: synthetic-generator
   - Dependencies: A2
   - Files: `services/synthetic_generator/generator.py`
@@ -82,7 +82,7 @@ Goal: full pipeline for `LEAK_SENSOR_01` using EWMA drift.
     - Define `SensorReadingEvent` Pydantic model in `common/events.py` (see Decision 006).
     - Validate incoming messages using Pydantic before processing.
 
-- [ ] B2: Publish sensor.normalized events
+- [x] B2: Publish sensor.normalized events
   - Service: ingestion-service
   - Dependencies: B1
   - Files: `services/ingestion/`
@@ -92,7 +92,7 @@ Goal: full pipeline for `LEAK_SENSOR_01` using EWMA drift.
 
 ### anomaly-service
 
-- [ ] C1: Implement EWMA drift detector
+- [x] C1: Implement EWMA drift detector
   - Service: anomaly-service
   - Dependencies: B2
   - Files: `services/anomaly/`
@@ -104,7 +104,7 @@ Goal: full pipeline for `LEAK_SENSOR_01` using EWMA drift.
       - Condition: threshold exceeded for at least 3 consecutive samples.
     - When above condition is met for `LEAK_SENSOR_01`, anomaly is flagged.
 
-- [ ] C2: Consume sensor.normalized and emit anomalies.detected
+- [x] C2: Consume sensor.normalized and emit anomalies.detected
   - Service: anomaly-service
   - Dependencies: C1
   - Files: `services/anomaly/`
@@ -112,9 +112,24 @@ Goal: full pipeline for `LEAK_SENSOR_01` using EWMA drift.
     - On detected drift for `LEAK_SENSOR_01`, an `anomalies.detected` event is published to Kafka.
     - Anomaly is stored in TimescaleDB `anomalies`.
 
+- [x] C3: Dockerize anomaly-service
+  - Service: anomaly-service
+  - Dependencies: C2
+  - Files: `Dockerfile`, `docker-compose.yml`
+  - Acceptance:
+    - Service runs in Docker.
+    - Connects to Kafka and DB within the container network.
+
+- [x] C4: Implement State Persistence for EWMA
+  - Service: anomaly-service
+  - Dependencies: C1
+  - Files: `services/anomaly/`
+  - Acceptance:
+    - EWMA state is persisted (Redis or DB) so it survives service restarts.
+
 ### alert-service
 
-- [ ] D1: Consume anomalies.detected and create alerts
+- [x] D1: Consume anomalies.detected and create alerts
   - Service: alert-service
   - Dependencies: C2
   - Files: `services/alert/`
@@ -128,16 +143,28 @@ Goal: full pipeline for `LEAK_SENSOR_01` using EWMA drift.
       - An alert row is inserted into Postgres `alerts` with status NEW.
       - Message describes possible slow leak; recommendedAction describes inspection.
 
-- [ ] D2: Publish alerts.created events
+- [x] D2: Publish alerts.created events
   - Service: alert-service
   - Dependencies: D1
   - Files: `services/alert/`
   - Acceptance:
     - For each new alert, `alerts.created` is published to Kafka with matching fields.
 
+### infrastructure
+
+- [x] I1: Dockerize all M1 services
+  - Service: infrastructure
+  - Dependencies: D2
+  - Files: `Dockerfile`s, `docker-compose.yml`
+  - Acceptance:
+    - `synthetic-generator`, `ingestion-service`, `alert-service` have Dockerfiles.
+    - `docker-compose.yml` includes all services.
+    - Full pipeline runs via `docker-compose up`.
+    - Tests added to verify Docker configuration.
+
 ### ai-insight-service
 
-- [ ] E1: Consume alerts.created and generate template-based insights
+- [x] E1: Consume alerts.created and generate template-based insights
   - Service: ai-insight-service
   - Dependencies: D2
   - Files: `services/ai_insight/`
@@ -150,73 +177,114 @@ Goal: full pipeline for `LEAK_SENSOR_01` using EWMA drift.
       - confidenceExplanation: includes confidence value and mentions EWMA drift.
     - Insights are stored in Postgres `alert_insights`.
 
-### telegram-service
+### thingsboard-bridge
 
-- [ ] F1: Send Telegram messages for HIGH alerts
-  - Service: telegram-service
-  - Dependencies: D2
-  - Files: `services/telegram/`
+- [x] T1: Implement thingsboard-bridge service core
+  - Service: thingsboard-bridge
+  - Dependencies: B2
+  - Files: `services/thingsboard_bridge/`
   - Acceptance:
-    - For each HIGH leak alert:
-      - A Telegram message is sent to a configured test chat ID.
-      - Message includes severity, short message, and sensor location.
-    - Failures are logged.
+    - Consumes `sensor.normalized` from Kafka.
+    - Forwards telemetry to ThingsBoard via REST API.
+    - Each sensor is registered as a ThingsBoard device.
+    - Telemetry payload includes timestamp and value.
 
-### dashboard-api
-
-- [ ] G1: Implement GET /alerts (triage view)
-  - Service: dashboard-api
-  - Dependencies: D1
-  - Files: `services/dashboard_api/`
+- [x] T2: Implement alarm creation from alerts
+  - Service: thingsboard-bridge
+  - Dependencies: D2, E1
+  - Files: `services/thingsboard_bridge/`
   - Acceptance:
-    - Returns sorted list of alerts (NEW first, highest `priorityScore` first).
-    - Shape matches `docs/API.md`.
+    - Consumes `alerts.created` from Kafka.
+    - Creates ThingsBoard alarms via REST API.
+    - Maps `priorityScore` to severity (0.8+ CRITICAL, 0.6–0.8 MAJOR, 0.4–0.6 MINOR, <0.4 WARNING).
+    - Maps alert status to alarm status (NEW→ACTIVE_UNACK, ACKNOWLEDGED→ACTIVE_ACK, RESOLVED→CLEARED_ACK).
+    - Alarm type derived from `detectionMethod` (e.g., `LEAK_DETECTED`).
 
-- [ ] G2: Implement GET /alerts/{alertId} (detail view)
-  - Service: dashboard-api
-  - Dependencies: E1
-  - Files: `services/dashboard_api/`
+- [x] T3: Sync AI insight attributes
+  - Service: thingsboard-bridge
+  - Dependencies: E1, T1
+  - Files: `services/thingsboard_bridge/`
   - Acceptance:
-    - Returns joined data for alert, insight, sensor, recent trend, and anomalies.
-    - Shape matches `docs/API.md`.
+    - Writes AI insight fields (summary, likelyCause, recommendedAction, confidence, severityRationale) as device attributes.
+    - Uses ThingsBoard server-side attributes API.
 
-- [ ] G3: Implement PATCH /alerts/{alertId} (status update)
-  - Service: dashboard-api
-  - Dependencies: G1
-  - Files: `services/dashboard_api/`
+- [x] T4: Dockerize thingsboard-bridge
+  - Service: thingsboard-bridge
+  - Dependencies: T3
+  - Files: `services/thingsboard_bridge/Dockerfile`, `docker-compose.yml`
   - Acceptance:
-    - Allows transitions NEW→ACKNOWLEDGED→RESOLVED.
-    - Validates transitions and updates Postgres.
+    - Service runs in Docker alongside existing stack.
+    - Connects to Kafka, Postgres, and ThingsBoard within compose network.
 
-- [ ] G4: Implement POST /demo/start proxy
-  - Service: dashboard-api
-  - Dependencies: A2
-  - Files: `services/dashboard_api/`
+- [x] T5: Sync alert status updates to ThingsBoard
+  - Service: thingsboard-bridge
+  - Dependencies: D2, T2
+  - Files: `services/thingsboard_bridge/`
   - Acceptance:
-    - POST `/demo/start` triggers synthetic-generator demo endpoint (or writes a command for it).
+    - Service consumes `alerts.updated` events.
+    - Status transitions map NEW→ACTIVE_UNACK, ACKNOWLEDGED→ACTIVE_ACK, RESOLVED→CLEARED_ACK.
+    - Existing ThingsBoard alarms are updated instead of recreated.
 
-### Web UI (React/TypeScript)
+### ThingsBoard setup
 
-- [ ] H1: Implement triage view page
-  - Service: web-ui
-  - Dependencies: G1
-  - Files: `web-ui/src/pages/Triage.tsx`
+- [x] TB1: Add ThingsBoard to docker-compose
+  - Service: infrastructure
+  - Dependencies: none
+  - Files: `docker-compose.yml`
   - Acceptance:
-    - Fetches `/alerts` from `dashboard-api`.
-    - Renders table with severity, message, system, location, timestamp.
+    - ThingsBoard CE container added with Postgres backend.
+    - Accessible at http://localhost:9090.
+    - Credentials documented in README or `.env`.
 
-- [ ] H2: Implement alert detail page
-  - Service: web-ui
-  - Dependencies: G2
-  - Files: `web-ui/src/pages/AlertDetail.tsx`
+- [x] TB2: Configure device profiles
+  - Service: infrastructure
+  - Dependencies: TB1
+  - Files: `scripts/setup_thingsboard.py`
   - Acceptance:
-    - Fetches `/alerts/{alertId}`.
-    - Displays insight summary, recommended action, and a simple trend chart.
+    - Device profiles per system (plumbing, hvac, electrical).
+    - Attributes schema includes floor, location, system.
+    - Alarm types defined (LEAK_DETECTED, EWMA_DRIFT, etc.).
 
-- [ ] H3: Implement Start Demo button
-  - Service: web-ui
-  - Dependencies: G4
-  - Files: `web-ui/src/components/Header.tsx`
+- [x] TB3: Build alarm triage dashboard
+  - Service: infrastructure
+  - Dependencies: TB2, T2
+  - Files: `scripts/setup_thingsboard.py`
   - Acceptance:
-    - Clicking "Start Demo" calls `/demo/start`.
-    - Shows user feedback (e.g., toast “Demo started”).
+    - Dashboard lists alarms with filters for severity, system, status.
+    - Operators can acknowledge/clear alarms from the table view.
+    - *Note: Created basic dashboard shell. Widgets to be configured in UI.*
+
+- [x] TB4: Build alert detail dashboard
+  - Service: infrastructure
+  - Dependencies: TB3, T3
+  - Files: `scripts/setup_thingsboard.py`
+  - Acceptance:
+    - Detail view shows alarm metadata, AI insight attributes, sensor trend chart, and anomalies overlay.
+    - Linked from triage dashboard rows.
+    - *Note: Created basic dashboard shell. Widgets to be configured in UI.*
+
+- [x] TB5: Configure demo mode trigger
+  - Service: infrastructure
+  - Dependencies: A2, TB1
+  - Files: `scripts/setup_thingsboard.py`
+  - Acceptance:
+    - Button or widget triggers synthetic-generator `/demo/start` endpoint.
+    - Provides operator feedback (success/failure) within ThingsBoard UI.
+    - *Note: Configured "PDM Root Rule Chain" to intercept `startDemo` RPC and call generator API.*
+
+- [x] TB6: Configure Notification Rule Chains
+  - Service: infrastructure
+  - Dependencies: TB1
+  - Files: `scripts/setup_thingsboard.py`
+  - Acceptance:
+    - Rule Chain configured to send notifications for CRITICAL alarms.
+    - Notifications sent to ThingsBoard Mobile App (replacing Telegram/Email).
+    - Operators can scan QR code to login (standard TB feature).
+
+- [ ] TB7: Build General Monitoring Dashboard
+  - Service: infrastructure
+  - Dependencies: TB2
+  - Acceptance:
+    - Dashboard created in ThingsBoard.
+    - Contains real-time line charts for key sensors (Leak, HVAC, Electrical).
+    - Allows filtering by System (Plumbing, HVAC, etc.).

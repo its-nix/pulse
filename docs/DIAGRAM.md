@@ -3,13 +3,13 @@
 ```text
                       ┌────────────────────────────┐
                       │      ThingsBoard UI        │
-                      │   (later milestone)        │
+                      │ (primary operator surface) │
                       └────────────┬───────────────┘
                                    ▲
-                                   │ REST/MQTT (telemetry, alarms)
+                                   │ REST (telemetry, alarms, attributes)
                                    │
                          ┌─────────┴─────────┐
-                         │ thingsboard-bridge│ (later milestone)
+                         │ thingsboard-bridge│
                          └─────────┬─────────┘
                                    │
                                    │
@@ -19,17 +19,16 @@
    │   - sensor.readings                                           │
    │   - sensor.normalized                                         │
    │   - anomalies.detected                                        │
-   │   - alerts.created                                            │
-   │   - alerts.updated                                            │
+   │   - alerts.created / alerts.updated                           │
+   │   - insights.generated                                        │
    └───────────────────────────────────────────────────────────────┘
           ▲                 ▲                  ▲              ▲
-          │                 │                  │              │
           │                 │                  │              │
 ┌─────────┴────────┐ ┌──────┴─────────┐ ┌──────┴─────────┐ ┌──┴─────────────┐
 │ synthetic-       │ │ ingestion-     │ │ anomaly-      │ │ alert-service   │
 │ generator        │ │ service        │ │ service       │ │                 │
-│  - generates     │ │  - read        │ │  - read       │ │  - read         │
-│    sensor data   │ │    sensor.readings │ sensor.normalized│ anomalies.detected│
+│  - multi-sensor  │ │  - read        │ │  - read       │ │  - read         │
+│    demo streams  │ │    sensor.readings │ sensor.normalized│ anomalies.detected│
 │  - publish to    │ │  - write       │ │  - detect     │ │  - score,        │
 │    sensor.readings││    raw_readings│ │    anomalies   │ │    persist alerts│
 └─────────┬────────┘ │  - publish     │ │  - write      │ │  - publish       │
@@ -37,43 +36,23 @@
           │          └───────────┬────┘ └──────┬─────────┘ └──────────┬──────┘
           │                      │             │                      │
           │                      │             │                      │
-          │                      │             │                      │
           │                 ┌────┴────┐   ┌────┴────┐           ┌─────┴──────┐
-          │                 │Timescale│   │ Postgres│           │ Kafka      │
-          │                 │ DB      │   │ DB      │           │ (alerts.*) │
-          │                 │(raw,anom)   │(alerts, │           └────────────┘
-          │                 └────┬────┘   │ users,  │
-          │                      │        │ insights│
+          │                 │Timescale│   │ Postgres│           │ telegram   │
+          │                 │ DB      │   │ DB      │           │ service    │
+          │                 │(raw,anom)   │(alerts, │           │(alerts.created)
+          │                 └────┬────┘   │ insights│           └────────────┘
           │                      │        └────┬────┘
-          │                      │             │
           │                      │             │
           │                      │      ┌──────┴──────────┐
           │                      │      │ ai-insight-     │
           │                      │      │ service         │
           │                      │      │  - read alerts  │
           │                      │      │  - read history │
-          │                      │      │  - write        │
-          │                      │      │    alert_insights
+          │                      │      │  - write insights│
           │                      │      └──────┬──────────┘
           │                      │             │
           │                      │             │
-          │                      │   ┌─────────┴─────────┐
-          │                      │   │ telegram-service  │
-          │                      │   │  - consume        │
-          │                      │   │    alerts.created │
-          │                      │   │  - send Telegram  │
-          │                      │   └─────────┬─────────┘
-          │                      │             │
-          │                      │             │
-          │                ┌─────┴─────────────┴─────┐
-          │                │     dashboard-api       │
-          │                │  - HTTP/WebSocket API   │
-          │                │  - read Postgres &      │
-          │                │    Timescale            │
-          │                └──────────┬──────────────┘
-          │                           │
-          │                           │ HTTP/WebSocket
-          │                           ▼
-                         ┌────────────────────────────┐
-                         │        Web UI (React)      │
-                         └────────────────────────────┘
+          ▼                      ▼             │
+   thingsboard-bridge consumes telemetry, alerts, insights, ensures
+   devices/alarms/attributes exist in ThingsBoard for visualization.
+```

@@ -2,7 +2,7 @@
 
 ## Responsibility
 
-Generate higher-level explanatory insights for alerts and store them for use by the dashboard.
+Generate higher-level explanatory insights for alerts and store them for use by ThingsBoard (via the bridge service).
 
 ## Milestone M1 Scope
 
@@ -38,7 +38,7 @@ Behaviors:
       - Include numeric confidence and mention EWMA.
       - Example: `"Confidence 0.92 based on EWMA drift above threshold for 3 consecutive readings."`
 
-- Persist insight to Postgres `alert_insights`.
+- Persist insight to Postgres `alert_insights` and publish an `insights.generated` event consumed by `thingsboard-bridge` to update device attributes.
 
 Interfaces:
 

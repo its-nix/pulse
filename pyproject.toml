@@ -8,8 +8,12 @@ dependencies = [
     "psycopg[binary]",
     "sqlalchemy",
     "fastapi",
-    "uvicorn",
+    "uvicorn[standard]",
     "pydantic",
+    "jinja2>=3.1.6",
+    "httpx>=0.28.1",
+    "pydantic-settings>=2.12.0",
+    "pyyaml>=6.0.1",
 ]
 
 [project.optional-dependencies]
@@ -47,5 +51,5 @@ dev = [
     "httpx>=0.28.1",
 ]
 
-[tool.setuptools]
-packages = ["common", "services"]
+[tool.setuptools.packages.find]
+include = ["common*", "services*"]

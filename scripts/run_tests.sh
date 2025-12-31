@@ -22,6 +22,7 @@ echo "Running Tests (Pytest)"
 echo "========================================"
 # Check if pytest is installed
 if command -v pytest &> /dev/null; then
+    export PYTHONPATH=$PYTHONPATH:.
     pytest -v
 else
     echo "ERROR: pytest not found. Please install dev dependencies."

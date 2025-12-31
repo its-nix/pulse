@@ -34,8 +34,7 @@ services/
   alert/
   ai_insight/
   telegram/
-  dashboard_api/
-web-ui/
+  thingsboard_bridge/
 docs/
 schemas/
 tests/
@@ -50,7 +49,7 @@ Within each service:
 3. Language and Stack
 	•	Backend services: Python 3.11+.
 	•	Package Manager: `uv` (use `uv add`, `uv sync`, etc.).
-	•	Web UI: React + TypeScript under web-ui/.
+	•	Operator UI: ThingsBoard CE (configured externally, fed by thingsboard-bridge).
 	•	Event bus: Kafka.
 	•	Databases:
 	•	TimescaleDB for raw_readings, anomalies.
@@ -84,4 +83,4 @@ Within each service:
 	•	Do not implement multi-tenant or multi-building features.
 	•	Do not build complex plugin systems for models in the PoC.
 	•	Do not add heavy frameworks without a clear need.
-	•	Do not let the Web UI talk directly to DBs or services other than dashboard-api.
+	•	Do not bypass service boundaries (e.g., ThingsBoard must only interact through thingsboard-bridge).

@@ -1,103 +1,121 @@
+"""
+Anomaly Service - ML algorithm execution engine.
+
+Responsibilities:
+- Consumes sensor data from sensor.readings topic
+- Applies custom ML algorithms (EWMA drift detection in M1)
+- Maintains stateful detection state in detector_states table
+- Writes anomalies to TimescaleDB anomalies table
+- Publishes anomaly events to anomalies.detected topic
+
+Future: Isolation Forest, vibration analysis, THD monitoring, RUL estimation
+"""
+
 import logging
-import os
 from datetime import datetime
 
+from common.config import get_anomaly_service_config
 from common.db import get_db_context
-from common.events import AnomalyDetectedEvent
+from common.events import AnomalyDetectedEvent, SensorReadingEvent
 from common.kafka import KafkaConsumerAdapter, KafkaProducerAdapter
+from common.models import Anomaly
 from services.anomaly.detector import EWMADetector
-from services.anomaly.models import Anomaly
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
+
 def main():
-    bootstrap_servers = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092")
-    consume_topic = "sensor.normalized"
-    produce_topic = "anomalies.detected"
-    group_id = "anomaly-service-group"
-    
+    """Main anomaly detection service loop."""
+    config = get_anomaly_service_config()
+
+    consume_topic = config.kafka_topic_sensor_readings  # Changed from sensor.normalized
+    produce_topic = config.kafka_topic_anomalies_detected
+
     consumer = KafkaConsumerAdapter(
-        topic=consume_topic, 
-        bootstrap_servers=bootstrap_servers, 
-        group_id=group_id
+        topic=consume_topic,
+        bootstrap_servers=config.kafka_bootstrap_servers,
+        group_id=config.kafka_group_id
     )
 
     producer = KafkaProducerAdapter(
-        bootstrap_servers=bootstrap_servers
+        bootstrap_servers=config.kafka_bootstrap_servers
     )
-    
+
     detector = EWMADetector()
-    
-    logger.info(
-        f"Starting anomaly service, consuming from {consume_topic}, producing to {produce_topic}"
-    )
-    
+
+    logger.info(f"Starting anomaly service")
+    logger.info(f"Consuming from: {consume_topic}")
+    logger.info(f"Publishing to: {produce_topic}")
+    logger.info(f"Database: {config.database_url.split('@')[1]}")
+
     try:
         for message in consumer.consume():
             try:
-                # Message is a dict, expected to match SensorNormalizedEvent
-                sensor_id = message.get("sensorId")
-                value = message.get("value")
-                timestamp_str = message.get("timestamp")
-                system = message.get("system")
-                
-                if not sensor_id or value is None:
-                    continue
-                    
-                with get_db_context() as session:
-                    confidence = detector.process_reading(sensor_id, value, db_session=session)
-                    
+                # Validate and parse sensor reading
+                event = SensorReadingEvent(**message)
+
+                with get_db_context(config) as session:
+                    # Run EWMA drift detection
+                    confidence = detector.process_reading(
+                        sensor_id=event.sensorId,
+                        value=event.value,
+                        db_session=session
+                    )
+
                     if confidence:
                         logger.info(
-                            f"Anomaly detected for {sensor_id} with confidence {confidence}"
+                            f"Anomaly detected: {event.sensorId} = {event.value} "
+                            f"(confidence: {confidence:.3f})"
                         )
-                        
-                        # Handle timestamp parsing
-                        if isinstance(timestamp_str, str):
-                            timestamp = datetime.fromisoformat(timestamp_str.replace('Z', '+00:00'))
-                        else:
-                            # Assuming it might be already a datetime object if not serialized, 
-                            # but Kafka consumer usually returns dicts from JSON.
-                            timestamp = datetime.now() # Fallback or error?
-                        
-                        # Determine metric - for M1 hardcoded to water_flow for LEAK_SENSOR_01
-                        metric = "water_flow" if "LEAK" in sensor_id else "unknown"
 
-                        # Create event
-                        event = AnomalyDetectedEvent(
-                            timestamp=timestamp,
-                            sensorId=sensor_id,
-                            system=system,
+                        # Determine metric based on sensor type
+                        # TODO: Make this configurable per sensor type
+                        if "LEAK" in event.sensorId:
+                            metric = "water_flow"
+                        elif "TEMP" in event.sensorId:
+                            metric = "temperature"
+                        elif "CURRENT" in event.sensorId:
+                            metric = "current"
+                        else:
+                            metric = "value"
+
+                        # Create anomaly event
+                        anomaly_event = AnomalyDetectedEvent(
+                            timestamp=event.timestamp,
+                            sensorId=event.sensorId,
+                            system=event.system,
                             detectionMethod="ewma_drift",
                             confidence=confidence,
                             metric=metric,
-                            extra={}
+                            extra={"baseline": detector._get_baseline(event.sensorId, session)}
                         )
-                        
-                        # Write to DB
+
+                        # Persist anomaly to TimescaleDB
                         anomaly = Anomaly(
-                            timestamp=event.timestamp,
-                            sensor_id=event.sensorId,
-                            system=event.system,
-                            detection_method=event.detectionMethod,
-                            confidence=event.confidence,
-                            metric=event.metric,
-                            extra=event.extra
+                            timestamp=anomaly_event.timestamp,
+                            sensor_id=anomaly_event.sensorId,
+                            system=anomaly_event.system,
+                            detection_method=anomaly_event.detectionMethod,
+                            confidence=anomaly_event.confidence,
+                            metric=anomaly_event.metric,
+                            extra=anomaly_event.extra
                         )
                         session.add(anomaly)
-                        
-                        # Publish event
-                        producer.send(produce_topic, event.model_dump(mode='json'))
-                    
+
+                        # Publish to Kafka
+                        producer.send(produce_topic, anomaly_event.model_dump(mode='json'))
+
             except Exception as e:
-                logger.error(f"Error processing message: {e}")
-                
+                logger.error(f"Error processing message: {e}", exc_info=True)
+                # Continue processing next message
+
     except KeyboardInterrupt:
-        logger.info("Stopping anomaly service...")
+        logger.info("Shutting down anomaly service...")
     finally:
         consumer.close()
         producer.close()
+
 
 if __name__ == "__main__":
     main()
