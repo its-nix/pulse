@@ -1,0 +1,200 @@
+version: '3.8'
+
+networks:
+  pdm-network:
+    driver: bridge
+
+volumes:
+  kafka-data:
+  timescaledb-data:
+  thingsboard-data:
+  ollama-data:
+
+services:
+  # Kafka (KRaft mode - no Zookeeper required)
+  kafka:
+    image: confluentinc/cp-kafka:7.5.0
+    container_name: pdm-kafka
+    ports:
+      - "9092:9092"
+      - "9093:9093"
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      CLUSTER_ID: "MkU3OEVBNTcwNTJENDM2Qk"
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    networks:
+      - pdm-network
+    healthcheck:
+      test: ["CMD", "kafka-broker-api-versions", "--bootstrap-server", "localhost:9092"]
+      interval: 10s
+      timeout: 10s
+      retries: 5
+
+  # Redpanda Console (Kafka UI)
+  redpanda-console:
+    image: redpandadata/console:latest
+    container_name: pdm-redpanda-console
+    ports:
+      - "8080:8080"
+    environment:
+      KAFKA_BROKERS: kafka:9092
+    depends_on:
+      kafka:
+        condition: service_healthy
+    networks:
+      - pdm-network
+    restart: unless-stopped
+
+  # CMAK (Kafka Manager)
+  cmak:
+    image: ghcr.io/eshepelyuk/dckr/cmak-3.0.0.6:latest
+    container_name: pdm-cmak
+    ports:
+      - "9000:9000"
+    environment:
+      ZK_HOSTS: "kafka:9093"
+    depends_on:
+      kafka:
+        condition: service_healthy
+    networks:
+      - pdm-network
+    restart: unless-stopped
+
+  # TimescaleDB (Time-series database)
+  timescaledb:
+    image: timescale/timescaledb:latest-pg15
+    container_name: pdm-timescaledb
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_DB: pdm
+      POSTGRES_USER: pdm_user
+      POSTGRES_PASSWORD: pdm_password
+    volumes:
+      - timescaledb-data:/var/lib/postgresql/data
+      - ./scripts/init-timescaledb.sql:/docker-entrypoint-initdb.d/init.sql
+    networks:
+      - pdm-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pdm_user -d pdm"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  # Kafka Connect with JDBC Sink
+  kafka-connect:
+    image: confluentinc/cp-kafka-connect:7.5.0
+    container_name: pdm-kafka-connect
+    ports:
+      - "8083:8083"
+    environment:
+      CONNECT_BOOTSTRAP_SERVERS: kafka:9092
+      CONNECT_REST_PORT: 8083
+      CONNECT_GROUP_ID: pdm-connect-cluster
+      CONNECT_CONFIG_STORAGE_TOPIC: pdm-connect-configs
+      CONNECT_OFFSET_STORAGE_TOPIC: pdm-connect-offsets
+      CONNECT_STATUS_STORAGE_TOPIC: pdm-connect-status
+      CONNECT_CONFIG_STORAGE_REPLICATION_FACTOR: 1
+      CONNECT_OFFSET_STORAGE_REPLICATION_FACTOR: 1
+      CONNECT_STATUS_STORAGE_REPLICATION_FACTOR: 1
+      CONNECT_KEY_CONVERTER: org.apache.kafka.connect.json.JsonConverter
+      CONNECT_VALUE_CONVERTER: org.apache.kafka.connect.json.JsonConverter
+      CONNECT_PLUGIN_PATH: /usr/share/java,/usr/share/confluent-hub-components
+    depends_on:
+      kafka:
+        condition: service_healthy
+      timescaledb:
+        condition: service_healthy
+    networks:
+      - pdm-network
+    volumes:
+      - ./scripts/configure-connectors.sh:/opt/configure-connectors.sh
+    command:
+      - bash
+      - -c
+      - |
+        /etc/confluent/docker/run &
+        sleep 30
+        bash /opt/configure-connectors.sh
+        wait
+    restart: unless-stopped
+
+  # ThingsBoard (IoT Platform)
+  thingsboard:
+    image: thingsboard/tb-postgres:latest
+    container_name: pdm-thingsboard
+    ports:
+      - "9090:9090"
+      - "1883:1883"
+      - "5683:5683"
+    environment:
+      TB_QUEUE_TYPE: kafka
+      TB_KAFKA_SERVERS: kafka:9092
+      SPRING_DATASOURCE_URL: jdbc:postgresql://timescaledb:5432/thingsboard
+      SPRING_DATASOURCE_USERNAME: pdm_user
+      SPRING_DATASOURCE_PASSWORD: pdm_password
+    depends_on:
+      kafka:
+        condition: service_healthy
+      timescaledb:
+        condition: service_healthy
+    volumes:
+      - thingsboard-data:/data
+    networks:
+      - pdm-network
+    restart: unless-stopped
+
+  # Ollama (Local LLM)
+  ollama:
+    image: ollama/ollama:latest
+    container_name: pdm-ollama
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama-data:/root/.ollama
+    networks:
+      - pdm-network
+    restart: unless-stopped
+
+  # Synthetic Generator Service
+  synthetic-generator:
+    build:
+      context: .
+      dockerfile: services/synthetic-generator/Dockerfile
+    container_name: pdm-synthetic-generator
+    ports:
+      - "8000:8000"
+    environment:
+      SERVICE_HOST: 0.0.0.0
+      SERVICE_PORT: 8000
+      SERVICE_LOG_LEVEL: info
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      KAFKA_TOPIC: sensor.readings
+      STREAMING_INTERVAL_SECONDS: 60.0
+      STREAMING_ENABLED: true
+      SENSOR_ENABLE_PATTERNS: true
+    depends_on:
+      kafka:
+        condition: service_healthy
+    networks:
+      - pdm-network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import httpx; httpx.get('http://localhost:8000/health')"]
+      interval: 30s
+      timeout: 10s
+      start_period: 40s
+      retries: 3
