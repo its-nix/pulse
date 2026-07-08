@@ -1,9 +1,0 @@
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: synthetic-generator-config
-  namespace: pdm-mvp
-data:
-  SENSOR_COUNT: "9388"
-  BUILDING_NAME: "Poalim Center"
-  KAFKA_TOPIC: "sensor.readings"

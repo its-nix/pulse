@@ -1,7 +1,0 @@
-apiVersion: v1
-kind: Namespace
-metadata:
-  name: pdm-mvp
-  labels:
-    app.kubernetes.io/name: pdm-mvp
-    app.kubernetes.io/part-of: predictive-maintenance
