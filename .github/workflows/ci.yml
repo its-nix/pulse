@@ -30,8 +30,6 @@ jobs:
         with:
           node-version: 22
       - run: npm ci
-        # tolerate missing frontend before Task 11 lands
-        continue-on-error: false
       - run: npm run lint
       - run: npx tsc --noEmit
       - run: npm run build

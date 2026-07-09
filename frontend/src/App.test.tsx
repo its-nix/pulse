@@ -7,5 +7,5 @@ test("renders the Hebrew app title", () => {
 });
 
 test("document direction is RTL", () => {
-  expect(document.documentElement.getAttribute("dir") ?? "rtl").toBe("rtl");
+  expect(document.documentElement.getAttribute("dir")).toBe("rtl");
 });
