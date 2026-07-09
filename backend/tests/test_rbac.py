@@ -6,7 +6,6 @@ from app.api.rbac import region_filter, require_roles
 from app.core.security import hash_password, new_totp_secret
 from app.models.user import Role, User
 
-
 # a probe route mounted just for tests
 probe = APIRouter(prefix="/api/_test")
 
@@ -32,7 +31,9 @@ def mount_probe():
     from app.main import app
     app.include_router(probe)
     yield
-    app.router.routes = [r for r in app.router.routes if not getattr(r, "path", "").startswith("/api/_test")]
+    app.router.routes = [
+        r for r in app.router.routes if not getattr(r, "path", "").startswith("/api/_test")
+    ]
 
 
 @pytest.mark.asyncio

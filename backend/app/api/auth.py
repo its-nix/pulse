@@ -3,7 +3,7 @@
 from typing import Annotated
 
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import SESSION_COOKIE, CurrentUser
@@ -15,9 +15,9 @@ router = APIRouter(prefix="/api")
 
 
 class LoginRequest(BaseModel):
-    username: str
-    password: str
-    totp_code: str
+    username: str = Field(max_length=64)
+    password: str = Field(max_length=128)
+    totp_code: str = Field(max_length=8)
 
 
 class UserInfo(BaseModel):
@@ -48,7 +48,8 @@ async def login(
             db, username=body.username, password=body.password, totp_code=body.totp_code
         )
     except auth_svc.LoginError as e:
-        raise HTTPException(status_code=423 if e.reason == "locked" else 401, detail=e.reason)
+        status = 423 if e.reason == "locked" else 401
+        raise HTTPException(status_code=status, detail=e.reason) from e
     response.set_cookie(SESSION_COOKIE, token, **_cookie_kwargs())
     return UserInfo(username=user.username, display_name=user.display_name,
                     role=user.role.value, region=user.region)

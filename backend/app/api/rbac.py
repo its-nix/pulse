@@ -9,7 +9,7 @@ _NATIONAL_VISIBILITY = {Role.NATIONAL_MANAGER, Role.EXECUTIVE}
 
 
 def require_roles(*roles: Role):
-    async def _check(user: User = Depends(get_current_user)) -> User:
+    async def _check(user: User = Depends(get_current_user)) -> User:  # noqa: B008 (standard FastAPI DI pattern)
         if user.role not in roles:
             raise HTTPException(status_code=403, detail="forbidden")
         return user

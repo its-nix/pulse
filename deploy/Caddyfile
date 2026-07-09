@@ -3,7 +3,7 @@
 	auto_https disable_redirects
 }
 
-:80 {
+(pdm_site) {
 	handle /api/* {
 		reverse_proxy backend:8000
 	}
@@ -15,4 +15,13 @@
 		try_files {path} /index.html
 		file_server
 	}
+}
+
+:80 {
+	import pdm_site
+}
+
+:443 {
+	tls internal
+	import pdm_site
 }

@@ -23,9 +23,23 @@ async def test_login_sets_cookie_and_me_works(client, db):
     assert resp.json()["role"] == "national_manager"
     assert "pdm_session" in resp.cookies
 
+    set_cookie = resp.headers["set-cookie"]
+    assert "HttpOnly" in set_cookie
+    assert "SameSite=strict" in set_cookie.replace("Strict", "strict")
+    assert "Path=/" in set_cookie
+    assert "Max-Age=" in set_cookie
+
     me = await client.get("/api/me")
     assert me.status_code == 200
     assert me.json()["username"] == "admin"
+
+
+@pytest.mark.asyncio
+async def test_login_oversized_username_is_422_not_500(client):
+    resp = await client.post("/api/auth/login", json={
+        "username": "x" * 300, "password": "p", "totp_code": "000000",
+    })
+    assert resp.status_code == 422
 
 
 @pytest.mark.asyncio

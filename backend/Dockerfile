@@ -2,7 +2,7 @@ FROM python:3.12-slim AS base
 RUN pip install --no-cache-dir uv
 WORKDIR /srv
 COPY pyproject.toml uv.lock* ./
-RUN uv sync --frozen --no-dev --no-install-project || uv sync --no-dev --no-install-project
+RUN uv sync --frozen --no-dev --no-install-project
 COPY app ./app
 COPY alembic.ini ./
 COPY migrations ./migrations
