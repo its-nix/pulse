@@ -24,3 +24,17 @@ async def test_seed_is_idempotent(db):
     await seed(db)
     count = (await db.execute(select(func.count()).select_from(User))).scalar_one()
     assert count == 5
+
+
+@pytest.mark.asyncio
+async def test_seed_partial_state_returns_all_five(db):
+    pairs = await seed(db)
+    assert len(pairs) == 5
+    # delete two users, reseed — must recreate them and still return all 5
+    from sqlalchemy import delete
+    await db.execute(delete(User).where(User.username.in_(["arik", "rami.tech"])))
+    await db.commit()
+    pairs = await seed(db)
+    assert len(pairs) == 5
+    count = (await db.execute(select(func.count()).select_from(User))).scalar_one()
+    assert count == 5

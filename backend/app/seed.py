@@ -25,7 +25,6 @@ DEMO_USERS: list[dict] = [
 
 async def seed(db: AsyncSession) -> list[tuple[str, str]]:
     password = os.environ.get("SEED_PASSWORD", "Demo!2026")
-    created: list[tuple[str, str]] = []
     for spec in DEMO_USERS:
         exists = (
             await db.execute(select(User).where(User.username == spec["username"]))
@@ -34,12 +33,12 @@ async def seed(db: AsyncSession) -> list[tuple[str, str]]:
             continue
         secret = new_totp_secret()
         db.add(User(password_hash=hash_password(password), totp_secret=secret, **spec))
-        created.append((spec["username"], totp_provisioning_uri(secret, spec["username"])))
     await db.commit()
-    if not created:  # already seeded — return existing provisioning URIs
-        users = (await db.execute(select(User))).scalars()
-        created = [(u.username, totp_provisioning_uri(u.totp_secret, u.username)) for u in users]
-    return created
+    demo_usernames = [spec["username"] for spec in DEMO_USERS]
+    users = (
+        await db.execute(select(User).where(User.username.in_(demo_usernames)))
+    ).scalars()
+    return [(u.username, totp_provisioning_uri(u.totp_secret, u.username)) for u in users]
 
 
 async def _main() -> None:
