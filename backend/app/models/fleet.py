@@ -10,7 +10,9 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.db import Base
 
-_enum_values = lambda e: [m.value for m in e]  # noqa: E731
+
+def _enum_values(e: type[enum.Enum]) -> list[str]:
+    return [m.value for m in e]
 
 
 class Region(enum.StrEnum):

@@ -69,3 +69,6 @@ def downgrade() -> None:
     op.drop_index(op.f('ix_branches_region'), table_name='branches')
     op.drop_table('branches')
     # ### end Alembic commands ###
+    sa.Enum(name="building_system").drop(op.get_bind(), checkfirst=False)
+    sa.Enum(name="branch_size").drop(op.get_bind(), checkfirst=False)
+    sa.Enum(name="region").drop(op.get_bind(), checkfirst=False)
