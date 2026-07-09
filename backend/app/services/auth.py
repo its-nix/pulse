@@ -1,0 +1,106 @@
+"""Authentication: login with throttling, DB-backed sessions, audit trail."""
+
+from datetime import UTC, datetime, timedelta
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import settings
+from app.core.security import (
+    hash_token,
+    new_session_token,
+    verify_password,
+    verify_totp,
+)
+from app.models.audit import AuditLog
+from app.models.user import AuthSession, User
+
+MAX_FAILED_ATTEMPTS = 5
+LOCK_MINUTES = 15
+
+
+class LoginError(Exception):
+    def __init__(self, reason: str) -> None:
+        self.reason = reason
+        super().__init__(reason)
+
+
+def _audit(db: AsyncSession, actor: str | None, action: str, **details: object) -> None:
+    db.add(AuditLog(actor=actor, action=action, details=dict(details)))
+
+
+async def login(
+    db: AsyncSession, *, username: str, password: str, totp_code: str
+) -> tuple[User, str]:
+    user = (
+        await db.execute(select(User).where(User.username == username))
+    ).scalar_one_or_none()
+
+    if user is None:
+        _audit(db, username, "login_failed", why="unknown_user")
+        await db.commit()
+        raise LoginError("bad_credentials")
+
+    now = datetime.now(UTC)
+    if user.locked_until is not None and user.locked_until > now:
+        _audit(db, username, "login_locked")
+        await db.commit()
+        raise LoginError("locked")
+    if not user.is_active:
+        _audit(db, username, "login_failed", why="inactive")
+        await db.commit()
+        raise LoginError("inactive")
+
+    if not (verify_password(user.password_hash, password) and verify_totp(user.totp_secret, totp_code)):
+        user.failed_attempts += 1
+        if user.failed_attempts >= MAX_FAILED_ATTEMPTS:
+            user.locked_until = now + timedelta(minutes=LOCK_MINUTES)
+            user.failed_attempts = 0
+            _audit(db, username, "login_locked", lock_minutes=LOCK_MINUTES)
+        else:
+            _audit(db, username, "login_failed", why="bad_credentials")
+        await db.commit()
+        raise LoginError("bad_credentials")
+
+    user.failed_attempts = 0
+    user.locked_until = None
+    token = new_session_token()
+    db.add(
+        AuthSession(
+            token_hash=hash_token(token),
+            user_id=user.id,
+            expires_at=now + timedelta(minutes=settings.session_ttl_minutes),
+        )
+    )
+    _audit(db, username, "login_success")
+    await db.commit()
+    return user, token
+
+
+async def get_session_user(db: AsyncSession, token: str) -> User | None:
+    now = datetime.now(UTC)
+    row = (
+        await db.execute(
+            select(AuthSession, User)
+            .join(User, AuthSession.user_id == User.id)
+            .where(AuthSession.token_hash == hash_token(token))
+        )
+    ).one_or_none()
+    if row is None:
+        return None
+    session, user = row
+    if session.revoked_at is not None or session.expires_at <= now or not user.is_active:
+        return None
+    return user
+
+
+async def logout(db: AsyncSession, token: str) -> None:
+    session = (
+        await db.execute(
+            select(AuthSession).where(AuthSession.token_hash == hash_token(token))
+        )
+    ).scalar_one_or_none()
+    if session is not None and session.revoked_at is None:
+        session.revoked_at = datetime.now(UTC)
+        _audit(db, None, "logout", session_id=session.id)
+        await db.commit()
