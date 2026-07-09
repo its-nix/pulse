@@ -9,6 +9,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from fastapi import FastAPI
 
 from app.api.auth import router as auth_router
+from app.api.branches import router as branches_router
 from app.core.config import settings
 from app.core.db import SessionLocal
 from app.simulator.tick import run_tick
@@ -60,6 +61,7 @@ app = FastAPI(
     lifespan=lifespan,
 )
 app.include_router(auth_router)
+app.include_router(branches_router)
 
 
 @app.get("/healthz")

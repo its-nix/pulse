@@ -1,10 +1,9 @@
-import pyotp
 import pytest
 from fastapi import APIRouter
 
 from app.api.rbac import region_filter, require_roles
-from app.core.security import hash_password, new_totp_secret
 from app.models.user import Role, User
+from tests.helpers import login_as
 
 # a probe route mounted just for tests
 probe = APIRouter(prefix="/api/_test")
@@ -13,17 +12,6 @@ probe = APIRouter(prefix="/api/_test")
 @probe.get("/national-only", dependencies=[require_roles(Role.NATIONAL_MANAGER)])
 async def national_only():
     return {"ok": True}
-
-
-async def seed_and_login(client, db, role, region=None, username="u1"):
-    password, secret = "pass123!", new_totp_secret()
-    db.add(User(username=username, password_hash=hash_password(password),
-                totp_secret=secret, role=role, region=region, display_name="בדיקה"))
-    await db.commit()
-    resp = await client.post("/api/auth/login", json={
-        "username": username, "password": password, "totp_code": pyotp.TOTP(secret).now(),
-    })
-    assert resp.status_code == 200
 
 
 @pytest.fixture(autouse=True)
@@ -38,13 +26,13 @@ def mount_probe():
 
 @pytest.mark.asyncio
 async def test_national_manager_allowed(client, db):
-    await seed_and_login(client, db, Role.NATIONAL_MANAGER)
+    await login_as(client, db, Role.NATIONAL_MANAGER)
     assert (await client.get("/api/_test/national-only")).status_code == 200
 
 
 @pytest.mark.asyncio
 async def test_technician_forbidden(client, db):
-    await seed_and_login(client, db, Role.TECHNICIAN)
+    await login_as(client, db, Role.TECHNICIAN)
     assert (await client.get("/api/_test/national-only")).status_code == 403
 
 
