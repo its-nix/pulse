@@ -22,10 +22,6 @@ def db_url() -> str:
         from alembic.config import Config
 
         cfg = Config("alembic.ini")
-        cfg.set_main_option(
-            "sqlalchemy.url",
-            url.replace("postgresql+asyncpg://", "postgresql+psycopg://"),
-        )
         command.upgrade(cfg, "head")
         yield url
 
