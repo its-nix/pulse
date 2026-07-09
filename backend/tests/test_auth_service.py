@@ -87,3 +87,13 @@ async def test_session_roundtrip_and_logout(db):
 @pytest.mark.asyncio
 async def test_unknown_token_is_none(db):
     assert await auth_svc.get_session_user(db, "not-a-token") is None
+
+
+@pytest.mark.asyncio
+async def test_unknown_user_same_error_as_wrong_password(db):
+    await make_user(db)
+    with pytest.raises(auth_svc.LoginError) as unknown_exc:
+        await auth_svc.login(db, username="ghost", password="x", totp_code="000000")
+    with pytest.raises(auth_svc.LoginError) as wrong_exc:
+        await auth_svc.login(db, username="admin", password="x", totp_code="000000")
+    assert unknown_exc.value.reason == wrong_exc.value.reason == "bad_credentials"

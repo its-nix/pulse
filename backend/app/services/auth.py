@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.security import (
+    hash_password,
     hash_token,
     new_session_token,
     verify_password,
@@ -17,6 +18,9 @@ from app.models.user import AuthSession, User
 
 MAX_FAILED_ATTEMPTS = 5
 LOCK_MINUTES = 15
+
+# Computed once; used to equalize timing for unknown-user login attempts.
+_DUMMY_HASH = hash_password("timing-equalizer-dummy-password")
 
 
 class LoginError(Exception):
@@ -37,6 +41,7 @@ async def login(
     ).scalar_one_or_none()
 
     if user is None:
+        verify_password(_DUMMY_HASH, password)  # equalize timing vs known-user path
         _audit(db, username, "login_failed", why="unknown_user")
         await db.commit()
         raise LoginError("bad_credentials")
@@ -51,7 +56,10 @@ async def login(
         await db.commit()
         raise LoginError("inactive")
 
-    if not (verify_password(user.password_hash, password) and verify_totp(user.totp_secret, totp_code)):
+    credentials_ok = verify_password(user.password_hash, password) and verify_totp(
+        user.totp_secret, totp_code
+    )
+    if not credentials_ok:
         user.failed_attempts += 1
         if user.failed_attempts >= MAX_FAILED_ATTEMPTS:
             user.locked_until = now + timedelta(minutes=LOCK_MINUTES)
