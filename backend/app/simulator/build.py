@@ -37,10 +37,7 @@ async def persist_fleet(db: AsyncSession, seed: int) -> tuple[int, int, int]:
     equipment_created = 0
     points_created = 0
 
-    # Bulk insert with flush every ~50 branches
-    FLUSH_EVERY = 50
-
-    for branch_idx, branch_plan in enumerate(plans):
+    for branch_plan in plans:
         # Create Branch
         branch = Branch(
             name=branch_plan.name,
@@ -54,7 +51,8 @@ async def persist_fleet(db: AsyncSession, seed: int) -> tuple[int, int, int]:
         # Flush to get the branch id
         await db.flush()
 
-        # Create Equipment and MonitoringPoints for this branch
+        # Build ALL Equipment for this branch, add_all, then flush
+        equipment_list = []
         for equipment_plan in branch_plan.equipment:
             equipment = Equipment(
                 branch_id=branch.id,
@@ -62,13 +60,16 @@ async def persist_fleet(db: AsyncSession, seed: int) -> tuple[int, int, int]:
                 kind=equipment_plan.kind,
                 label=equipment_plan.label,
             )
-            db.add(equipment)
+            equipment_list.append(equipment)
             equipment_created += 1
 
-            # Flush to get the equipment id
-            await db.flush()
+        db.add_all(equipment_list)
+        await db.flush()
 
-            # Create monitoring points for this equipment
+        # Build ALL MonitoringPoints for this branch's equipment, add_all
+        # (no flush needed; nothing reads point ids)
+        points_list = []
+        for equipment, equipment_plan in zip(equipment_list, branch_plan.equipment, strict=True):
             for point_plan in equipment_plan.points:
                 point = MonitoringPoint(
                     equipment_id=equipment.id,
@@ -76,12 +77,10 @@ async def persist_fleet(db: AsyncSession, seed: int) -> tuple[int, int, int]:
                     unit=point_plan.unit,
                     nominal=point_plan.nominal,
                 )
-                db.add(point)
+                points_list.append(point)
                 points_created += 1
 
-        # Flush every ~50 branches
-        if (branch_idx + 1) % FLUSH_EVERY == 0:
-            await db.flush()
+        db.add_all(points_list)
 
     # Final commit
     await db.commit()
