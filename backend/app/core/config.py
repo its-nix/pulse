@@ -9,6 +9,8 @@ class Settings(BaseSettings):
     database_url: str = "postgresql+asyncpg://pdm:pdm@localhost:5432/pdm"
     session_ttl_minutes: int = 480
     env: str = "dev"
+    sim_seed: int = 20260709
+    simulator_enabled: bool = True
 
 
 settings = Settings()
