@@ -38,3 +38,14 @@ def test_session_token():
     assert len(t1) >= 43
     assert hash_token(t1) != t1
     assert hash_token(t1) == hash_token(t1)
+
+
+def test_verify_password_malformed_hash_returns_false():
+    assert verify_password("not-an-argon2-hash", "whatever") is False
+    assert verify_password("", "whatever") is False
+    assert verify_password("$argon2id$truncated", "whatever") is False
+
+
+def test_verify_totp_malformed_secret_returns_false():
+    assert verify_totp("not base32 !!!", "123456") is False
+    assert verify_totp("", "123456") is False
