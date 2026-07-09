@@ -11,6 +11,7 @@ class Settings(BaseSettings):
     env: str = "dev"
     sim_seed: int = 20260709
     simulator_enabled: bool = True
+    tick_seconds: int = 60
 
 
 settings = Settings()

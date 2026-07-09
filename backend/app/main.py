@@ -1,10 +1,59 @@
 """FastAPI application entrypoint."""
 
+import logging
+import os
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from fastapi import FastAPI
 
 from app.api.auth import router as auth_router
+from app.core.config import settings
+from app.core.db import SessionLocal
+from app.simulator.tick import run_tick
 
-app = FastAPI(title="PdM API", docs_url="/api/docs", openapi_url="/api/openapi.json")
+logger = logging.getLogger(__name__)
+
+
+async def _run_tick_job() -> None:
+    """Scheduler callback: one fleet tick in its own session. Never raises."""
+    try:
+        async with SessionLocal() as db:
+            rows = await run_tick(db, seed=settings.sim_seed)
+        logger.info("tick complete: %d rows written", rows)
+    except Exception:
+        logger.exception("fleet tick failed")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    scheduler: AsyncIOScheduler | None = None
+    # Re-read env at lifespan time: `settings.env` may have been frozen before
+    # a test fixture set ENV=test, so os.environ is the source of truth here.
+    if settings.simulator_enabled and os.environ.get("ENV", settings.env) != "test":
+        scheduler = AsyncIOScheduler()
+        scheduler.add_job(
+            _run_tick_job,
+            "interval",
+            seconds=settings.tick_seconds,
+            max_instances=1,
+            coalesce=True,
+        )
+        scheduler.start()
+    try:
+        yield
+    finally:
+        if scheduler is not None:
+            scheduler.shutdown(wait=False)
+
+
+app = FastAPI(
+    title="PdM API",
+    docs_url="/api/docs",
+    openapi_url="/api/openapi.json",
+    lifespan=lifespan,
+)
 app.include_router(auth_router)
 
 

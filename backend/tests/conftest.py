@@ -17,6 +17,7 @@ def db_url() -> str:
 
         import os
         os.environ["DATABASE_URL"] = url
+        os.environ["ENV"] = "test"
 
         from alembic import command
         from alembic.config import Config
