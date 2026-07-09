@@ -2,21 +2,26 @@
 
 Offline-gateway branches are skipped entirely — their points get no reading this
 tick (drives the "N/total online" KPI). Values via `signal.value_at` (batch form).
-Chunked plain INSERT executemany, matching backfill's fallback path: at ~6.5k
-rows/tick, COPY would be overkill.
+Chunked multi-row INSERT (single VALUES-list statement per chunk, not
+executemany — see `run_tick` for why): at ~6.5k rows/tick, COPY would be
+overkill.
 
 DUPLICATE-TICK ASSUMPTIONS:
-  - readings PK is (ts, point_id) with no ON CONFLICT clause
-  - a tick that collides (e.g. two app replicas, or a manual run_tick in the same
-    floored minute as the scheduler) fails atomically and is logged
+  - readings PK is (ts, point_id); the insert uses ON CONFLICT DO NOTHING, so
+    a colliding row (e.g. backfill's minute tier landing on the same floored
+    minute as a live tick, or a manual run_tick re-run) is silently skipped
+    rather than failing the whole tick — collisions are benign
   - SINGLE-INSTANCE DEPLOYMENT ASSUMED: docker-compose runs one backend
   - APScheduler's interval trigger first fires ~tick_seconds after start, so
     restart-within-a-minute cannot collide in single-instance operation
 """
 
 from datetime import UTC, datetime
+from typing import cast
 
-from sqlalchemy import insert, select
+from sqlalchemy import Table, select
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.fleet import Branch, Equipment, MonitoringPoint
@@ -30,7 +35,8 @@ async def run_tick(db: AsyncSession, *, seed: int, now: datetime | None = None) 
     """Write one Reading per MonitoringPoint of every branch with gateway_online=True.
 
     `now` is floored to the minute (defaults to current UTC time). Single commit.
-    Returns rows written.
+    Rows that collide on the (ts, point_id) PK are skipped (ON CONFLICT DO NOTHING).
+    Returns the count of rows actually inserted (excludes skipped collisions).
     """
     if now is None:
         now = datetime.now(UTC)
@@ -54,8 +60,23 @@ async def run_tick(db: AsyncSession, *, seed: int, now: datetime | None = None) 
         for (point_id, _parameter, _nominal), value in zip(points, values, strict=True)
     ]
 
+    # NOTE: `.values(records[...])` builds one multi-row INSERT statement per
+    # chunk (not executemany). This is required for `result.rowcount` to be
+    # meaningful: the asyncpg SQLAlchemy dialect returns -1 for executemany
+    # (i.e. `db.execute(stmt, list_of_params)`), so ON CONFLICT DO NOTHING's
+    # actual-inserted count would be unrecoverable that way. Also uses the
+    # underlying Table (`Reading.__table__`), not the ORM-mapped `Reading`
+    # class, to avoid SQLAlchemy's ORM bulk-insert path (which returns an
+    # IteratorResult with no usable `.rowcount` at all).
+    readings_table = cast(Table, Reading.__table__)
+    written = 0
     for i in range(0, len(records), _INSERT_CHUNK):
-        await db.execute(insert(Reading), records[i : i + _INSERT_CHUNK])
+        chunk = records[i : i + _INSERT_CHUNK]
+        stmt = insert(readings_table).values(chunk).on_conflict_do_nothing(
+            index_elements=["ts", "point_id"]
+        )
+        result = cast(CursorResult, await db.execute(stmt))
+        written += result.rowcount
 
     await db.commit()
-    return len(records)
+    return written

@@ -6,6 +6,14 @@ Writes three non-overlapping time tiers ending at `now`:
   - daily resolution (midnight-UTC-aligned) for the `daily_days` before that
 
 Idempotent: a non-empty `readings` table is left untouched.
+
+After the backfilled rows are committed, both continuous aggregates
+(`readings_hourly`, `readings_daily`) are refreshed over the full backfilled
+window. This matters even with real-time CAggs (`materialized_only=false`,
+see migration 258313843ffc): the refresh policies only cover a recent rolling
+window ([now-3d, now-1h] / [now-7d, now-1d]), so older backfilled tiers would
+otherwise never materialize — and the 14-day raw retention policy would
+delete that unmaterialized history before a refresh ever reaches it.
 """
 
 import asyncio
@@ -14,8 +22,10 @@ import os
 import time
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import func, insert, select
-from sqlalchemy.ext.asyncio import AsyncSession
+import asyncpg
+from sqlalchemy import func, insert, select, text
+from sqlalchemy.engine import Connection
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from app.models.fleet import MonitoringPoint
 from app.models.reading import Reading
@@ -132,6 +142,12 @@ async def backfill_history(
                             records=chunk,
                             columns=["ts", "point_id", "value", "quality"],
                         )
+                    except asyncpg.exceptions.IntegrityConstraintViolationError:
+                        # Genuine data error (e.g. PK collision with a concurrent tick) —
+                        # do NOT relabel this as "COPY unavailable" and fall back to
+                        # INSERT: the underlying connection/transaction is aborted and
+                        # a fallback INSERT would silently misbehave. Surface it.
+                        raise
                     except Exception as exc:
                         logger.warning(
                             "COPY unavailable, falling back to INSERT executemany: %s", exc
@@ -150,6 +166,8 @@ async def backfill_history(
                     records=batch,
                     columns=["ts", "point_id", "value", "quality"],
                 )
+            except asyncpg.exceptions.IntegrityConstraintViolationError:
+                raise
             except Exception as exc:
                 logger.warning("COPY unavailable, falling back to INSERT executemany: %s", exc)
                 await _insert_fallback(db, batch)
@@ -157,7 +175,26 @@ async def backfill_history(
             await _insert_fallback(db, batch)
 
     await db.commit()
+    await _refresh_caggs(db)
     return total
+
+
+async def _refresh_caggs(db: AsyncSession) -> None:
+    """Refresh both continuous aggregates over their full history.
+
+    `CALL refresh_continuous_aggregate(...)` cannot run inside a transaction,
+    so this opens a dedicated autocommit connection rather than reusing
+    `db`'s (transactional) connection. `AsyncSession.get_bind()` returns the
+    underlying *sync* Engine/Connection that backs the async driver — handle
+    both: if it's a Connection, derive its Engine first.
+    """
+    bind = db.get_bind()
+    sync_engine = bind.engine if isinstance(bind, Connection) else bind
+    async_engine = AsyncEngine(sync_engine)
+    async with async_engine.execution_options(isolation_level="AUTOCOMMIT").connect() as conn:
+        for view in ("readings_hourly", "readings_daily"):
+            logger.info("Refreshing continuous aggregate %s", view)
+            await conn.execute(text(f"CALL refresh_continuous_aggregate('{view}', NULL, NULL)"))
 
 
 async def _main() -> None:

@@ -27,3 +27,13 @@ async def test_tick_writes_one_row_per_online_point(db):
 
     rows2 = await run_tick(db, seed=1, now=datetime(2026, 7, 8, 12, 1, tzinfo=UTC))
     assert rows2 == total_points - offline_points
+
+
+@pytest.mark.asyncio
+async def test_tick_is_collision_safe(db):
+    await persist_fleet(db, seed=1)
+    now = datetime(2026, 7, 8, 12, 0, tzinfo=UTC)
+    first = await run_tick(db, seed=1, now=now)
+    second = await run_tick(db, seed=1, now=now)  # same minute — must not raise
+    assert first > 0
+    assert second == 0
