@@ -28,7 +28,9 @@ from app.models.fleet import Branch, Equipment, MonitoringPoint
 from app.models.reading import Reading
 from app.simulator.signal import batch_values
 
-_INSERT_CHUNK = 10_000
+# 4 bind params per row; postgres wire protocol caps one Bind message at 32,767
+# params -> ceiling 8,191 rows per multi-row INSERT. 8,000 leaves margin.
+_INSERT_CHUNK = 8_000
 
 
 async def run_tick(db: AsyncSession, *, seed: int, now: datetime | None = None) -> int:
