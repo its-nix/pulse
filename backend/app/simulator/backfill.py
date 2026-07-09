@@ -9,6 +9,7 @@ Idempotent: a non-empty `readings` table is left untouched.
 """
 
 import asyncio
+import logging
 import os
 import time
 from datetime import UTC, datetime, timedelta
@@ -19,6 +20,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.fleet import MonitoringPoint
 from app.models.reading import Reading
 from app.simulator.signal import batch_values
+
+logger = logging.getLogger(__name__)
 
 _COPY_CHUNK = 50_000
 _INSERT_CHUNK = 10_000
@@ -42,7 +45,9 @@ def _tier_timestamps(end: datetime, start: datetime, step: timedelta) -> list[da
     return out
 
 
-async def _insert_fallback(db: AsyncSession, records: list[tuple]) -> None:
+async def _insert_fallback(
+    db: AsyncSession, records: list[tuple[datetime, int, float, int]]
+) -> None:
     for i in range(0, len(records), _INSERT_CHUNK):
         rows = [
             {"ts": ts, "point_id": point_id, "value": value, "quality": quality}
@@ -81,6 +86,10 @@ async def backfill_history(
     hourly_start = now - timedelta(days=hourly_days)
     daily_start = now - timedelta(days=daily_days)
 
+    # Tier boundaries are floored to alignment boundaries. This means:
+    # - when `now` is unaligned, there can be up to <1h gap between minute and hourly tiers
+    # - when `now` is unaligned, there can be up to <24h gap between hourly and daily tiers
+    # Gaps are intentional; consumers must not assume gap-free tier coverage.
     hourly_end = _floor_to_hour(minute_start)
     daily_end = _floor_to_day(hourly_start)
 
@@ -98,7 +107,8 @@ async def backfill_history(
         candidate = raw.driver_connection
         if hasattr(candidate, "copy_records_to_table"):
             asyncpg_conn = candidate
-    except Exception:
+    except Exception as exc:
+        logger.warning("COPY unavailable, falling back to INSERT executemany: %s", exc)
         asyncpg_conn = None
 
     total = 0
@@ -122,7 +132,10 @@ async def backfill_history(
                             records=chunk,
                             columns=["ts", "point_id", "value", "quality"],
                         )
-                    except Exception:
+                    except Exception as exc:
+                        logger.warning(
+                            "COPY unavailable, falling back to INSERT executemany: %s", exc
+                        )
                         asyncpg_conn = None
                         await _insert_fallback(db, chunk)
                 else:
@@ -137,7 +150,8 @@ async def backfill_history(
                     records=batch,
                     columns=["ts", "point_id", "value", "quality"],
                 )
-            except Exception:
+            except Exception as exc:
+                logger.warning("COPY unavailable, falling back to INSERT executemany: %s", exc)
                 await _insert_fallback(db, batch)
         else:
             await _insert_fallback(db, batch)
