@@ -9,6 +9,7 @@ from app.models.fleet import (
     MonitoringPoint,
     Region,
 )
+from app.models.reading import Reading
 from app.models.user import AuthSession, Role, User
 
 __all__ = [
@@ -19,6 +20,7 @@ __all__ = [
     "BuildingSystem",
     "Equipment",
     "MonitoringPoint",
+    "Reading",
     "Region",
     "Role",
     "User",
