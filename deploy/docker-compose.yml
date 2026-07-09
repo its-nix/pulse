@@ -21,6 +21,9 @@ services:
     environment:
       DATABASE_URL: postgresql+asyncpg://pdm:${POSTGRES_PASSWORD}@db:5432/pdm
       ENV: ${ENV:-prod}
+      SIM_SEED: ${SIM_SEED:-20260709}
+      SIMULATOR_ENABLED: ${SIMULATOR_ENABLED:-true}
+      TICK_SECONDS: ${TICK_SECONDS:-60}
     depends_on:
       db:
         condition: service_healthy

@@ -6,6 +6,10 @@
 3. `docker compose up -d --build`
 4. `docker compose exec backend uv run --no-sync alembic upgrade head`
 5. `docker compose exec backend uv run --no-sync python -m app.seed`  (prints TOTP provisioning URIs — scan into an authenticator, store safely). Set the demo users' login password by exporting `SEED_PASSWORD` before seeding, e.g. `docker compose exec -e SEED_PASSWORD=your-chosen-password backend uv run --no-sync python -m app.seed` (defaults to `Demo!2026` if unset — set it explicitly on the VPS).
+6. `docker compose exec backend uv run --no-sync python -m app.simulator.build`  (persists the deterministic 200-branch fleet — idempotent, safe to re-run).
+7. `docker compose exec backend uv run --no-sync python -m app.simulator.backfill`  (seeds multi-resolution history into `readings`). **Note:** a full backfill is ~25M rows and takes several minutes — run it once. For a smoke test or local dev, shrink the windows via env overrides, e.g. `docker compose exec -e BACKFILL_DAILY_DAYS=7 -e BACKFILL_HOURLY_DAYS=2 -e BACKFILL_MINUTE_HOURS=1 backend uv run --no-sync python -m app.simulator.backfill`. The backfill is idempotent (a no-op once `readings` is non-empty), so windows can't be widened by re-running — start over with `docker compose down -v` if you need a bigger history.
+
+Once the fleet is built and `SIMULATOR_ENABLED=true` (default), the backend also runs a live tick every `TICK_SECONDS` (default 60s), writing one new reading per monitoring point on each tick.
 
 ## Reset demo state
 Later plans add a snapshot-based reset; for now: `docker compose down -v && ` first-boot steps again.
