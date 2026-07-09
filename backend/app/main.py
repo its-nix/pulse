@@ -16,6 +16,11 @@ from app.simulator.tick import run_tick
 logger = logging.getLogger(__name__)
 
 
+def should_start_scheduler() -> bool:
+    """Scheduler runs only outside tests and when the simulator is enabled."""
+    return settings.simulator_enabled and os.environ.get("ENV", settings.env) != "test"
+
+
 async def _run_tick_job() -> None:
     """Scheduler callback: one fleet tick in its own session. Never raises."""
     try:
@@ -31,7 +36,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     scheduler: AsyncIOScheduler | None = None
     # Re-read env at lifespan time: `settings.env` may have been frozen before
     # a test fixture set ENV=test, so os.environ is the source of truth here.
-    if settings.simulator_enabled and os.environ.get("ENV", settings.env) != "test":
+    if should_start_scheduler():
         scheduler = AsyncIOScheduler()
         scheduler.add_job(
             _run_tick_job,

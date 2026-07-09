@@ -4,6 +4,14 @@ Offline-gateway branches are skipped entirely — their points get no reading th
 tick (drives the "N/total online" KPI). Values via `signal.value_at` (batch form).
 Chunked plain INSERT executemany, matching backfill's fallback path: at ~6.5k
 rows/tick, COPY would be overkill.
+
+DUPLICATE-TICK ASSUMPTIONS:
+  - readings PK is (ts, point_id) with no ON CONFLICT clause
+  - a tick that collides (e.g. two app replicas, or a manual run_tick in the same
+    floored minute as the scheduler) fails atomically and is logged
+  - SINGLE-INSTANCE DEPLOYMENT ASSUMED: docker-compose runs one backend
+  - APScheduler's interval trigger first fires ~tick_seconds after start, so
+    restart-within-a-minute cannot collide in single-instance operation
 """
 
 from datetime import UTC, datetime
