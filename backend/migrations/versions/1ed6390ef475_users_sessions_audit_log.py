@@ -73,4 +73,5 @@ def downgrade() -> None:
     op.drop_index(op.f('ix_audit_log_actor'), table_name='audit_log')
     op.drop_index(op.f('ix_audit_log_action'), table_name='audit_log')
     op.drop_table('audit_log')
+    sa.Enum(name="role").drop(op.get_bind(), checkfirst=False)
     # ### end Alembic commands ###
