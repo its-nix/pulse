@@ -1,6 +1,5 @@
 """Shared test fixtures: containerized TimescaleDB + migrated schema + API client."""
 
-import asyncio
 from collections.abc import AsyncIterator
 
 import httpx
@@ -61,4 +60,4 @@ async def client(db: AsyncSession) -> AsyncIterator[httpx.AsyncClient]:
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
         yield c
-    app.dependency_overrides.clear()
+    app.dependency_overrides.pop(get_db, None)
