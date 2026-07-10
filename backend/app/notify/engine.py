@@ -374,11 +374,38 @@ async def escalate_overdue(db: AsyncSession, *, now: datetime) -> int:
     routes through `_dispatch`, so a muted equipment's escalation rows are
     `status='muted'` too (an already-suppressed alert should not suddenly
     start paging people just because it aged past 2h unacknowledged).
-    Guarded to fire once per alert via "no prior `kind='escalation'` row".
+
+    Guarded to fire once per alert via "no prior *real* `kind='escalation'`
+    row" — deliberately **excluding** `status='muted'` escalation rows from
+    that guard. A `'muted'` row is a suppression record, not a notification:
+    if the equipment was muted when the alert first aged past 2h, the guard
+    must not latch permanently, otherwise a later mute expiry (mutes are
+    capped at 7 days) leaves a still-open, still-unacknowledged critical
+    alert with escalation silently disabled for the rest of its lifetime
+    (see task-6-review.md Important #2). Once the mute expires, this
+    predicate correctly makes the alert eligible again and it escalates for
+    real.
+
+    `status='failed'` rows are deliberately NOT excluded (they still count
+    as "already escalated"): `'failed'` can only ever be written later by
+    Task 7's transport for the `in_app`/`push` rows of a *non-muted*
+    escalation dispatch (this module itself only ever writes
+    `'muted'`/`'pending'`/`'delivered'` — never `'failed'` — since critical
+    alerts always bypass quiet hours, see `_dispatch`). A non-muted
+    escalation dispatch always also writes `'delivered'` `sms`/`email` rows
+    in the same batch (as long as any recipient exists, which the critical
+    matrix guarantees whenever an active national manager exists), so a real
+    escalation is already guard-satisfied by those `'delivered'` rows
+    regardless of what later happens to the `in_app`/`push` ones. Treating a
+    transport-level `'failed'` as "not yet escalated" would therefore be
+    both unnecessary and wrong: the recipient *was* genuinely paged for this
+    escalation (via sms/email at minimum); only `'muted'` means "no one was
+    ever actually contacted."
     """
     cutoff = now - _ESCALATION_UNACK_WINDOW
     already_escalated = select(NotificationDelivery.alert_id).where(
-        NotificationDelivery.kind == "escalation"
+        NotificationDelivery.kind == "escalation",
+        NotificationDelivery.status != "muted",
     )
     stmt = (
         select(Alert, Equipment, Branch)

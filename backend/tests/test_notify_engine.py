@@ -373,6 +373,81 @@ async def test_escalation_fires_once_and_includes_national(db):
 
 
 @pytest.mark.asyncio
+async def test_escalation_reallowed_after_mute_expires(db):
+    """A critical alert muted at the moment it first ages past 2h writes
+    'muted' escalation rows (not real notifications). Once that mute
+    expires while the alert is still open+unack, the guard must not have
+    permanently latched on those 'muted' rows: a subsequent run must fire a
+    *real* escalation. A third run after that must be a no-op again (the
+    guard now holds on the real, non-muted rows). See task-6-review.md
+    Important #2.
+    """
+    branch = await make_branch(db, Region.CENTER)
+    equipment = await make_equipment(db, branch)
+    creator = await make_user(db, Role.NATIONAL_MANAGER, None)
+    regional = await make_user(db, Role.REGIONAL_MANAGER, "מרכז")
+    await db.commit()
+
+    opened_at = BASE_NOW - timedelta(hours=3)
+    alert = await make_alert(
+        db, branch, equipment, severity=AlertSeverity.CRITICAL,
+        opened_at=opened_at, last_seen_at=opened_at,
+    )
+    mute = MuteRule(
+        equipment_id=equipment.id,
+        created_by=creator.id,
+        reason="תחזוקה מתוכננת",
+        starts_at=opened_at,
+        ends_at=BASE_NOW + timedelta(hours=1),
+    )
+    db.add(mute)
+    await db.commit()
+
+    # first run: alert is muted -> escalation rows are all 'muted', not real
+    count = await escalate_overdue(db, now=BASE_NOW)
+    assert count == 1
+    rows = await deliveries_for(db, alert.id)
+    escalation_rows = [r for r in rows if r.kind == "escalation"]
+    assert len(escalation_rows) > 0
+    assert all(r.status == "muted" for r in escalation_rows)
+    assert (await outbox_for(db, alert.id)) == []
+
+    # expire the mute; alert is still open + unack + critical + overdue
+    mute.ends_at = BASE_NOW - timedelta(minutes=1)
+    await db.commit()
+
+    later = BASE_NOW + timedelta(minutes=10)
+    count_after_expiry = await escalate_overdue(db, now=later)
+    assert count_after_expiry == 1
+
+    rows_after = await deliveries_for(db, alert.id)
+    escalation_rows_after = [r for r in rows_after if r.kind == "escalation"]
+    real_rows = [r for r in escalation_rows_after if r.status != "muted"]
+    assert len(real_rows) > 0
+    assert {r.user_id for r in real_rows} == {creator.id, regional.id}
+    assert {r.channel for r in real_rows} == {"in_app", "push", "sms", "email"}
+    for r in real_rows:
+        if r.channel in ("sms", "email"):
+            assert r.status == "delivered"
+        else:
+            assert r.status == "pending"
+
+    outbox = await outbox_for(db, alert.id)
+    assert len(outbox) > 0  # sms + email rendered for the real escalation
+
+    audit_rows = (
+        await db.execute(select(AuditLog).where(AuditLog.action == "alert_escalated"))
+    ).scalars().all()
+    assert len(audit_rows) == 2  # one per real escalate_overdue firing (muted + real)
+
+    # third run: the guard now holds on the real ('delivered'/'pending') rows -> no-op
+    count_third = await escalate_overdue(db, now=later + timedelta(minutes=5))
+    assert count_third == 0
+    rows_third = await deliveries_for(db, alert.id)
+    assert len(rows_third) == len(rows_after)
+
+
+@pytest.mark.asyncio
 async def test_escalation_skips_acknowledged_and_recent(db):
     branch = await make_branch(db, Region.CENTER)
     equipment = await make_equipment(db, branch)

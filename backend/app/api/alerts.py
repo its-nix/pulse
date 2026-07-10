@@ -5,6 +5,14 @@ Region scoping mirrors `branch_detail.py`/`branches.py`: a single query with
 a region predicate, identical 404 for a missing id and an out-of-scope one
 (no information leak about which reason applies).
 
+Role guard (spec §7 item 4: executive is view-only): every *mutating*
+endpoint here (`ack`, `mute`, `unmute`) carries
+`dependencies=[require_roles(*_NOT_EXECUTIVE)]`, the same
+`require_roles`/403 mechanism `GET /api/outbox` uses to restrict itself to
+national managers. GET endpoints (`list_alerts`, `alerts_badge`,
+`get_mute_state`) stay open to every authenticated role, including
+executive.
+
 Mute-state shape (documented choice for Task 8's UI, per the brief's "pick
 the lightest" call): rather than embedding mute info into every alerts-list
 item (which would require a per-item subquery/join on every list request,
@@ -177,7 +185,14 @@ async def _scoped_alert(db: AsyncSession, alert_id: int, user: User) -> tuple[Al
     return alert, branch_name, equipment_label, system.value
 
 
-@router.post("/alerts/{alert_id}/ack", response_model=AlertOut)
+_NOT_EXECUTIVE = (Role.NATIONAL_MANAGER, Role.REGIONAL_MANAGER, Role.TECHNICIAN)
+
+
+@router.post(
+    "/alerts/{alert_id}/ack",
+    response_model=AlertOut,
+    dependencies=[require_roles(*_NOT_EXECUTIVE)],
+)
 async def ack_alert(
     alert_id: int,
     user: CurrentUser,
@@ -267,7 +282,11 @@ async def get_mute_state(
     return MuteStateOut(muted=True, mute=_mute_info_out(mute, creator.username if creator else ""))
 
 
-@router.post("/equipment/{equipment_id}/mute", response_model=MuteStateOut)
+@router.post(
+    "/equipment/{equipment_id}/mute",
+    response_model=MuteStateOut,
+    dependencies=[require_roles(*_NOT_EXECUTIVE)],
+)
 async def mute_equipment(
     equipment_id: int,
     body: MuteCreateIn,
@@ -302,7 +321,11 @@ async def mute_equipment(
     return MuteStateOut(muted=True, mute=_mute_info_out(mute, user.username))
 
 
-@router.post("/equipment/{equipment_id}/unmute", response_model=MuteStateOut)
+@router.post(
+    "/equipment/{equipment_id}/unmute",
+    response_model=MuteStateOut,
+    dependencies=[require_roles(*_NOT_EXECUTIVE)],
+)
 async def unmute_equipment(
     equipment_id: int,
     user: CurrentUser,

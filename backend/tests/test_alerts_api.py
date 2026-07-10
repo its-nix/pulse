@@ -208,6 +208,34 @@ async def test_ack_sets_acknowledged_at_and_audits(client, db):
 
 
 @pytest.mark.asyncio
+async def test_ack_forbidden_for_executive(client, db):
+    branch = await make_branch(db)
+    eq = await make_equipment(db, branch)
+    alert = await make_alert(db, branch, eq)
+    await db.commit()
+
+    await login_as(client, db, Role.EXECUTIVE, username="exec")
+    resp = await client.post(f"/api/alerts/{alert.id}/ack")
+    assert resp.status_code == 403
+    assert alert.acknowledged_at is None
+
+
+@pytest.mark.asyncio
+async def test_ack_allowed_for_national_and_regional(client, db):
+    branch = await make_branch(db)
+    eq = await make_equipment(db, branch)
+    national_alert = await make_alert(db, branch, eq)
+    regional_alert = await make_alert(db, branch, eq)
+    await db.commit()
+
+    await login_as(client, db, Role.NATIONAL_MANAGER, username="national")
+    assert (await client.post(f"/api/alerts/{national_alert.id}/ack")).status_code == 200
+
+    await login_as(client, db, Role.REGIONAL_MANAGER, region="מרכז", username="regional")
+    assert (await client.post(f"/api/alerts/{regional_alert.id}/ack")).status_code == 200
+
+
+@pytest.mark.asyncio
 async def test_ack_out_of_scope_is_404(client, db):
     north = await make_branch(db, Region.NORTH)
     north_eq = await make_equipment(db, north)
@@ -316,6 +344,53 @@ async def test_unmute_without_active_mute_is_404(client, db):
     await login_as(client, db, Role.NATIONAL_MANAGER)
     resp = await client.post(f"/api/equipment/{eq.id}/unmute")
     assert resp.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_mute_and_unmute_forbidden_for_executive(client, db):
+    branch = await make_branch(db)
+    eq = await make_equipment(db, branch)
+    await db.commit()
+
+    # seed an active mute as national manager, then confirm executive can't touch it
+    await login_as(client, db, Role.NATIONAL_MANAGER, username="national")
+    seeded = await client.post(
+        f"/api/equipment/{eq.id}/mute", json={"days": 3, "reason": "תחזוקה"}
+    )
+    assert seeded.status_code == 200
+
+    await login_as(client, db, Role.EXECUTIVE, username="exec")
+    resp = await client.post(
+        f"/api/equipment/{eq.id}/mute", json={"days": 3, "reason": "x"}
+    )
+    assert resp.status_code == 403
+
+    resp_unmute = await client.post(f"/api/equipment/{eq.id}/unmute")
+    assert resp_unmute.status_code == 403
+
+    # the seeded mute is untouched by the rejected executive unmute attempt
+    state = await client.get(f"/api/equipment/{eq.id}/mute")
+    assert state.json()["muted"] is True
+
+
+@pytest.mark.asyncio
+async def test_mute_and_unmute_allowed_for_national_and_regional(client, db):
+    branch = await make_branch(db)
+    eq1 = await make_equipment(db, branch)
+    eq2 = await make_equipment(db, branch)
+    await db.commit()
+
+    await login_as(client, db, Role.NATIONAL_MANAGER, username="national")
+    assert (await client.post(
+        f"/api/equipment/{eq1.id}/mute", json={"days": 1, "reason": "x"}
+    )).status_code == 200
+    assert (await client.post(f"/api/equipment/{eq1.id}/unmute")).status_code == 200
+
+    await login_as(client, db, Role.REGIONAL_MANAGER, region="מרכז", username="regional")
+    assert (await client.post(
+        f"/api/equipment/{eq2.id}/mute", json={"days": 1, "reason": "x"}
+    )).status_code == 200
+    assert (await client.post(f"/api/equipment/{eq2.id}/unmute")).status_code == 200
 
 
 @pytest.mark.asyncio
