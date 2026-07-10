@@ -41,7 +41,7 @@ export function useLiveTelemetry(
   const phaseNominalAmpsRef = useRef(phaseNominalAmps);
   phaseNominalAmpsRef.current = phaseNominalAmps;
 
-  const pointIdsKey = phasePoints && phasePoints.length > 0 ? phasePoints.map((p) => p.id).join(",") : "";
+  const pointIdsKey = phasePoints && phasePoints.length > 0 ? [...phasePoints].map((p) => p.id).sort((a, b) => a - b).join(",") : "";
 
   useEffect(() => {
     setBuffer([]);
@@ -64,14 +64,18 @@ export function useLiveTelemetry(
       };
 
       socket.onmessage = (event) => {
-        const frame = JSON.parse(event.data) as LiveFrame;
-        const points = phasePointsRef.current ?? [];
-        const nominal = phaseNominalAmpsRef.current;
-        const amps = points.reduce((sum, p) => {
-          const pct = frame.values[String(p.id)] ?? 0;
-          return sum + (pct / 100) * nominal;
-        }, 0);
-        setBuffer((prev) => [...prev, { ts: frame.ts, amps }].slice(-BUFFER_SIZE));
+        try {
+          const frame = JSON.parse(event.data) as LiveFrame;
+          const points = phasePointsRef.current ?? [];
+          const nominal = phaseNominalAmpsRef.current;
+          const amps = points.reduce((sum, p) => {
+            const pct = frame.values[String(p.id)] ?? 0;
+            return sum + (pct / 100) * nominal;
+          }, 0);
+          setBuffer((prev) => [...prev, { ts: frame.ts, amps }].slice(-BUFFER_SIZE));
+        } catch (err) {
+          console.warn("Failed to parse live telemetry frame:", err);
+        }
       };
 
       socket.onclose = () => {

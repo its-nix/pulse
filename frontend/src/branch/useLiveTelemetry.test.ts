@@ -253,3 +253,16 @@ test("connected resets to false immediately after a branch change (before the ne
   });
   expect(result.current.connected).toBe(false);
 });
+
+test("malformed JSON frame is ignored without throwing", () => {
+  const phasePoints = [{ id: 1 }];
+  const { result } = renderHook(() => useLiveTelemetry(1, phasePoints, 80));
+  const ws = MockWebSocket.instances[0];
+
+  act(() => {
+    ws.triggerOpen();
+    ws.onmessage?.({ data: "invalid json {]" });
+  });
+
+  expect(result.current.buffer).toHaveLength(0);
+});

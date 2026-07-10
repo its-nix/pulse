@@ -206,7 +206,7 @@ export default function BranchPage() {
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
             <VibrationChart series={charts.vibration} />
             <LiveCurrentChart
-              branchId={summary.branch.id}
+              branchId={Number(id)}
               phasePoints={phasePoints}
               phaseNominalAmps={summary.meta.phase_nominal_amps}
             />
