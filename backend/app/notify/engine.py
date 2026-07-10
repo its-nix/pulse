@@ -213,7 +213,8 @@ def _render_outbox(
     the deterministic title + equipment/branch context is always available
     and always Hebrew.
     """
-    body = f"{branch.name} — {equipment.label}: {alert.title} (חומרה: {_SEVERITY_HE[alert.severity]})"
+    severity_he = _SEVERITY_HE[alert.severity]
+    body = f"{branch.name} — {equipment.label}: {alert.title} (חומרה: {severity_he})"
     if alert.explanation:
         body += f". {alert.explanation}"
     if channel == "email":
