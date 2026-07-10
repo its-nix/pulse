@@ -12,6 +12,7 @@ class Settings(BaseSettings):
     sim_seed: int = 20260709
     simulator_enabled: bool = True
     tick_seconds: int = 60
+    live_tick_seconds: float = 2.0
 
 
 settings = Settings()
