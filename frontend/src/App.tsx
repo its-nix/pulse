@@ -1,7 +1,7 @@
 import { BrowserRouter, Route, Routes } from "react-router-dom";
 import { AuthProvider, useAuth } from "./auth/AuthContext";
 import LoginPage from "./auth/LoginPage";
-import OverviewPage from "./pages/OverviewPage";
+import OverviewPage from "./overview/OverviewPage";
 import PlaceholderPage from "./pages/PlaceholderPage";
 import Header from "./shell/Header";
 
