@@ -10,6 +10,7 @@ import PhaseBalanceChart from "./charts/PhaseBalanceChart";
 import UpsImpedanceChart from "./charts/UpsImpedanceChart";
 import VibrationChart from "./charts/VibrationChart";
 import SystemScores from "./SystemScores";
+import WorkPlanModule from "./workplan/WorkPlanModule";
 
 const PHASE_LOAD_PARAMS = new Set(["phase_load_l1", "phase_load_l2", "phase_load_l3"]);
 
@@ -263,6 +264,9 @@ export default function BranchPage() {
           </div>
         )}
       </section>
+
+      {/* PRD §4.3: work-plan module at the bottom of the branch screen. */}
+      <WorkPlanModule branchId={Number(id)} />
 
       <footer className="flex items-center gap-2 text-xs text-slate-400">
         {lastUpdated && <span>עודכן לאחרונה {clockFormatter.format(lastUpdated)}</span>}

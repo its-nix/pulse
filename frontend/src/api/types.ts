@@ -197,3 +197,81 @@ export interface AlertsBadge {
 export interface VapidKeyResponse {
   key: string;
 }
+
+/** Work-plan module shapes (Plan 6 Task 2/3/4, PRD §4.3). */
+export type WorkOrderStatus = "planned" | "in_progress" | "done";
+export type WorkOrderType = "preventive" | "inspection" | "ai";
+export type Discipline = "hvac" | "electrical" | "ups" | "plumbing" | "lighting_building";
+
+/** One entry of the work-plan's 7-day strip (day-3..day+3). */
+export interface DayStripEntry {
+  day: string;
+  weekday_he: string;
+  count: number;
+}
+
+export interface WorkPlanChips {
+  done: number;
+  in_progress: number;
+  planned: number;
+}
+
+/**
+ * One order within a `WorkPlanOut` discipline group. `can_update` is server-computed (role +
+ * assignment already resolved) — the frontend never guesses whether to show status controls.
+ * `savings_ils` is `null` unless `type==="ai" && status==="done"` (Plan 6 Task 4).
+ */
+export interface WorkPlanOrder {
+  id: number;
+  type: WorkOrderType;
+  status: WorkOrderStatus;
+  window_start: string;
+  window_end: string;
+  duration_est_min: number;
+  assignee_name: string;
+  supervisor: string | null;
+  execution_notes: string | null;
+  alert_id: number | null;
+  alert_title: string | null;
+  can_update: boolean;
+  savings_ils: number | null;
+}
+
+export interface WorkPlanGroup {
+  discipline: Discipline;
+  label_he: string;
+  orders: WorkPlanOrder[];
+}
+
+/** `GET /api/branches/{id}/work-plan?day=YYYY-MM-DD` (Plan 6 Task 3, PRD §4.3). */
+export interface WorkPlanOut {
+  day: string;
+  strip: DayStripEntry[];
+  chips: WorkPlanChips;
+  groups: WorkPlanGroup[];
+}
+
+/**
+ * Full work-order row, returned by `POST /api/alerts/{id}/service-call` and
+ * `PATCH /api/work-orders/{id}` (Plan 6 Task 3/4).
+ */
+export interface WorkOrderOut {
+  id: number;
+  branch_id: number;
+  day: string;
+  discipline: Discipline;
+  type: WorkOrderType;
+  status: WorkOrderStatus;
+  window_start: string;
+  window_end: string;
+  duration_est_min: number;
+  assignee_id: number;
+  assignee_name: string;
+  supervisor: string | null;
+  execution_notes: string | null;
+  alert_id: number | null;
+  created_by: number;
+  created_at: string;
+  closed_at: string | null;
+  savings_ils: number | null;
+}

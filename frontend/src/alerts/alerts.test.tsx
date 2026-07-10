@@ -35,7 +35,18 @@ const apiFetchMock = vi.hoisted(() => vi.fn());
 vi.mock("../api/client", () => ({
   apiFetch: apiFetchMock,
   triggerUnauthorized: vi.fn(),
+  ApiError: class ApiError extends Error {
+    constructor(
+      public status: number,
+      public detail: string,
+    ) {
+      super(`${status}: ${detail}`);
+    }
+  },
 }));
+
+// eslint-disable-next-line import/first -- must follow vi.mock so the mocked class is used
+import { ApiError } from "../api/client";
 
 const authMock = vi.hoisted(() => ({
   user: { username: "arik", display_name: "אריק", role: "national_manager", region: null as string | null },
@@ -75,10 +86,13 @@ function mockApi({
   alerts = {},
   badge = { open: 0 },
   ackResponses = {},
+  serviceCallResponses = {},
 }: {
   alerts?: Record<string, AlertItem[]>;
   badge?: { open: number };
   ackResponses?: Record<number, AlertItem>;
+  /** Plan 6 Task 6: `"409"` simulates the alert-not-open conflict; anything else resolves. */
+  serviceCallResponses?: Record<number, "409" | Record<string, unknown>>;
 } = {}) {
   apiFetchMock.mockImplementation((path: string, init?: RequestInit) => {
     if (path === "/api/alerts/badge") return Promise.resolve(badge);
@@ -98,6 +112,13 @@ function mockApi({
     if (ackMatch && init?.method === "POST") {
       const id = Number(ackMatch[1]);
       return Promise.resolve(ackResponses[id]);
+    }
+    const serviceCallMatch = path.match(/^\/api\/alerts\/(\d+)\/service-call$/);
+    if (serviceCallMatch && init?.method === "POST") {
+      const id = Number(serviceCallMatch[1]);
+      const stub = serviceCallResponses[id];
+      if (stub === "409") return Promise.reject(new ApiError(409, "alert_not_open"));
+      return Promise.resolve(stub ?? { id: 1, branch_id: 1 });
     }
     return Promise.reject(new Error(`unexpected apiFetch path: ${path}`));
   });
@@ -369,4 +390,102 @@ test("the periodic/WS refetch preserves the loaded window instead of collapsing 
   // the refresh must have requested the widened window (55), not the default page size (50).
   expect(apiFetchMock).toHaveBeenCalledWith("/api/alerts?filter=open&limit=55&offset=0");
   expect(screen.getAllByTestId(/^alert-card-/)).toHaveLength(55);
+});
+
+// --- lifecycle badge + service-call flow (Plan 6 Task 6) -----------------------
+
+test("lifecycle badge reflects status: open (per-severity), service_call_created, closed", async () => {
+  mockApi({
+    alerts: {
+      all: [
+        makeAlert({ id: 1, status: "open", severity: "critical" }),
+        makeAlert({ id: 2, status: "service_call_created", severity: "warning" }),
+        makeAlert({ id: 3, status: "closed", severity: "info" }),
+      ],
+    },
+  });
+  renderPage();
+  await act(async () => {
+    screen.getByRole("tab", { name: "הכל" }).click();
+  });
+
+  const badge1 = await screen.findByTestId("lifecycle-badge-1");
+  expect(badge1).toHaveTextContent("פתוחה");
+  expect(badge1.className).toMatch(/bg-red-50/);
+
+  const badge2 = screen.getByTestId("lifecycle-badge-2");
+  expect(badge2).toHaveTextContent("קריאה נפתחה (משויכת)");
+  expect(badge2.className).toMatch(/bg-blue-50/);
+
+  const badge3 = screen.getByTestId("lifecycle-badge-3");
+  expect(badge3).toHaveTextContent("סגורה");
+  expect(badge3.className).toMatch(/bg-slate-100/);
+});
+
+test("service-call button shown for national_manager, hidden for technician and executive", async () => {
+  mockApi({ alerts: { open: [makeAlert({ status: "open" })] } });
+
+  authMock.user = { username: "arik", display_name: "אריק", role: "national_manager", region: null };
+  const { unmount } = renderPage();
+  expect(await screen.findByRole("button", { name: "פתח קריאת שירות" })).toBeInTheDocument();
+  unmount();
+
+  authMock.user = { username: "gil", display_name: "גיל", role: "technician", region: "צפון" };
+  const rendered2 = renderPage();
+  await rendered2.findByTestId("alert-card-1");
+  expect(rendered2.queryByRole("button", { name: "פתח קריאת שירות" })).not.toBeInTheDocument();
+  rendered2.unmount();
+
+  authMock.user = { username: "dina", display_name: "דינה", role: "executive", region: null };
+  const rendered3 = renderPage();
+  await rendered3.findByTestId("alert-card-1");
+  expect(rendered3.queryByRole("button", { name: "פתח קריאת שירות" })).not.toBeInTheDocument();
+});
+
+test("regional_manager also sees the service-call button", async () => {
+  authMock.user = { username: "noa", display_name: "נועה", role: "regional_manager", region: "צפון" };
+  mockApi({ alerts: { open: [makeAlert({ status: "open" })] } });
+  renderPage();
+  expect(await screen.findByRole("button", { name: "פתח קריאת שירות" })).toBeInTheDocument();
+});
+
+test("clicking 'פתח קריאת שירות' POSTs and optimistically flips the card to service_call_created + shows the branch link", async () => {
+  mockApi({
+    alerts: { open: [makeAlert({ id: 1, status: "open", branch_id: 7 })] },
+    serviceCallResponses: { 1: { id: 55, branch_id: 7, status: "planned" } },
+  });
+  renderPage();
+
+  const card = await screen.findByTestId("alert-card-1");
+  const button = within(card).getByRole("button", { name: "פתח קריאת שירות" });
+
+  await act(async () => {
+    button.click();
+  });
+
+  expect(apiFetchMock).toHaveBeenCalledWith("/api/alerts/1/service-call", { method: "POST" });
+  expect(within(card).getByTestId("lifecycle-badge-1")).toHaveTextContent("קריאה נפתחה (משויכת)");
+  expect(within(card).queryByRole("button", { name: "פתח קריאת שירות" })).not.toBeInTheDocument();
+  const link = within(card).getByRole("link", { name: "צפה בתוכנית העבודות" });
+  expect(link.getAttribute("href")).toBe("/branch?id=7");
+  expect(card.textContent).toContain("נוצרה עבודה בתוכנית העבודות");
+});
+
+test("a 409 from the service-call endpoint shows the API's detail and keeps the button visible", async () => {
+  mockApi({
+    alerts: { open: [makeAlert({ id: 1, status: "open" })] },
+    serviceCallResponses: { 1: "409" },
+  });
+  renderPage();
+
+  const card = await screen.findByTestId("alert-card-1");
+  const button = within(card).getByRole("button", { name: "פתח קריאת שירות" });
+
+  await act(async () => {
+    button.click();
+  });
+
+  expect(within(card).getByText("alert_not_open")).toBeInTheDocument();
+  expect(within(card).getByRole("button", { name: "פתח קריאת שירות" })).toBeInTheDocument();
+  expect(within(card).getByTestId("lifecycle-badge-1")).toHaveTextContent("פתוחה");
 });

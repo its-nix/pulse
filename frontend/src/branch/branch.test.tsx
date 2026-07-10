@@ -117,6 +117,16 @@ function mockApi({
       // unstubbed non-empty point list would otherwise attempt a real network connection).
       return Promise.resolve(stub ?? []);
     }
+    // Work-plan module (Plan 6 Task 6): tests that don't care about it get a stable empty plan
+    // rather than an unhandled-path rejection (WorkPlanModule.test.tsx covers it in depth).
+    if (/^\/api\/branches\/\d+\/work-plan(\?.*)?$/.test(path)) {
+      return Promise.resolve({
+        day: "2026-07-08",
+        strip: [],
+        chips: { done: 0, in_progress: 0, planned: 0 },
+        groups: [],
+      });
+    }
     return Promise.reject(new Error(`unexpected apiFetch path: ${path}`));
   });
 }

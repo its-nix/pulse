@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { apiFetch } from "../api/client";
-import type { AlertFilter, AlertItem, AlertsListResponse } from "../api/types";
+import type { AlertFilter, AlertItem, AlertsListResponse, WorkOrderOut } from "../api/types";
 import { useAuth } from "../auth/AuthContext";
 import { useNotifications } from "../notifications/NotificationsContext";
 import AlertCard from "./AlertCard";
@@ -8,6 +8,9 @@ import AlertCard from "./AlertCard";
 const REFRESH_MS = 60_000;
 /** Plan 6 Task 5: default/page size for `?limit=` (backend default 50, max 200). */
 const PAGE_SIZE = 50;
+
+/** PRD table 1: only national/regional managers may open a service call from an alert. */
+const SERVICE_CALL_ROLES = new Set(["national_manager", "regional_manager"]);
 
 const FILTERS: { value: AlertFilter; label: string }[] = [
   { value: "all", label: "הכל" },
@@ -115,7 +118,18 @@ export default function AlertsPage() {
     setAlerts((prev) => prev?.map((a) => (a.id === id ? updated : a)) ?? prev);
   }
 
+  // The response is the created WorkOrderOut, not an updated AlertItem (Plan 6 Task 3) — the
+  // alert's new status is known from context (a successful call always means
+  // status=service_call_created), so it's applied optimistically rather than re-fetched.
+  async function handleServiceCall(id: number) {
+    await apiFetch<WorkOrderOut>(`/api/alerts/${id}/service-call`, { method: "POST" });
+    setAlerts(
+      (prev) => prev?.map((a) => (a.id === id ? { ...a, status: "service_call_created" } : a)) ?? prev,
+    );
+  }
+
   const canAck = user?.role !== "executive";
+  const canOpenServiceCall = user?.role != null && SERVICE_CALL_ROLES.has(user.role);
   const hasMore = alerts !== null && alerts.length < total;
 
   return (
@@ -149,7 +163,13 @@ export default function AlertsPage() {
         <ul className="space-y-3">
           {alerts.map((alert) => (
             <li key={alert.id}>
-              <AlertCard alert={alert} canAck={canAck} onAck={() => handleAck(alert.id)} />
+              <AlertCard
+                alert={alert}
+                canAck={canAck}
+                onAck={() => handleAck(alert.id)}
+                canOpenServiceCall={canOpenServiceCall}
+                onServiceCall={() => handleServiceCall(alert.id)}
+              />
             </li>
           ))}
         </ul>
