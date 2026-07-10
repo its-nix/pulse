@@ -13,6 +13,7 @@ internally, so `bus.publish`'s `queue.put_nowait()` always runs on the
 queue's own loop/thread, sidestepping any cross-thread asyncio hazard.
 """
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
@@ -218,3 +219,46 @@ async def test_revocation_closes_4401_within_reauth_window(db, monkeypatch):
                 ws.receive_json()  # blocks until the server closes on re-auth failure
 
     assert exc_info.value.code == CLOSE_UNAUTHENTICATED
+
+
+@pytest.mark.asyncio
+async def test_badge_scope_refreshes_on_reauth_after_region_change(db, monkeypatch):
+    """A mid-session region change (no session revocation) must update the
+    badge frame's scope within one (shrunk) re-auth window, not only on
+    reconnect — the fix for the reviewer's "stale scope" finding
+    (`notify_ws.py`'s reauth branch now reassigns `scope` from the
+    freshly-reloaded user, not just checking session validity).
+    """
+    monkeypatch.setattr(settings, "ws_reauth_seconds", 0.1)
+    # NORTH starts with 2 open alerts, CENTER with 1 — different counts so a
+    # stale (NORTH) vs. refreshed (CENTER) scope produce distinguishable
+    # badge counts.
+    await make_open_alert(db, Region.NORTH)
+    await make_open_alert(db, Region.NORTH)
+    alert_center = await make_open_alert(db, Region.CENTER)
+    branch_center = (
+        await db.execute(select(Branch).where(Branch.id == alert_center.branch_id))
+    ).scalar_one()
+    user, token = await _create_session(db, Role.REGIONAL_MANAGER, region=Region.NORTH)
+
+    with TestClient(app, cookies={"pdm_session": token}) as tc:
+        with tc.websocket_connect("/api/ws/notifications") as ws:
+            db_user = (await db.execute(select(User).where(User.id == user.id))).scalar_one()
+            db_user.region = Region.CENTER
+            await db.commit()
+
+            # Let at least one re-auth window elapse so the server-side scope
+            # is refreshed from the DB before we trigger a badge frame.
+            await asyncio.sleep(0.25)
+
+            tc.portal.call(
+                bus.publish, user.id, _alert_event(alert_center, branch_center.name)
+            )
+
+            frame1 = ws.receive_json()
+            frame2 = ws.receive_json()
+
+    assert frame1["type"] == "alert"
+    # Scoped to the *new* region (CENTER: 1 open alert), not the stale
+    # connect-time scope (NORTH: 2 open alerts).
+    assert frame2 == {"type": "badge", "open": 1}

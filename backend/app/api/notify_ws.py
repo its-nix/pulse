@@ -22,10 +22,13 @@ them — so a regional user can never receive another region's alert event:
 there is simply no row, and therefore no bus event, targeting them for it.
 National/executive users have `region_filter(user) is None` (no
 restriction) and correctly receive every region's alerts, by the same
-mechanism. This module still computes `scope = region_filter(user)` once at
-connect — not to re-filter alert events (redundant, see above) but to scope
-the `badge` frame's open-alert count to the same rules `GET /api/alerts/badge`
-uses (`app.api.alerts.alerts_badge`).
+mechanism. This module computes `scope = region_filter(user)` at connect —
+not to re-filter alert events (redundant, see above) but to scope the
+`badge` frame's open-alert count to the same rules `GET /api/alerts/badge`
+uses (`app.api.alerts.alerts_badge`). `scope` is recomputed from the
+freshly-reloaded user on every successful re-auth, so a mid-session
+role/region change updates badge scoping within one `ws_reauth_seconds`
+window rather than only on reconnect.
 
 Frame shapes (binding — Task 8 consumes these verbatim):
 
@@ -72,9 +75,10 @@ async def authenticate_ws(websocket: WebSocket) -> User | None:
         return await auth_svc.get_session_user(session, token)
 
 
-async def _session_still_valid(token: str) -> bool:
+async def _reauth_user(token: str) -> User | None:
+    """Reload the session user from the DB. None => session revoked/expired."""
     async with db.SessionLocal() as session:
-        return await auth_svc.get_session_user(session, token) is not None
+        return await auth_svc.get_session_user(session, token)
 
 
 async def _scoped_open_count(scope: str | None) -> int:
@@ -109,9 +113,11 @@ async def notifications_ws(websocket: WebSocket) -> None:
                 event = None
 
             if time.monotonic() >= next_reauth:
-                if not await _session_still_valid(token):
+                reauthed_user = await _reauth_user(token)
+                if reauthed_user is None:
                     await websocket.close(code=CLOSE_UNAUTHENTICATED)
                     return
+                scope = region_filter(reauthed_user)
                 next_reauth = time.monotonic() + settings.ws_reauth_seconds
 
             if event is not None:

@@ -61,5 +61,5 @@ async def subscribe(
 
 
 @router.get("/push/vapid-key", response_model=VapidKeyOut)
-async def vapid_key(user: CurrentUser) -> VapidKeyOut:
+async def vapid_key() -> VapidKeyOut:
     return VapidKeyOut(key=settings.vapid_public_key)

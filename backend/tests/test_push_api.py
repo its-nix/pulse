@@ -77,3 +77,12 @@ async def test_vapid_key_endpoint_empty_when_unconfigured(client, db, monkeypatc
     resp = await client.get("/api/push/vapid-key")
     assert resp.status_code == 200
     assert resp.json() == {"key": ""}
+
+
+@pytest.mark.asyncio
+async def test_vapid_key_endpoint_is_public(client, monkeypatch):
+    """VAPID public keys are not secret; no session cookie is required."""
+    monkeypatch.setattr(settings, "vapid_public_key", "the-public-key")
+    resp = await client.get("/api/push/vapid-key")
+    assert resp.status_code == 200
+    assert resp.json() == {"key": "the-public-key"}
