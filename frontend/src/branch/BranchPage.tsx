@@ -1,0 +1,117 @@
+import { useEffect, useState } from "react";
+import { useNavigate, useSearchParams } from "react-router-dom";
+import { ApiError, apiFetch } from "../api/client";
+import type { BranchListItem, BranchSummary } from "../api/types";
+import { SIZE_LABEL } from "../overview/band";
+import HealthRing from "../overview/HealthRing";
+import BranchSelector from "./BranchSelector";
+import SystemScores from "./SystemScores";
+
+const clockFormatter = new Intl.DateTimeFormat("he-IL", {
+  hour12: false,
+  timeZone: "Asia/Jerusalem",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+});
+
+/** PRD §4.1 branch screen: selector, health ring, meta row, system score tiles. */
+export default function BranchPage() {
+  const [searchParams] = useSearchParams();
+  const navigate = useNavigate();
+  const id = searchParams.get("id");
+
+  const [branches, setBranches] = useState<BranchListItem[] | null>(null);
+  const [summary, setSummary] = useState<BranchSummary | null>(null);
+  const [notFound, setNotFound] = useState(false);
+
+  // Branches list is needed both for the selector and (when no id is given) to pick a default.
+  useEffect(() => {
+    let cancelled = false;
+    apiFetch<BranchListItem[]>("/api/branches").then((result) => {
+      if (cancelled) return;
+      setBranches(result);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // No id in the URL yet: once the branches list is in, redirect to the first one.
+  useEffect(() => {
+    if (id || !branches || branches.length === 0) return;
+    navigate(`/branch?id=${branches[0].id}`, { replace: true });
+  }, [id, branches, navigate]);
+
+  useEffect(() => {
+    if (!id) return;
+    let cancelled = false;
+    setSummary(null);
+    setNotFound(false);
+    apiFetch<BranchSummary>(`/api/branches/${id}/summary`)
+      .then((result) => {
+        if (cancelled) return;
+        setSummary(result);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        if (err instanceof ApiError && err.status === 404) {
+          setNotFound(true);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [id]);
+
+  if (notFound) {
+    return <div className="rounded-xl border border-slate-200 bg-white p-6 text-center">סניף לא נמצא</div>;
+  }
+
+  if (!id || !summary || !branches) return null; // first fetch still in flight
+
+  const lastUpdate = summary.meta.last_reading_ts
+    ? clockFormatter.format(new Date(summary.meta.last_reading_ts))
+    : "—";
+
+  return (
+    <div className="space-y-6">
+      <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2 className="text-lg font-bold">{summary.branch.name}</h2>
+          <BranchSelector branches={branches} currentId={summary.branch.id} />
+        </div>
+
+        <div className="mt-4 flex flex-wrap items-center gap-6">
+          <HealthRing score={summary.health.score} band={summary.health.band} size={140} />
+          <div className="flex flex-wrap items-center gap-3 text-sm text-slate-600">
+            <span>{SIZE_LABEL[summary.branch.size]}</span>
+            <span>{summary.meta.points} נקודות ניטור</span>
+            <span
+              className={`rounded-full px-2 py-0.5 text-xs font-medium ${
+                summary.branch.gateway_online
+                  ? "bg-emerald-50 text-emerald-800"
+                  : "bg-red-50 text-red-800"
+              }`}
+            >
+              {summary.branch.gateway_online ? "מקוון" : "לא מקוון"}
+            </span>
+            <time dir="ltr" className="font-mono tabular-nums text-slate-500">
+              {lastUpdate}
+            </time>
+          </div>
+        </div>
+      </section>
+
+      <SystemScores systems={summary.health.systems} notes={summary.system_notes} />
+
+      {/* Slot for Tasks 4-5: vibration/impedance/phase-balance charts. */}
+      <section id="operational-charts" aria-label="גרפים תפעוליים">
+        <h3 className="mb-2 text-sm font-semibold text-slate-700">גרפים תפעוליים</h3>
+        <div className="rounded-xl border border-dashed border-slate-300 p-6 text-center text-sm text-slate-400">
+          בקרוב
+        </div>
+      </section>
+    </div>
+  );
+}
