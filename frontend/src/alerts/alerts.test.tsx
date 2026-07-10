@@ -124,6 +124,21 @@ function mockApi({
   });
 }
 
+/**
+ * Flushes the microtask queue (not timers — vitest's fake timers only fake
+ * setTimeout/setInterval, not native Promise scheduling). Used instead of `findBy*`/`waitFor` in
+ * the fake-timer test below: testing library's async queries poll via real `setTimeout`
+ * internally, which never fires once `vi.useFakeTimers()` is active unless explicitly advanced —
+ * mirrors branch.test.tsx's/overview.test.tsx's own `flush()` helper for the same reason.
+ */
+async function flush(rounds = 4) {
+  await act(async () => {
+    for (let i = 0; i < rounds; i++) {
+      await Promise.resolve();
+    }
+  });
+}
+
 function renderPage() {
   return render(
     <MemoryRouter>
@@ -469,6 +484,66 @@ test("clicking 'פתח קריאת שירות' POSTs and optimistically flips the
   const link = within(card).getByRole("link", { name: "צפה בתוכנית העבודות" });
   expect(link.getAttribute("href")).toBe("/branch?id=7");
   expect(card.textContent).toContain("נוצרה עבודה בתוכנית העבודות");
+});
+
+test("an older in-flight background refresh landing after the service-call POST does not clobber the optimistic status", async () => {
+  // Regression test for review Important #2: a 60s refresh that was ALREADY in flight when the
+  // service-call button was clicked (so its response is a pre-POST snapshot with status "open")
+  // must not be allowed to overwrite the optimistic service_call_created patch if it resolves
+  // late, after the POST.
+  vi.useFakeTimers();
+
+  const openAlert = makeAlert({ id: 1, status: "open", branch_id: 7 });
+  let resolveRefresh!: (resp: AlertsListResponse) => void;
+  const refreshPromise = new Promise<AlertsListResponse>((resolve) => {
+    resolveRefresh = resolve;
+  });
+
+  let listCallCount = 0;
+  apiFetchMock.mockImplementation((path: string, init?: RequestInit) => {
+    if (path === "/api/alerts/badge") return Promise.resolve({ open: 0 });
+    if (path === "/api/alerts?filter=open&limit=50&offset=0") {
+      listCallCount += 1;
+      // The initial load resolves immediately; the 60s background refresh below stays pending
+      // (its response is queued to land only after the POST, further down).
+      if (listCallCount === 1) return Promise.resolve({ items: [openAlert], total: 1 });
+      return refreshPromise;
+    }
+    if (path === "/api/alerts/1/service-call" && init?.method === "POST") {
+      return Promise.resolve({ id: 55, branch_id: 7, status: "planned" });
+    }
+    return Promise.reject(new Error(`unexpected apiFetch path: ${path}`));
+  });
+
+  renderPage();
+  // Fake timers are active (see above), so `findBy*` can't be used here — see `flush()`'s doc.
+  await flush();
+  const card = screen.getByTestId("alert-card-1");
+
+  // The 60s background refresh fires and is now in flight, pending on refreshPromise.
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(60_000);
+  });
+  expect(listCallCount).toBe(2);
+
+  // Click the service-call button: the POST resolves and the optimistic patch is applied while
+  // the background refresh above is still in flight (started before, resolves after).
+  const button = within(card).getByRole("button", { name: "פתח קריאת שירות" });
+  await act(async () => {
+    button.click();
+  });
+  await flush();
+  expect(within(card).getByTestId("lifecycle-badge-1")).toHaveTextContent("קריאה נפתחה (משויכת)");
+
+  // Now let the older, in-flight refresh resolve with its stale pre-POST snapshot.
+  await act(async () => {
+    resolveRefresh({ items: [openAlert], total: 1 });
+    await refreshPromise;
+  });
+  await flush();
+
+  // The stale refresh must not have overwritten the optimistic service_call_created status.
+  expect(within(card).getByTestId("lifecycle-badge-1")).toHaveTextContent("קריאה נפתחה (משויכת)");
 });
 
 test("a 409 from the service-call endpoint shows the API's detail and keeps the button visible", async () => {

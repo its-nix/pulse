@@ -185,6 +185,49 @@ test("a card's status update triggers a refetch of the currently-selected day", 
   expect(await screen.findByText("2 בוצעו · 0 בביצוע · 1 מתוכננות")).toBeInTheDocument();
 });
 
+test("an old branch's slow response landing after a new branch's fast one does not overwrite the new branch's plan", async () => {
+  // WorkPlanModule isn't remounted on a branch switch (BranchPage renders it with no `key`), so
+  // a slow response for the old branch that resolves AFTER the new branch's fetch has already
+  // landed must be discarded — the exact "stale-branch race" this guard defends against.
+  let resolveBranch1!: (plan: WorkPlanOut) => void;
+  const branch1Promise = new Promise<WorkPlanOut>((resolve) => {
+    resolveBranch1 = resolve;
+  });
+  const branch2Plan = makePlan({ day: "2026-07-08", chips: { done: 9, in_progress: 9, planned: 9 } });
+
+  apiFetchMock.mockImplementation((path: string) => {
+    if (path === "/api/branches/1/work-plan") return branch1Promise;
+    if (path === "/api/branches/2/work-plan") return Promise.resolve(branch2Plan);
+    return Promise.reject(new Error(`unexpected apiFetch path: ${path}`));
+  });
+
+  const { rerender } = render(
+    <MemoryRouter>
+      <WorkPlanModule branchId={1} />
+    </MemoryRouter>,
+  );
+  // Branch 1's initial fetch is now in flight (pending on branch1Promise).
+
+  await act(async () => {
+    rerender(
+      <MemoryRouter>
+        <WorkPlanModule branchId={2} />
+      </MemoryRouter>,
+    );
+  });
+  // Branch 2's fetch has resolved and rendered before the older branch-1 response arrives.
+  expect(await screen.findByText("9 בוצעו · 9 בביצוע · 9 מתוכננות")).toBeInTheDocument();
+
+  // Now let the stale branch-1 response land late.
+  await act(async () => {
+    resolveBranch1(makePlan({ day: "2026-07-08" }));
+    await branch1Promise;
+  });
+
+  // The stale, old-branch response must not have overwritten branch 2's chips.
+  expect(screen.getByText("9 בוצעו · 9 בביצוע · 9 מתוכננות")).toBeInTheDocument();
+});
+
 test("a failed fetch shows the error message instead of crashing", async () => {
   mockApi({ default: "error" });
   renderModule();

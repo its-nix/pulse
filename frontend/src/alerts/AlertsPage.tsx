@@ -123,6 +123,10 @@ export default function AlertsPage() {
   // status=service_call_created), so it's applied optimistically rather than re-fetched.
   async function handleServiceCall(id: number) {
     await apiFetch<WorkOrderOut>(`/api/alerts/${id}/service-call`, { method: "POST" });
+    // Bump requestSeq so a background refresh that was already in flight when the POST started
+    // (and so carries a pre-POST `status: "open"` snapshot) is discarded on arrival instead of
+    // overwriting this patch — same guard `load`/`handleLoadMore` use for out-of-order responses.
+    requestSeq.current += 1;
     setAlerts(
       (prev) => prev?.map((a) => (a.id === id ? { ...a, status: "service_call_created" } : a)) ?? prev,
     );

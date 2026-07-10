@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { apiFetch } from "../../api/client";
 import type { WorkPlanOut } from "../../api/types";
@@ -33,15 +33,27 @@ export default function WorkPlanModule({ branchId }: WorkPlanModuleProps) {
   const [selectedDay, setSelectedDay] = useState<string | null>(null);
   const [error, setError] = useState(false);
 
+  // `load` is shared by several independent triggers (branch switch, 60s interval, a day-strip
+  // click, a card status update), so a plain per-effect `cancelled` closure can't guard them — a
+  // request fired by one trigger can still land after a later request fired by another (e.g. a
+  // branch-A response landing after branch B's fetch has already started, since WorkPlanModule
+  // isn't remounted on branch switch). A request-sequence ref guards all of them uniformly, the
+  // same pattern AlertsPage.load() uses: only the response to the most recently issued request is
+  // ever applied.
+  const requestSeq = useRef(0);
+
   const load = useCallback(
     async (day: string | null) => {
+      const requestId = ++requestSeq.current;
       try {
         const query = day ? `?day=${day}` : "";
         const result = await apiFetch<WorkPlanOut>(`/api/branches/${branchId}/work-plan${query}`);
+        if (requestId !== requestSeq.current) return; // superseded by a newer request
         setPlan(result);
         setSelectedDay(result.day);
         setError(false);
       } catch {
+        if (requestId !== requestSeq.current) return;
         // Stale-while-refresh: keep whatever's on screen, just flag the failed refresh.
         setError(true);
       }
