@@ -15,6 +15,14 @@ class Settings(BaseSettings):
     live_tick_seconds: float = 2.0
     forecast_minutes: int = 10
 
+    # Notification maintenance job (Plan 5 Task 6, PRD §6.2): releases
+    # quiet-hours-queued deliveries and escalates unacknowledged critical
+    # alerts. Its own cadence, independent of tick/forecast — 5 minutes is
+    # frequent enough that a quiet-hours release (a fixed clock boundary,
+    # 06:30 Israel) and a 2h escalation deadline both land within a few
+    # minutes of when they're due.
+    notify_maintenance_minutes: int = 5
+
     # LLM narration (Plan 5 Task 5, spec §4.5): OpenAI-compatible chat
     # completions via OpenCode. Empty api key -> narration falls back to
     # TemplateNarrator silently (demo must not require the key).

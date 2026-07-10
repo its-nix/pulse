@@ -11,6 +11,7 @@ from app.models.fleet import (
     MonitoringPoint,
     Region,
 )
+from app.models.notification import MuteRule, NotificationDelivery, OutboxMessage
 from app.models.reading import Reading
 from app.models.threshold import ThresholdConfig
 from app.models.user import AuthSession, Role, User
@@ -29,6 +30,9 @@ __all__ = [
     "FindingKind",
     "FindingSeverity",
     "MonitoringPoint",
+    "MuteRule",
+    "NotificationDelivery",
+    "OutboxMessage",
     "Reading",
     "Region",
     "Role",
