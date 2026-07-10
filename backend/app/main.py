@@ -10,6 +10,7 @@ from fastapi import FastAPI
 
 from app.api.auth import router as auth_router
 from app.api.branches import router as branches_router
+from app.api.overview import router as overview_router
 from app.core.config import settings
 from app.core.db import SessionLocal
 from app.simulator.tick import run_tick
@@ -62,6 +63,7 @@ app = FastAPI(
 )
 app.include_router(auth_router)
 app.include_router(branches_router)
+app.include_router(overview_router)
 
 
 @app.get("/healthz")
