@@ -5,8 +5,10 @@ import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from zoneinfo import ZoneInfo
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
+from apscheduler.triggers.cron import CronTrigger
 from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -27,7 +29,10 @@ from app.engine.seed_thresholds import seed_if_empty
 from app.llm.narrate import narrate_new_alerts
 from app.notify.engine import escalate_overdue, notify_new_alerts, release_quiet_hours
 from app.notify.transport import dispatch_pending, push_warning_batch
+from app.scoring.snapshot import write_daily_snapshots
 from app.simulator.tick import run_tick
+
+IL_TZ = ZoneInfo("Asia/Jerusalem")
 
 # uvicorn configures its own `uvicorn`/`uvicorn.error`/`uvicorn.access`
 # loggers but never touches the root logger, so without this the app's
@@ -233,6 +238,28 @@ async def _run_push_warning_batch_job() -> None:
         logger.exception("warning push batch failed")
 
 
+async def _run_score_snapshot_job() -> None:
+    """Scheduler callback (Plan 6 Task 2, deferred since P3): one
+    `ScoreSnapshot` row per branch for today (Israel calendar day).
+
+    Cron-triggered once/day (`settings.score_snapshot_hour`/`_minute`,
+    Asia/Jerusalem) rather than interval-based like every other job in this
+    module — a snapshot is inherently a once-per-calendar-day artifact, not
+    a fixed-cadence poll. `write_daily_snapshots` is itself idempotent
+    (skips branches that already have today's row), so a scheduler
+    restart/coalesced retry landing twice the same day is harmless. Gated
+    the same way as the other jobs. Never raises.
+    """
+    try:
+        now = datetime.now(UTC)
+        today = now.astimezone(IL_TZ).date()
+        async with SessionLocal() as db:
+            inserted = await write_daily_snapshots(db, today=today)
+        logger.info("score snapshot: inserted=%d for %s", inserted, today)
+    except Exception:
+        logger.exception("score snapshot job failed")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # Plan 5 final review F3: a skipped runbook step (deploy/README step 8)
@@ -287,6 +314,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             _run_push_warning_batch_job,
             "interval",
             minutes=settings.push_warning_batch_minutes,
+            max_instances=1,
+            coalesce=True,
+        )
+        scheduler.add_job(
+            _run_score_snapshot_job,
+            CronTrigger(
+                hour=settings.score_snapshot_hour,
+                minute=settings.score_snapshot_minute,
+                timezone=IL_TZ,
+            ),
             max_instances=1,
             coalesce=True,
         )

@@ -45,5 +45,15 @@ class Settings(BaseSettings):
     # .push_warning_batch); own cadence, independent of tick/forecast.
     push_warning_batch_minutes: int = 60
 
+    # Daily ScoreSnapshot job (Plan 6 Task 2, deferred since P3): a
+    # cron-triggered job, not interval-based like the jobs above — a
+    # snapshot is inherently a once-per-Israel-calendar-day artifact.
+    # 23:55 so it captures each day's health score right before Israel-day
+    # rollover (close to end-of-day state) rather than a fresh/near-empty
+    # start-of-day one; the job itself is idempotent (skips branches that
+    # already have today's row) so a restart/retry the same day is harmless.
+    score_snapshot_hour: int = 23
+    score_snapshot_minute: int = 55
+
 
 settings = Settings()

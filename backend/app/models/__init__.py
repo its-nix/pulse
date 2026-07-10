@@ -13,18 +13,30 @@ from app.models.fleet import (
 )
 from app.models.notification import MuteRule, NotificationDelivery, OutboxMessage
 from app.models.reading import Reading
+from app.models.score_snapshot import ScoreSnapshot
 from app.models.threshold import ThresholdConfig
 from app.models.user import AuthSession, Role, User
+from app.models.workorder import (
+    Assignee,
+    AssigneeKind,
+    Discipline,
+    WorkOrder,
+    WorkOrderStatus,
+    WorkOrderType,
+)
 
 __all__ = [
     "Alert",
     "AlertSeverity",
     "AlertStatus",
+    "Assignee",
+    "AssigneeKind",
     "AuditLog",
     "AuthSession",
     "Branch",
     "BranchSize",
     "BuildingSystem",
+    "Discipline",
     "Equipment",
     "Finding",
     "FindingKind",
@@ -36,6 +48,10 @@ __all__ = [
     "Reading",
     "Region",
     "Role",
+    "ScoreSnapshot",
     "ThresholdConfig",
     "User",
+    "WorkOrder",
+    "WorkOrderStatus",
+    "WorkOrderType",
 ]
