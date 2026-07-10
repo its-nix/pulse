@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { apiFetch } from "../api/client";
 import type { AlertFilter, AlertItem } from "../api/types";
 import { useAuth } from "../auth/AuthContext";
@@ -23,12 +23,22 @@ export default function AlertsPage() {
   const [alerts, setAlerts] = useState<AlertItem[] | null>(null);
   const [error, setError] = useState(false);
 
+  // `load` is shared by three independent triggers (filter change, 60s interval, WS alert
+  // event), so a plain per-effect `cancelled` closure can't guard it — a request fired by one
+  // trigger can still land after a later request fired by another. A request-sequence ref
+  // guards all three uniformly: only the response to the most recently issued request is ever
+  // applied, so a slow, older-filter response can never overwrite a newer one.
+  const requestSeq = useRef(0);
+
   const load = useCallback(async (f: AlertFilter) => {
+    const requestId = ++requestSeq.current;
     try {
       const result = await apiFetch<AlertItem[]>(`/api/alerts?filter=${f}`);
+      if (requestId !== requestSeq.current) return; // superseded by a newer request
       setAlerts(result);
       setError(false);
     } catch {
+      if (requestId !== requestSeq.current) return;
       // Stale-while-refresh: keep whatever's on screen, just flag the failed refresh.
       setError(true);
     }

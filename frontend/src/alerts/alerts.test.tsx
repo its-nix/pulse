@@ -193,6 +193,43 @@ test("empty state shows 'אין התראות להצגה'", async () => {
   expect(await screen.findByText("אין התראות להצגה")).toBeInTheDocument();
 });
 
+test("an older filter's slow response landing after a newer filter's response does not overwrite the list", async () => {
+  // The 'open' filter's fetch resolves LAST even though it's fired FIRST (before the switch to
+  // 'critical'), simulating exactly the out-of-order-network scenario the request-sequence guard
+  // in AlertsPage.load() defends against.
+  let resolveOpen!: (alerts: AlertItem[]) => void;
+  const openPromise = new Promise<AlertItem[]>((resolve) => {
+    resolveOpen = resolve;
+  });
+  const criticalAlert = makeAlert({ id: 2, title: "קריטי חדש" });
+
+  apiFetchMock.mockImplementation((path: string) => {
+    if (path === "/api/alerts/badge") return Promise.resolve({ open: 0 });
+    if (path === "/api/alerts?filter=open") return openPromise;
+    if (path === "/api/alerts?filter=critical") return Promise.resolve([criticalAlert]);
+    return Promise.reject(new Error(`unexpected apiFetch path: ${path}`));
+  });
+
+  renderPage();
+  // The initial 'open' fetch is now in flight (pending on openPromise).
+
+  await act(async () => {
+    screen.getByRole("tab", { name: "קריטי" }).click();
+  });
+  // The 'critical' fetch has resolved and rendered before the older 'open' response arrives.
+  expect(await screen.findByTestId("alert-card-2")).toBeInTheDocument();
+
+  // Now let the stale 'open' response land late.
+  await act(async () => {
+    resolveOpen([]);
+    await openPromise;
+  });
+
+  // The stale, older-filter response must not have overwritten the newer 'critical' list.
+  expect(screen.getByTestId("alert-card-2")).toBeInTheDocument();
+  expect(screen.getByRole("tab", { name: "קריטי" }).getAttribute("aria-selected")).toBe("true");
+});
+
 test("a WS alert event triggers an immediate refetch of the current filter", async () => {
   mockApi({ alerts: { open: [] } });
   renderPage();
