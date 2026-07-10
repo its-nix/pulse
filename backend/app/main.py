@@ -4,6 +4,7 @@ import logging
 import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from fastapi import FastAPI
@@ -15,6 +16,7 @@ from app.api.live import router as live_router
 from app.api.overview import router as overview_router
 from app.core.config import settings
 from app.core.db import SessionLocal
+from app.engine.rules import evaluate_tick
 from app.simulator.tick import run_tick
 
 logger = logging.getLogger(__name__)
@@ -26,11 +28,26 @@ def should_start_scheduler() -> bool:
 
 
 async def _run_tick_job() -> None:
-    """Scheduler callback: one fleet tick in its own session. Never raises."""
+    """Scheduler callback: one fleet tick + rule evaluation, same session/loop.
+
+    The rule evaluator runs as a post-tick hook right after `run_tick`
+    completes, sharing the session and the tick's `now` so it evaluates
+    exactly the readings this tick just wrote. Gated the same way the tick
+    itself is: both only run when `should_start_scheduler()` registered this
+    job in the first place. Never raises.
+    """
     try:
+        now = datetime.now(UTC).replace(second=0, microsecond=0)
         async with SessionLocal() as db:
-            rows = await run_tick(db, seed=settings.sim_seed)
-        logger.info("tick complete: %d rows written", rows)
+            rows = await run_tick(db, seed=settings.sim_seed, now=now)
+            outcome = await evaluate_tick(db, now=now)
+        logger.info(
+            "tick complete: %d rows written; rules opened=%d upgraded=%d closed=%d",
+            rows,
+            outcome.opened,
+            outcome.upgraded,
+            outcome.closed,
+        )
     except Exception:
         logger.exception("fleet tick failed")
 
