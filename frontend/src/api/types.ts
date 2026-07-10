@@ -3,6 +3,11 @@
 export type Band = "green" | "orange" | "red";
 export type BranchSize = "small" | "medium" | "large";
 
+/** Alert severity/status enums (Plan 5 Task 6, PRD §5/§6). */
+export type AlertSeverity = "critical" | "warning" | "info";
+export type AlertStatus = "open" | "service_call_created" | "closed";
+export type AlertFilter = "all" | "open" | "critical" | "warning" | "info";
+
 export interface KPIs {
   national_score: number;
   national_band: Band;
@@ -36,12 +41,20 @@ export interface PriorityBranch {
   band: Band;
 }
 
+/** `GET /api/overview`'s `recent_alerts` item (Plan 5 Task 4/8, PRD §3.3). */
+export interface RecentAlert {
+  id: number;
+  branch_name: string;
+  title: string;
+  severity: AlertSeverity;
+  opened_at: string;
+}
+
 export interface Overview {
   kpis: KPIs;
   regions: RegionEntry[];
   priority_branches: PriorityBranch[];
-  // Shape reserved for Plan 5's alert feed; always [] until that plan lands.
-  recent_alerts: unknown[];
+  recent_alerts: RecentAlert[];
 }
 
 /** `GET /api/branches` list item (Plan 4 Task 3, PRD §4.1). */
@@ -142,4 +155,33 @@ export interface BranchCharts {
   vibration: VibrationSeries[];
   ups_impedance: UpsImpedanceSeries[];
   phase_balance: PhaseBalance | null;
+}
+
+/** `GET /api/alerts` item shape (Plan 5 Task 6/8, PRD §5.1). */
+export interface AlertItem {
+  id: number;
+  branch_id: number;
+  branch_name: string;
+  title: string;
+  severity: AlertSeverity;
+  status: AlertStatus;
+  explanation: string | null;
+  recommended_action: string | null;
+  repeat_count: number;
+  opened_at: string;
+  last_seen_at: string;
+  acknowledged_at: string | null;
+  equipment_label: string;
+  system: string;
+  is_new: boolean;
+}
+
+/** `GET /api/alerts/badge` (Plan 5 Task 6). */
+export interface AlertsBadge {
+  open: number;
+}
+
+/** `GET /api/push/vapid-key` (Plan 5 Task 7). Empty `key` means push is unconfigured. */
+export interface VapidKeyResponse {
+  key: string;
 }

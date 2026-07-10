@@ -13,6 +13,10 @@ import SystemScores from "./SystemScores";
 
 const PHASE_LOAD_PARAMS = new Set(["phase_load_l1", "phase_load_l2", "phase_load_l3"]);
 
+// P4 mandate (Plan 5 Global Constraints): branch-page summary+charts refetch on a 60s
+// background interval, keeping last-good data on screen if a refresh fails.
+const SYNC_REFRESH_MS = 60_000;
+
 const clockFormatter = new Intl.DateTimeFormat("he-IL", {
   hour12: false,
   timeZone: "Asia/Jerusalem",
@@ -34,6 +38,8 @@ export default function BranchPage() {
   const [notFound, setNotFound] = useState(false);
   const [error, setError] = useState(false);
   const [retryKey, setRetryKey] = useState(0);
+  const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
+  const [syncError, setSyncError] = useState(false);
 
   // Branches list is needed both for the selector and (when no id is given) to pick a default.
   useEffect(() => {
@@ -135,6 +141,44 @@ export default function BranchPage() {
     };
   }, [id, retryKey]);
 
+  // Stamps "עודכן לאחרונה" the moment both summary and charts are in — from the initial load
+  // above, and again every time the background sync below lands a successful refresh.
+  useEffect(() => {
+    if (summary && charts) setLastUpdated(new Date());
+  }, [summary, charts]);
+
+  // P4 mandate: 60s background sync of summary+charts, keeping last-good data on a failed
+  // refresh (mirrors OverviewPage's stale-while-refresh pattern exactly — see overview.test.tsx).
+  // Deliberately independent of the initial-load effects above (which own notFound/error for
+  // the first fetch): a background refresh failure must not kick the user to the error/not-found
+  // screen when there's perfectly good data already on it.
+  useEffect(() => {
+    if (!id) return;
+    let cancelled = false;
+
+    const tick = async () => {
+      try {
+        const [nextSummary, nextCharts] = await Promise.all([
+          apiFetch<BranchSummary>(`/api/branches/${id}/summary`),
+          apiFetch<BranchCharts>(`/api/branches/${id}/charts`),
+        ]);
+        if (cancelled) return;
+        setSummary(nextSummary);
+        setCharts(nextCharts);
+        setSyncError(false);
+      } catch {
+        if (cancelled) return;
+        setSyncError(true);
+      }
+    };
+
+    const intervalId = setInterval(tick, SYNC_REFRESH_MS);
+    return () => {
+      cancelled = true;
+      clearInterval(intervalId);
+    };
+  }, [id]);
+
   // Stable across renders as long as the underlying point set doesn't change, so
   // useLiveTelemetry's effect doesn't reopen the socket on every BranchPage render.
   const phasePoints = useMemo(
@@ -219,6 +263,11 @@ export default function BranchPage() {
           </div>
         )}
       </section>
+
+      <footer className="flex items-center gap-2 text-xs text-slate-400">
+        {lastUpdated && <span>עודכן לאחרונה {clockFormatter.format(lastUpdated)}</span>}
+        {syncError && <span className="text-orange-500">שגיאת רענון</span>}
+      </footer>
     </div>
   );
 }

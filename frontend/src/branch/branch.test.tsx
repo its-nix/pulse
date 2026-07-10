@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
-import { beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { BranchCharts, BranchListItem, BranchPoint, BranchSummary } from "../api/types";
 import BranchPage from "./BranchPage";
 
@@ -142,6 +142,10 @@ beforeEach(() => {
   apiFetchMock.mockReset();
 });
 
+afterEach(() => {
+  vi.useRealTimers();
+});
+
 test("renders summary: branch name, health score, and the four verbatim system labels + notes", async () => {
   mockApi({ summaries: { 1: makeSummary() } });
   renderPage(["/branch?id=1"]);
@@ -265,4 +269,82 @@ test("phase balance chart shows 'אין נתונים' when phase_balance is null
 
   await screen.findByText("סניף חיפה");
   expect(await screen.findByText("אין נתונים")).toBeInTheDocument();
+});
+
+/**
+ * Flushes the microtask queue (not timers — vitest's fake timers only fake
+ * setTimeout/setInterval, not native Promise scheduling, so this works the same with fake or
+ * real timers active). Used instead of `findByText` in the fake-timer tests below: testing
+ * library's `findBy*`/`waitFor` poll via real `setTimeout` internally, which never fires once
+ * `vi.useFakeTimers()` is active unless explicitly advanced — mirrors overview.test.tsx's own
+ * `flush()` helper for the same reason.
+ */
+async function flush(rounds = 4) {
+  await act(async () => {
+    for (let i = 0; i < rounds; i++) {
+      await Promise.resolve();
+    }
+  });
+}
+
+// P4 mandate (Plan 5 Global Constraints): branch-page summary+charts refetch on a 60s
+// background interval, keeping last-good data on a failed refresh. Mirrors
+// overview.test.tsx's "polls every 60s" / "a failed refetch keeps stale data" pair.
+test("background-syncs summary+charts every 60s and stamps 'עודכן לאחרונה'", async () => {
+  vi.useFakeTimers();
+  mockApi({ summaries: { 1: makeSummary() } });
+  renderPage(["/branch?id=1"]);
+  await flush();
+
+  expect(screen.getByText("סניף חיפה")).toBeInTheDocument();
+  expect(screen.getByText(/עודכן לאחרונה/)).toBeInTheDocument();
+
+  const summaryCallsBefore = apiFetchMock.mock.calls.filter(
+    (c) => c[0] === "/api/branches/1/summary",
+  ).length;
+
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(60_000);
+  });
+
+  const summaryCallsAfter = apiFetchMock.mock.calls.filter(
+    (c) => c[0] === "/api/branches/1/summary",
+  ).length;
+  expect(summaryCallsAfter).toBeGreaterThan(summaryCallsBefore);
+});
+
+test("a failed background refresh keeps the last-good summary on screen and flags 'שגיאת רענון'", async () => {
+  vi.useFakeTimers();
+  let summaryCallCount = 0;
+  apiFetchMock.mockImplementation((path: string) => {
+    if (path === "/api/branches") return Promise.resolve(makeBranches());
+    if (path === "/api/branches/1/summary") {
+      summaryCallCount += 1;
+      // First two calls (initial-load effect + the background-sync Promise.all) succeed;
+      // the background sync's *next* tick fails.
+      if (summaryCallCount <= 2) return Promise.resolve(makeSummary());
+      return Promise.reject(new Error("network error"));
+    }
+    if (/^\/api\/branches\/\d+\/charts$/.test(path)) return Promise.resolve(makeCharts());
+    if (/^\/api\/branches\/\d+\/points$/.test(path)) return Promise.resolve([]);
+    return Promise.reject(new Error(`unexpected apiFetch path: ${path}`));
+  });
+  renderPage(["/branch?id=1"]);
+  await flush();
+
+  expect(screen.getByText("סניף חיפה")).toBeInTheDocument();
+  expect(screen.queryByText("שגיאת רענון")).not.toBeInTheDocument();
+
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(60_000);
+  });
+  // First background tick still succeeds (2nd summary call) — no error yet.
+  expect(screen.queryByText("שגיאת רענון")).not.toBeInTheDocument();
+
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(60_000);
+  });
+  // Second background tick fails — stale data stays, error note appears.
+  expect(screen.getByText("סניף חיפה")).toBeInTheDocument();
+  expect(screen.getByText("שגיאת רענון")).toBeInTheDocument();
 });

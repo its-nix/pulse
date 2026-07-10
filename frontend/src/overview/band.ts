@@ -27,3 +27,13 @@ export const SIZE_LABEL: Record<BranchSize, string> = {
   medium: "בינוני",
   large: "גדול",
 };
+
+// PRD §4.1 verbatim Hebrew labels for the four building systems, keyed by the backend's
+// `Equipment.system` enum values. Shared by SystemScores (branch page) and the alerts center
+// (Plan 5 Task 8), which both need to render the same system name for the same key.
+export const SYSTEM_LABEL: Record<string, string> = {
+  hvac: "מיזוג אוויר",
+  electrical: "לוח חשמל ואיכות רשת",
+  ups: "UPS וחשמל חירום",
+  environment: "סביבה, מים ותאורה",
+};

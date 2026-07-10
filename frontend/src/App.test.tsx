@@ -87,6 +87,7 @@ test("authenticated: renders the shell with display name, logout, and the overvi
       },
     },
     "/api/overview": { status: 200, body: emptyOverview() },
+    "/api/alerts/badge": { status: 200, body: { open: 0 } },
   });
   render(<App />);
   expect(

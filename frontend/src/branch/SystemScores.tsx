@@ -1,17 +1,9 @@
 import type { BranchHealth } from "../api/types";
-import { BAND_TEXT_CLASS } from "../overview/band";
+import { BAND_TEXT_CLASS, SYSTEM_LABEL } from "../overview/band";
 
 type SystemKey = keyof BranchHealth["systems"];
 
 const SYSTEM_ORDER: SystemKey[] = ["hvac", "electrical", "ups", "environment"];
-
-// PRD §4.1 verbatim Hebrew labels, in display order.
-const SYSTEM_LABEL: Record<SystemKey, string> = {
-  hvac: "מיזוג אוויר",
-  electrical: "לוח חשמל ואיכות רשת",
-  ups: "UPS וחשמל חירום",
-  environment: "סביבה, מים ותאורה",
-};
 
 interface SystemScoresProps {
   systems: BranchHealth["systems"];

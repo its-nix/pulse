@@ -14,6 +14,15 @@ export function setUnauthorizedHandler(handler: (() => void) | null) {
   onUnauthorized = handler;
 }
 
+/**
+ * Fires the registered 401 handler directly. `apiFetch` calls this itself on a 401 response;
+ * this export lets non-HTTP transports (the notifications WebSocket's revocation close code
+ * 4401) route into the same "session is gone" handling without duplicating it.
+ */
+export function triggerUnauthorized() {
+  onUnauthorized?.();
+}
+
 export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const resp = await fetch(path, {
     credentials: "include",
