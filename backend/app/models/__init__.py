@@ -1,6 +1,7 @@
 """ORM models. Import all model modules here so Alembic sees them."""
 
 from app.models.audit import AuditLog
+from app.models.finding import Finding, FindingKind, FindingSeverity
 from app.models.fleet import (
     Branch,
     BranchSize,
@@ -19,6 +20,9 @@ __all__ = [
     "BranchSize",
     "BuildingSystem",
     "Equipment",
+    "Finding",
+    "FindingKind",
+    "FindingSeverity",
     "MonitoringPoint",
     "Reading",
     "Region",
