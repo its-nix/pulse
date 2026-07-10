@@ -1,8 +1,18 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { beforeEach, expect, test, vi } from "vitest";
-import type { BranchListItem, BranchSummary } from "../api/types";
+import type { BranchCharts, BranchListItem, BranchSummary } from "../api/types";
 import BranchPage from "./BranchPage";
+
+// jsdom has no canvas support, so ECharts' `init()` throws in this environment. The chart
+// components (Task 4) are exercised for real in options.test.ts (pure option builders) and
+// manually in the browser; here we only need to know BranchPage renders the charts section
+// and passes data through, so the shared EChart wrapper is stubbed out with a plain div.
+vi.mock("./charts/EChart", () => ({
+  default: ({ option }: { option: unknown }) => (
+    <div data-testid="echart-stub" data-option={JSON.stringify(option)} />
+  ),
+}));
 
 // Mocking apiFetch at the module boundary (see overview.test.tsx for the same pattern): a
 // single mock dispatches by request path so each test can stub /api/branches and
@@ -59,23 +69,40 @@ function makeSummary(overrides: Partial<BranchSummary> = {}): BranchSummary {
 }
 
 type SummaryStub = BranchSummary | "404";
+type ChartsStub = BranchCharts | "404";
+
+/** Matches the backend's empty-readings shape (`test_charts_empty_readings_returns_empty_not_500`). */
+function makeCharts(overrides: Partial<BranchCharts> = {}): BranchCharts {
+  return { vibration: [], ups_impedance: [], phase_balance: null, ...overrides };
+}
 
 function mockApi({
   branches = makeBranches(),
   summaries = {},
+  charts = {},
 }: {
   branches?: BranchListItem[];
   summaries?: Record<number, SummaryStub>;
+  charts?: Record<number, ChartsStub>;
 } = {}) {
   apiFetchMock.mockImplementation((path: string) => {
     if (path === "/api/branches") return Promise.resolve(branches);
-    const match = path.match(/^\/api\/branches\/(\d+)\/summary$/);
-    if (match) {
-      const id = Number(match[1]);
+    const summaryMatch = path.match(/^\/api\/branches\/(\d+)\/summary$/);
+    if (summaryMatch) {
+      const id = Number(summaryMatch[1]);
       const stub = summaries[id];
       if (stub === "404") return Promise.reject(new ApiError(404, "not_found"));
       if (stub) return Promise.resolve(stub);
       return Promise.reject(new Error(`no summary stub configured for branch ${id}`));
+    }
+    const chartsMatch = path.match(/^\/api\/branches\/(\d+)\/charts$/);
+    if (chartsMatch) {
+      const id = Number(chartsMatch[1]);
+      const stub = charts[id];
+      if (stub === "404") return Promise.reject(new ApiError(404, "not_found"));
+      // Default: empty charts (matches the backend's no-readings-yet shape) so tests that
+      // don't care about charts don't need to stub them explicitly.
+      return Promise.resolve(stub ?? makeCharts());
     }
     return Promise.reject(new Error(`unexpected apiFetch path: ${path}`));
   });
@@ -169,6 +196,7 @@ test("network error shows retry banner and retry refetches", async () => {
       }
       return Promise.resolve(makeSummary());
     }
+    if (/^\/api\/branches\/\d+\/charts$/.test(path)) return Promise.resolve(makeCharts());
     return Promise.reject(new Error(`unexpected apiFetch path: ${path}`));
   });
   renderPage(["/branch?id=1"]);
@@ -186,4 +214,39 @@ test("network error shows retry banner and retry refetches", async () => {
   // Summary should now render
   expect(await screen.findByText("סניף חיפה")).toBeInTheDocument();
   expect(screen.queryByText("שגיאה בטעינת הנתונים")).not.toBeInTheDocument();
+});
+
+test("renders the three operational charts once /charts data has loaded", async () => {
+  const chartsData = makeCharts({
+    vibration: [{ equipment_label: "מדחס 1", points: [{ bucket: "2026-07-01T00:00:00Z", value: 3.1 }] }],
+    ups_impedance: [
+      {
+        equipment_label: "UPS-1",
+        baseline: 8.0,
+        replace_line: 9.2,
+        warn: true,
+        points: [{ month: "2026-06", value: 9.5 }],
+      },
+    ],
+    phase_balance: { l1: 90, l2: 80, l3: 82, ts: "2026-07-08T10:00:00Z" },
+  });
+  mockApi({ summaries: { 1: makeSummary() }, charts: { 1: chartsData } });
+  renderPage(["/branch?id=1"]);
+
+  await screen.findByText("סניף חיפה");
+
+  const stubs = await screen.findAllByTestId("echart-stub");
+  expect(stubs).toHaveLength(3); // vibration, UPS impedance, phase balance
+  expect(screen.getByText("מגמה חורגת")).toBeInTheDocument();
+});
+
+test("phase balance chart shows 'אין נתונים' when phase_balance is null", async () => {
+  mockApi({
+    summaries: { 1: makeSummary() },
+    charts: { 1: makeCharts({ phase_balance: null }) },
+  });
+  renderPage(["/branch?id=1"]);
+
+  await screen.findByText("סניף חיפה");
+  expect(await screen.findByText("אין נתונים")).toBeInTheDocument();
 });

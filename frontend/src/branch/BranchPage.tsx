@@ -1,10 +1,13 @@
 import { useEffect, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { ApiError, apiFetch } from "../api/client";
-import type { BranchListItem, BranchSummary } from "../api/types";
+import type { BranchCharts, BranchListItem, BranchSummary } from "../api/types";
 import { SIZE_LABEL } from "../overview/band";
 import HealthRing from "../overview/HealthRing";
 import BranchSelector from "./BranchSelector";
+import PhaseBalanceChart from "./charts/PhaseBalanceChart";
+import UpsImpedanceChart from "./charts/UpsImpedanceChart";
+import VibrationChart from "./charts/VibrationChart";
 import SystemScores from "./SystemScores";
 
 const clockFormatter = new Intl.DateTimeFormat("he-IL", {
@@ -23,6 +26,7 @@ export default function BranchPage() {
 
   const [branches, setBranches] = useState<BranchListItem[] | null>(null);
   const [summary, setSummary] = useState<BranchSummary | null>(null);
+  const [charts, setCharts] = useState<BranchCharts | null>(null);
   const [notFound, setNotFound] = useState(false);
   const [error, setError] = useState(false);
   const [retryKey, setRetryKey] = useState(0);
@@ -67,6 +71,30 @@ export default function BranchPage() {
         if (cancelled) return;
         if (err instanceof ApiError && err.status === 404) {
           setSummary(null);
+          setNotFound(true);
+        } else {
+          setError(true);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [id, retryKey]);
+
+  // Sibling fetch for the operational charts section; shares the summary's error/retry handling.
+  useEffect(() => {
+    if (!id) return;
+    let cancelled = false;
+    apiFetch<BranchCharts>(`/api/branches/${id}/charts`)
+      .then((result) => {
+        if (cancelled) return;
+        setCharts(result);
+        setError(false);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        if (err instanceof ApiError && err.status === 404) {
+          setCharts(null);
           setNotFound(true);
         } else {
           setError(true);
@@ -134,12 +162,20 @@ export default function BranchPage() {
 
       <SystemScores systems={summary.health.systems} notes={summary.system_notes} />
 
-      {/* Slot for Tasks 4-5: vibration/impedance/phase-balance charts. */}
+      {/* PRD §4.2: vibration/impedance/phase-balance operational charts. */}
       <section id="operational-charts" aria-label="גרפים תפעוליים">
         <h3 className="mb-2 text-sm font-semibold text-slate-700">גרפים תפעוליים</h3>
-        <div className="rounded-xl border border-dashed border-slate-300 p-6 text-center text-sm text-slate-400">
-          בקרוב
-        </div>
+        {charts ? (
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            <VibrationChart series={charts.vibration} />
+            <UpsImpedanceChart series={charts.ups_impedance} />
+            <PhaseBalanceChart phaseBalance={charts.phase_balance} />
+          </div>
+        ) : (
+          <div className="rounded-xl border border-dashed border-slate-300 p-6 text-center text-sm text-slate-400">
+            טוען נתוני גרפים...
+          </div>
+        )}
       </section>
     </div>
   );

@@ -96,3 +96,40 @@ export interface BranchSummary {
   meta: BranchMeta;
   system_notes: Record<string, string>;
 }
+
+/** `GET /api/branches/{id}/charts` (Plan 4 Task 1/4, PRD §4.2). */
+export interface VibrationPoint {
+  bucket: string;
+  value: number;
+}
+
+export interface VibrationSeries {
+  equipment_label: string;
+  points: VibrationPoint[];
+}
+
+export interface UpsImpedancePoint {
+  month: string;
+  value: number;
+}
+
+export interface UpsImpedanceSeries {
+  equipment_label: string;
+  baseline: number;
+  replace_line: number;
+  warn: boolean;
+  points: UpsImpedancePoint[];
+}
+
+export interface PhaseBalance {
+  l1: number;
+  l2: number;
+  l3: number;
+  ts: string;
+}
+
+export interface BranchCharts {
+  vibration: VibrationSeries[];
+  ups_impedance: UpsImpedanceSeries[];
+  phase_balance: PhaseBalance | null;
+}
