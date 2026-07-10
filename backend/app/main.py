@@ -28,6 +28,17 @@ from app.notify.engine import escalate_overdue, notify_new_alerts, release_quiet
 from app.notify.transport import dispatch_pending, push_warning_batch
 from app.simulator.tick import run_tick
 
+# uvicorn configures its own `uvicorn`/`uvicorn.error`/`uvicorn.access`
+# loggers but never touches the root logger, so without this the app's
+# `logger.info(...)` calls below (tick/rule/alert/notify summaries — the
+# only visibility into the scheduler jobs) are silently dropped by the root
+# logger's default WARNING level and lack-of-handler. `force=True` so a
+# second import (tests reloading the module) doesn't leave duplicate
+# handlers attached.
+logging.basicConfig(
+    level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s", force=True
+)
+
 logger = logging.getLogger(__name__)
 
 
