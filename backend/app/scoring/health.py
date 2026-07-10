@@ -25,6 +25,7 @@ DEDUCTIONS: dict[FindingSeverity, int] = {
     FindingSeverity.CRITICAL: 30,
     FindingSeverity.WARNING: 12,
     FindingSeverity.TREND: 8,
+    FindingSeverity.INFO: 0,
 }
 
 

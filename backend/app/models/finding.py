@@ -19,6 +19,7 @@ class FindingSeverity(enum.StrEnum):
     CRITICAL = "critical"
     WARNING = "warning"
     TREND = "trend"
+    INFO = "info"
 
 
 class FindingKind(enum.StrEnum):

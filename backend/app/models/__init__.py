@@ -1,5 +1,6 @@
 """ORM models. Import all model modules here so Alembic sees them."""
 
+from app.models.alert import Alert, AlertSeverity, AlertStatus
 from app.models.audit import AuditLog
 from app.models.finding import Finding, FindingKind, FindingSeverity
 from app.models.fleet import (
@@ -11,9 +12,13 @@ from app.models.fleet import (
     Region,
 )
 from app.models.reading import Reading
+from app.models.threshold import ThresholdConfig
 from app.models.user import AuthSession, Role, User
 
 __all__ = [
+    "Alert",
+    "AlertSeverity",
+    "AlertStatus",
     "AuditLog",
     "AuthSession",
     "Branch",
@@ -27,5 +32,6 @@ __all__ = [
     "Reading",
     "Region",
     "Role",
+    "ThresholdConfig",
     "User",
 ]
