@@ -23,6 +23,7 @@ from app.core.db import SessionLocal
 from app.engine.alerts import sync_alerts
 from app.engine.forecast import run_forecast
 from app.engine.rules import evaluate_tick
+from app.engine.seed_thresholds import seed_if_empty
 from app.llm.narrate import narrate_new_alerts
 from app.notify.engine import escalate_overdue, notify_new_alerts, release_quiet_hours
 from app.notify.transport import dispatch_pending, push_warning_batch
@@ -227,6 +228,28 @@ async def _run_push_warning_batch_job() -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    # Plan 5 final review F3: a skipped runbook step (deploy/README step 8)
+    # leaves `threshold_configs` empty, in which case the rule evaluator
+    # silently produces zero findings/alerts forever — no error, no log, just
+    # a client demo with nothing on screen. `seed_if_empty` is a strict
+    # no-op the instant any row exists (never overwrites tuned values), so
+    # this is safe to run unconditionally on every startup, independent of
+    # `should_start_scheduler()`. Wrapped in its own try/except — same
+    # tolerance every scheduler job callback below gives its DB work —
+    # so a not-yet-migrated DB (fresh container, migrations not applied yet)
+    # logs and lets startup continue rather than crashing the process.
+    try:
+        async with SessionLocal() as seed_db:
+            inserted = await seed_if_empty(seed_db)
+        if inserted:
+            logger.info(
+                "threshold_configs was empty at startup; auto-seeded %d default rows", inserted
+            )
+    except Exception:
+        logger.exception(
+            "threshold auto-seed check failed (DB not migrated yet?); continuing startup"
+        )
+
     scheduler: AsyncIOScheduler | None = None
     # Re-read env at lifespan time: `settings.env` may have been frozen before
     # a test fixture set ENV=test, so os.environ is the source of truth here.

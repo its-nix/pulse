@@ -300,6 +300,41 @@ async def test_release_job_flips_queued_outside_quiet_hours(db):
     assert outbox[0].channel == "email"
 
 
+@pytest.mark.asyncio
+async def test_release_marks_stale_when_alert_closed_overnight(db):
+    """Plan 5 final review F2: a warning queued at 23:00 whose alert
+    hysteresis-closes overnight must NOT deliver at the ~06:30 release —
+    no OutboxMessage, no flip to 'pending', rows terminal-ed 'stale'.
+    """
+    branch = await make_branch(db, Region.CENTER)
+    equipment = await make_equipment(db, branch)
+    await make_user(db, Role.REGIONAL_MANAGER, "מרכז")
+    await db.commit()
+
+    quiet_now = datetime(2026, 7, 8, 23, 0, tzinfo=IL_TZ)
+    alert = await make_alert(
+        db, branch, equipment, severity=AlertSeverity.WARNING, opened_at=quiet_now
+    )
+    await db.commit()
+    await notify_new_alerts(db, now=quiet_now)
+    rows = await deliveries_for(db, alert.id)
+    assert all(r.status == "queued_quiet_hours" for r in rows)
+
+    # condition hysteresis-closes overnight
+    alert.status = AlertStatus.CLOSED
+    alert.closed_at = datetime(2026, 7, 9, 2, 0, tzinfo=IL_TZ)
+    await db.commit()
+
+    outside_quiet = datetime(2026, 7, 9, 7, 0, tzinfo=IL_TZ)
+    released = await release_quiet_hours(db, now=outside_quiet)
+    assert released == 0
+
+    rows = await deliveries_for(db, alert.id)
+    assert all(r.status == "stale" for r in rows)
+    assert all(r.meta.get("reason") == "alert_closed_before_release" for r in rows)
+    assert (await outbox_for(db, alert.id)) == []
+
+
 # --- mute -------------------------------------------------------------------
 
 
@@ -552,3 +587,82 @@ async def test_revived_alert_renotifies(db):
     assert len(rows) == 2 * len(old_rows)
     newest_created = max(r.created_at for r in rows)
     assert abs((newest_created - BASE_NOW).total_seconds()) < 1
+
+
+# --- F1 regression: unrelated UPDATEs must not bump last_seen_at --------------
+# (Plan 5 final review F1: `onupdate=func.now()` used to live on
+# `Alert.last_seen_at`, so ANY update to the row — ack, narration — silently
+# advanced it and could trip the `newest_delivery < last_seen_at - 1h`
+# re-notify predicate below, re-dispatching the full matrix to an alert a
+# human just acknowledged. The column no longer has `onupdate`; these tests
+# pin that down against the actual re-notify predicate, not just the column.)
+
+
+@pytest.mark.asyncio
+async def test_ack_of_old_alert_does_not_renotify(db):
+    branch = await make_branch(db, Region.CENTER)
+    equipment = await make_equipment(db, branch)
+    await make_user(db, Role.NATIONAL_MANAGER, None)
+    await make_user(db, Role.REGIONAL_MANAGER, "מרכז")
+    await db.commit()
+
+    opened = BASE_NOW - timedelta(hours=2)
+    alert = await make_alert(
+        db, branch, equipment, severity=AlertSeverity.CRITICAL,
+        opened_at=opened, last_seen_at=opened,
+    )
+    await db.commit()
+
+    # initial delivery, ~2h before "now"
+    await notify_new_alerts(db, now=opened)
+    first_count = len(await deliveries_for(db, alert.id))
+    assert first_count > 0
+    stored_last_seen_at = alert.last_seen_at
+
+    # simulate the ack endpoint: sets acknowledged_at, commits — must NOT
+    # touch last_seen_at (no onupdate on the column any more).
+    alert.acknowledged_at = BASE_NOW
+    await db.commit()
+    await db.refresh(alert)
+    assert alert.last_seen_at == stored_last_seen_at
+
+    # a full hour+ has passed since the only delivery, and the alert is
+    # still "old" by the predicate's clock — if last_seen_at had silently
+    # advanced to the ack time, this would re-dispatch the full matrix.
+    outcome = await notify_new_alerts(db, now=BASE_NOW)
+    assert outcome.alerts_notified == 0
+    assert len(await deliveries_for(db, alert.id)) == first_count
+
+
+@pytest.mark.asyncio
+async def test_narration_update_of_old_alert_does_not_renotify(db):
+    branch = await make_branch(db, Region.CENTER)
+    equipment = await make_equipment(db, branch)
+    await make_user(db, Role.NATIONAL_MANAGER, None)
+    await make_user(db, Role.REGIONAL_MANAGER, "מרכז")
+    await db.commit()
+
+    opened = BASE_NOW - timedelta(hours=2)
+    alert = await make_alert(
+        db, branch, equipment, severity=AlertSeverity.CRITICAL,
+        opened_at=opened, last_seen_at=opened,
+    )
+    await db.commit()
+
+    await notify_new_alerts(db, now=opened)
+    first_count = len(await deliveries_for(db, alert.id))
+    assert first_count > 0
+    stored_last_seen_at = alert.last_seen_at
+
+    # simulate app.llm.narrate.narrate_new_alerts: sets explanation, commits
+    # — must NOT touch last_seen_at.
+    alert.explanation = "ההסבר נוצר על ידי המודל."
+    alert.recommended_action = "לבדוק את הציוד."
+    alert.narration_source = "llm"
+    await db.commit()
+    await db.refresh(alert)
+    assert alert.last_seen_at == stored_last_seen_at
+
+    outcome = await notify_new_alerts(db, now=BASE_NOW)
+    assert outcome.alerts_notified == 0
+    assert len(await deliveries_for(db, alert.id)) == first_count

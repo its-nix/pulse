@@ -29,10 +29,13 @@ same-key OPEN alert already exists and is fresh (`last_seen_at` within the
 1h window), the *new* finding's Alert is born already `status=CLOSED`,
 `closed_at=now`, with `repeat_count=1` and the dedup target's title, while the
 dedup *target* alert's `repeat_count` is incremented and `last_seen_at` is set
-to `now` explicitly (the column has `onupdate=func.now()`, which fires on ANY
-update including this one — but we still set it explicitly to keep the write
-non-magic and independent of that side effect, per the recorded reviewer
-note). Every alert-list query elsewhere filters `status=open`, so born-closed
+to `now` explicitly — the column has no DB-side `onupdate` (Plan 5
+final review F1: an `onupdate=func.now()` used to live here and silently
+bumped `last_seen_at` on ANY update to the row, e.g. an unrelated ack,
+feeding `app.notify.engine`'s re-notify predicate and causing a full
+re-notification storm on ack; removed, so every writer of this column —
+including this one — must set it explicitly, non-magically).
+Every alert-list query elsewhere filters `status=open`, so born-closed
 rows are invisible to end users while remaining audit-visible and idempotent.
 
 Revival of orphaned dedup siblings: because a born-closed Alert permanently

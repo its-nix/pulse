@@ -20,7 +20,7 @@ import asyncio
 from dataclasses import dataclass, field
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.threshold import ThresholdConfig
@@ -77,6 +77,25 @@ async def seed_defaults(db: AsyncSession) -> int:
 
     await db.commit()
     return inserted
+
+
+async def seed_if_empty(db: AsyncSession) -> int:
+    """Startup safety net (Plan 5 final review F3).
+
+    A skipped runbook step (deploy/README step 8) leaves `threshold_configs`
+    completely empty, in which case the rule evaluator has nothing to
+    compare readings against and silently produces zero findings/alerts
+    forever — the worst possible failure mode for a client demo, since
+    nothing errors or logs a warning on its own. Guard: only seed when the
+    table has *zero* rows at all (not just zero default rows), so this is a
+    strict no-op the moment any row exists — including a partially-tuned
+    table — and never overwrites a manager's tuned values. Returns the
+    number of rows inserted (0 if the table was already non-empty).
+    """
+    count = (await db.execute(select(func.count()).select_from(ThresholdConfig))).scalar_one()
+    if count > 0:
+        return 0
+    return await seed_defaults(db)
 
 
 async def _main() -> None:

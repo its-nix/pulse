@@ -336,6 +336,17 @@ async def release_quiet_hours(db: AsyncSession, *, now: datetime) -> int:
     (release time IS send time for these two channels — see module
     docstring "Quiet hours" section). Returns the count released; a no-op
     (returns 0) while still inside quiet hours.
+
+    Plan 5 final review F2: a row queued at (say) 23:00 for an alert that
+    hysteresis-closes overnight must NOT deliver at the ~06:30 release —
+    that would render a fresh sms/email `OutboxMessage` and surface a
+    toast/push for an issue that no longer exists. So this join also loads
+    the parent `Alert` and checks `status == OPEN` at release time: a row
+    whose alert is no longer open is moved to the terminal `status='stale'`
+    instead (`meta={"reason": "alert_closed_before_release"}`) — no
+    `OutboxMessage` is rendered and it is never flipped to `'pending'`. Only
+    still-open alerts' rows release normally. `'stale'` rows are terminal
+    (like `'delivered'`/`'muted'`) and are not picked up by any later pass.
     """
     if in_quiet_hours(now):
         return 0
@@ -349,7 +360,13 @@ async def release_quiet_hours(db: AsyncSession, *, now: datetime) -> int:
         .where(NotificationDelivery.status == "queued_quiet_hours")
     )
     rows = (await db.execute(stmt)).all()
+    released = 0
     for delivery, alert, equipment, branch, user in rows:
+        if alert.status != AlertStatus.OPEN:
+            delivery.status = "stale"
+            delivery.meta = {"reason": "alert_closed_before_release"}
+            continue
+
         if delivery.channel in _OUTBOX_CHANNELS:
             delivery.status = "delivered"
             delivery.delivered_at = now
@@ -369,9 +386,10 @@ async def release_quiet_hours(db: AsyncSession, *, now: datetime) -> int:
             )
         else:
             delivery.status = "pending"
+        released += 1
 
     await db.commit()
-    return len(rows)
+    return released
 
 
 async def escalate_overdue(db: AsyncSession, *, now: datetime) -> int:

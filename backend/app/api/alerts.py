@@ -212,12 +212,6 @@ async def ack_alert(
             )
         )
         await db.commit()
-        # `last_seen_at` has a DB-side `onupdate=func.now()` (app.models.alert):
-        # any UPDATE to this row — including one that never touches that
-        # column — expires it, since Postgres may have changed it. Refresh
-        # explicitly rather than let a later attribute access lazily
-        # reload it outside of an awaited context (asyncpg forbids that).
-        await db.refresh(alert)
     else:
         await db.commit()
     return _alert_out(alert, branch_name, equipment_label, system, now)

@@ -60,9 +60,16 @@ class NotificationDelivery(Base):
     new alert and a long-idle re-notify of a still-open alert (see
     `notify_new_alerts` docstring); `"escalation"` is written only by
     `escalate_overdue`.
-    `status` in `("pending", "delivered", "queued_quiet_hours", "muted", "failed")`.
+    `status` in
+    `("pending", "delivered", "queued_quiet_hours", "muted", "failed", "stale")`.
     `"failed"` is reserved for Task 7's transports (e.g. a push subscription
-    that 410s) — this module never writes it.
+    that 410s) — this module never writes it. `"stale"` (Plan 5 final review
+    F2) is written only by `app.notify.engine.release_quiet_hours`: a
+    `queued_quiet_hours` row whose alert is no longer `OPEN` by release time
+    (it hysteresis-closed overnight) is terminal-ed here instead of being
+    released, so a resolved issue never renders a fresh `OutboxMessage` or
+    flips to `'pending'` at the ~06:30 release; `meta` carries
+    `{"reason": "alert_closed_before_release"}`.
     """
 
     __tablename__ = "notification_deliveries"
