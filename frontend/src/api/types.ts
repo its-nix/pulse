@@ -54,6 +54,16 @@ export interface BranchListItem {
   points: number;
 }
 
+/** `GET /api/branches/{id}/points` (Plan 4 Task 2/5, PRD §4.1 live tier). */
+export interface BranchPoint {
+  id: number;
+  parameter: string;
+  unit: string;
+  nominal: number;
+  equipment_label: string;
+  system: string;
+}
+
 /** One of `health.systems`' four building systems in `GET /api/branches/{id}/summary`. */
 export interface SystemHealth {
   score: number;

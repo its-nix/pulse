@@ -1,6 +1,7 @@
 import { expect, test } from "vitest";
 import type { PhaseBalance, UpsImpedanceSeries, VibrationSeries } from "../../api/types";
-import { buildPhaseBalanceOption, buildUpsImpedanceOption, buildVibrationOption } from "./options";
+import type { LiveSample } from "../useLiveTelemetry";
+import { buildLiveCurrentOption, buildPhaseBalanceOption, buildUpsImpedanceOption, buildVibrationOption } from "./options";
 
 function vibrationSeries(label: string, values: number[]): VibrationSeries {
   return {
@@ -138,6 +139,46 @@ test("buildUpsImpedanceOption: each series is aligned to the union axis by month
   // union axis: ["2026-02", "2026-03", "2026-04"]
   expect(series[0].data).toEqual([8.1, null, 8.4]);
   expect(series[1].data).toEqual([null, 7.0, null]);
+});
+
+test("buildLiveCurrentOption: animation is disabled and yAxis is a fixed [0, maxAmps] range", () => {
+  const buffer: LiveSample[] = [{ ts: "2026-07-08T10:00:00Z", amps: 50 }];
+  const option = buildLiveCurrentOption(buffer, 240);
+  expect(option.animation).toBe(false);
+  const yAxis = option.yAxis as Record<string, any>;
+  expect(yAxis.min).toBe(0);
+  expect(yAxis.max).toBe(240);
+  expect(yAxis.position).toBe("right");
+});
+
+test("buildLiveCurrentOption: series data is [ts, amps] pairs from the buffer, an area line", () => {
+  const buffer: LiveSample[] = [
+    { ts: "2026-07-08T10:00:00Z", amps: 50 },
+    { ts: "2026-07-08T10:00:02Z", amps: 55.5 },
+  ];
+  const option = buildLiveCurrentOption(buffer, 240);
+  const series = (option.series as Record<string, any>[])[0];
+  expect(series.type).toBe("line");
+  expect(series.areaStyle).toBeDefined();
+  expect(series.data).toEqual([
+    ["2026-07-08T10:00:00Z", 50],
+    ["2026-07-08T10:00:02Z", 55.5],
+  ]);
+});
+
+test("buildLiveCurrentOption: title and yAxis name are set verbatim", () => {
+  const option = buildLiveCurrentOption([], 240);
+  const title = option.title as Record<string, any>;
+  expect(title.text).toBe("זרם רגעי — לוח ראשי (חי)");
+  const yAxis = option.yAxis as Record<string, any>;
+  expect(yAxis.name).toBe("A");
+});
+
+test("buildLiveCurrentOption: max stays fixed regardless of buffer values (no auto-rescale)", () => {
+  const buffer: LiveSample[] = [{ ts: "2026-07-08T10:00:00Z", amps: 1000 }];
+  const option = buildLiveCurrentOption(buffer, 240);
+  const yAxis = option.yAxis as Record<string, any>;
+  expect(yAxis.max).toBe(240);
 });
 
 test("buildPhaseBalanceOption: bar red rule at >85, markLine at x=85", () => {

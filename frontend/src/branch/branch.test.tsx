@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { beforeEach, expect, test, vi } from "vitest";
-import type { BranchCharts, BranchListItem, BranchSummary } from "../api/types";
+import type { BranchCharts, BranchListItem, BranchPoint, BranchSummary } from "../api/types";
 import BranchPage from "./BranchPage";
 
 // jsdom has no canvas support, so ECharts' `init()` throws in this environment. The chart
@@ -70,6 +70,7 @@ function makeSummary(overrides: Partial<BranchSummary> = {}): BranchSummary {
 
 type SummaryStub = BranchSummary | "404";
 type ChartsStub = BranchCharts | "404";
+type PointsStub = BranchPoint[] | "404";
 
 /** Matches the backend's empty-readings shape (`test_charts_empty_readings_returns_empty_not_500`). */
 function makeCharts(overrides: Partial<BranchCharts> = {}): BranchCharts {
@@ -80,10 +81,12 @@ function mockApi({
   branches = makeBranches(),
   summaries = {},
   charts = {},
+  points = {},
 }: {
   branches?: BranchListItem[];
   summaries?: Record<number, SummaryStub>;
   charts?: Record<number, ChartsStub>;
+  points?: Record<number, PointsStub>;
 } = {}) {
   apiFetchMock.mockImplementation((path: string) => {
     if (path === "/api/branches") return Promise.resolve(branches);
@@ -103,6 +106,16 @@ function mockApi({
       // Default: empty charts (matches the backend's no-readings-yet shape) so tests that
       // don't care about charts don't need to stub them explicitly.
       return Promise.resolve(stub ?? makeCharts());
+    }
+    const pointsMatch = path.match(/^\/api\/branches\/(\d+)\/points$/);
+    if (pointsMatch) {
+      const id = Number(pointsMatch[1]);
+      const stub = points[id];
+      if (stub === "404") return Promise.reject(new ApiError(404, "not_found"));
+      // Default: no points, so LiveCurrentChart's useLiveTelemetry never opens a real WebSocket
+      // in tests that don't care about the live tier (jsdom does implement WebSocket, so an
+      // unstubbed non-empty point list would otherwise attempt a real network connection).
+      return Promise.resolve(stub ?? []);
     }
     return Promise.reject(new Error(`unexpected apiFetch path: ${path}`));
   });
@@ -197,6 +210,7 @@ test("network error shows retry banner and retry refetches", async () => {
       return Promise.resolve(makeSummary());
     }
     if (/^\/api\/branches\/\d+\/charts$/.test(path)) return Promise.resolve(makeCharts());
+    if (/^\/api\/branches\/\d+\/points$/.test(path)) return Promise.resolve([]);
     return Promise.reject(new Error(`unexpected apiFetch path: ${path}`));
   });
   renderPage(["/branch?id=1"]);
@@ -216,7 +230,7 @@ test("network error shows retry banner and retry refetches", async () => {
   expect(screen.queryByText("שגיאה בטעינת הנתונים")).not.toBeInTheDocument();
 });
 
-test("renders the three operational charts once /charts data has loaded", async () => {
+test("renders the four operational charts once /charts data has loaded", async () => {
   const chartsData = makeCharts({
     vibration: [{ equipment_label: "מדחס 1", points: [{ bucket: "2026-07-01T00:00:00Z", value: 3.1 }] }],
     ups_impedance: [
@@ -236,8 +250,10 @@ test("renders the three operational charts once /charts data has loaded", async 
   await screen.findByText("סניף חיפה");
 
   const stubs = await screen.findAllByTestId("echart-stub");
-  expect(stubs).toHaveLength(3); // vibration, UPS impedance, phase balance
+  expect(stubs).toHaveLength(4); // vibration, live current, UPS impedance, phase balance
   expect(screen.getByText("מגמה חורגת")).toBeInTheDocument();
+  // No live points stubbed => useLiveTelemetry never opens a socket => stays disconnected.
+  expect(screen.getByText("מנותק — נתון אחרון")).toBeInTheDocument();
 });
 
 test("phase balance chart shows 'אין נתונים' when phase_balance is null", async () => {

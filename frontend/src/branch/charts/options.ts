@@ -5,6 +5,7 @@
  */
 import type { EChartsCoreOption } from "echarts/core";
 import type { PhaseBalance, UpsImpedanceSeries, VibrationSeries } from "../../api/types";
+import type { LiveSample } from "../useLiveTelemetry";
 
 const RED = "#dc2626";
 const VIBRATION_WARN_THRESHOLD = 4.5;
@@ -84,6 +85,34 @@ export function buildUpsImpedanceOption(series: UpsImpedanceSeries[]): EChartsCo
         },
       };
     }),
+  };
+}
+
+/**
+ * `זרם רגעי — לוח ראשי (חי)`: 60s rolling window of live main-panel current (PRD §4.1 live tier).
+ *
+ * `animation: false` — every buffer update replaces the whole series (see `EChart`'s
+ * `notMerge: true`), so animating each redraw would look like constant flicker rather than a
+ * smooth line. yAxis is fixed to `[0, maxAmps]` (caller passes `3 × phase_nominal_amps`) so the
+ * chart doesn't rescale every tick as the live value moves.
+ */
+export function buildLiveCurrentOption(buffer: LiveSample[], maxAmps: number): EChartsCoreOption {
+  return {
+    title: { text: "זרם רגעי — לוח ראשי (חי)" },
+    animation: false,
+    tooltip: { trigger: "axis" },
+    grid: { top: 64, containLabel: true },
+    xAxis: { type: "time" },
+    // RTL layout: value axis reads right-to-left alongside the Hebrew labels.
+    yAxis: { type: "value", name: "A", min: 0, max: maxAmps, position: "right" },
+    series: [
+      {
+        type: "line",
+        showSymbol: false,
+        areaStyle: {},
+        data: buffer.map((s) => [s.ts, s.amps]),
+      },
+    ],
   };
 }
 

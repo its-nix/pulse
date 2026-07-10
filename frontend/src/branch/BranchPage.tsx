@@ -1,14 +1,17 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { ApiError, apiFetch } from "../api/client";
-import type { BranchCharts, BranchListItem, BranchSummary } from "../api/types";
+import type { BranchCharts, BranchListItem, BranchPoint, BranchSummary } from "../api/types";
 import { SIZE_LABEL } from "../overview/band";
 import HealthRing from "../overview/HealthRing";
 import BranchSelector from "./BranchSelector";
+import LiveCurrentChart from "./charts/LiveCurrentChart";
 import PhaseBalanceChart from "./charts/PhaseBalanceChart";
 import UpsImpedanceChart from "./charts/UpsImpedanceChart";
 import VibrationChart from "./charts/VibrationChart";
 import SystemScores from "./SystemScores";
+
+const PHASE_LOAD_PARAMS = new Set(["phase_load_l1", "phase_load_l2", "phase_load_l3"]);
 
 const clockFormatter = new Intl.DateTimeFormat("he-IL", {
   hour12: false,
@@ -27,6 +30,7 @@ export default function BranchPage() {
   const [branches, setBranches] = useState<BranchListItem[] | null>(null);
   const [summary, setSummary] = useState<BranchSummary | null>(null);
   const [charts, setCharts] = useState<BranchCharts | null>(null);
+  const [points, setPoints] = useState<BranchPoint[] | null>(null);
   const [notFound, setNotFound] = useState(false);
   const [error, setError] = useState(false);
   const [retryKey, setRetryKey] = useState(0);
@@ -105,6 +109,39 @@ export default function BranchPage() {
     };
   }, [id, retryKey]);
 
+  // Sibling fetch for the live-current chart's point metadata (PRD §4.1 live tier): the WS
+  // frames key values by point id, so we need id -> parameter mapping to pick out the three
+  // phase-load points and hand their ids to useLiveTelemetry.
+  useEffect(() => {
+    if (!id) return;
+    let cancelled = false;
+    apiFetch<BranchPoint[]>(`/api/branches/${id}/points`)
+      .then((result) => {
+        if (cancelled) return;
+        setPoints(result);
+        setError(false);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        if (err instanceof ApiError && err.status === 404) {
+          setPoints(null);
+          setNotFound(true);
+        } else {
+          setError(true);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [id, retryKey]);
+
+  // Stable across renders as long as the underlying point set doesn't change, so
+  // useLiveTelemetry's effect doesn't reopen the socket on every BranchPage render.
+  const phasePoints = useMemo(
+    () => (points ?? []).filter((p) => PHASE_LOAD_PARAMS.has(p.parameter)).map((p) => ({ id: p.id })),
+    [points],
+  );
+
   if (notFound) {
     return <div className="rounded-xl border border-slate-200 bg-white p-6 text-center">סניף לא נמצא</div>;
   }
@@ -168,6 +205,11 @@ export default function BranchPage() {
         {charts ? (
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
             <VibrationChart series={charts.vibration} />
+            <LiveCurrentChart
+              branchId={summary.branch.id}
+              phasePoints={phasePoints}
+              phaseNominalAmps={summary.meta.phase_nominal_amps}
+            />
             <UpsImpedanceChart series={charts.ups_impedance} />
             <PhaseBalanceChart phaseBalance={charts.phase_balance} />
           </div>
