@@ -3,12 +3,13 @@
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from app.models.finding import Finding, FindingKind, FindingSeverity
 from app.models.fleet import Branch, BuildingSystem, Equipment, MonitoringPoint
+from app.models.reading import Reading
 from app.models.user import Role
-from app.simulator.backfill import backfill_history
+from app.simulator.backfill import _refresh_caggs, backfill_history
 from app.simulator.build import persist_fleet
 from tests.helpers import login_as
 
@@ -167,3 +168,86 @@ async def test_critical_hvac_finding_reflected_in_summary(client, db):
     assert body["system_notes"]["hvac"] == "במעקב"
     assert body["health"]["score"] == 89.5
     assert body["health"]["band"] == "green"
+
+
+@pytest.mark.asyncio
+async def test_regional_in_region_ok(client, db):
+    """REGIONAL_MANAGER with region צפון can access branches in that region."""
+    await persist_fleet(db, seed=1)
+    await login_as(client, db, Role.REGIONAL_MANAGER, region="צפון", username="dana")
+
+    # Find one branch in צפון
+    branch_id = (
+        await db.execute(
+            select(Branch.id).where(Branch.region == "צפון").order_by(Branch.id).limit(1)
+        )
+    ).scalar_one()
+
+    # GET /api/branches/{id}/summary → 200, region == "צפון"
+    summary_resp = await client.get(f"/api/branches/{branch_id}/summary")
+    assert summary_resp.status_code == 200
+    summary = summary_resp.json()
+    assert summary["branch"]["region"] == "צפון"
+
+    # GET /api/branches/{id}/charts → 200
+    charts_resp = await client.get(f"/api/branches/{branch_id}/charts")
+    assert charts_resp.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_ups_impedance_warn_true_path(client, db):
+    """UPS impedance with value > replace_line triggers warn=True."""
+    await persist_fleet(db, seed=1)
+
+    # Find a UPS equipment with ups_impedance monitoring point
+    stmt = (
+        select(Equipment.id, MonitoringPoint.id)
+        .join(MonitoringPoint, MonitoringPoint.equipment_id == Equipment.id)
+        .where(
+            Equipment.system == BuildingSystem.UPS,
+            Equipment.kind == "ups",
+            MonitoringPoint.parameter == "ups_impedance",
+        )
+        .limit(1)
+    )
+    result = (await db.execute(stmt)).first()
+    assert result is not None, "No UPS equipment with ups_impedance monitoring point found"
+    equipment_id, point_id = result
+
+    # Update equipment baseline to 5.0
+    await db.execute(
+        update(Equipment)
+        .where(Equipment.id == equipment_id)
+        .values(baseline={"ups_impedance_baseline": 5.0})
+    )
+    await db.commit()
+
+    # Insert a reading with value > replace_line (5.0 * 1.15 = 5.75)
+    now = datetime.now(UTC)
+    db.add(Reading(ts=now, point_id=point_id, value=6.5, quality=0))
+    await db.commit()
+
+    # Refresh CAggs (call private function with comment)
+    # This is required to ensure readings_daily CA is updated from raw readings
+    await _refresh_caggs(db)
+
+    # GET charts as NATIONAL_MANAGER
+    await login_as(client, db, Role.NATIONAL_MANAGER)
+    branch = (
+        await db.execute(
+            select(Branch).join(Equipment).where(Equipment.id == equipment_id).limit(1)
+        )
+    ).scalar_one()
+    charts_resp = await client.get(f"/api/branches/{branch.id}/charts")
+    assert charts_resp.status_code == 200
+    charts = charts_resp.json()
+
+    # Verify ups_impedance entry has warn=True
+    assert len(charts["ups_impedance"]) > 0
+    ups_series = [s for s in charts["ups_impedance"] if s["baseline"] == 5.0]
+    assert len(ups_series) > 0, "No UPS series with baseline=5.0 found"
+
+    series = ups_series[0]
+    assert series["baseline"] == 5.0
+    assert series["replace_line"] == 5.75
+    assert series["warn"] is True
