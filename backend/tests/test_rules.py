@@ -368,6 +368,33 @@ async def test_flood_immediate_critical(db):
     }
 
 
+@pytest.mark.asyncio
+async def test_flood_closes_when_water_clears(db):
+    eq = await make_equipment(db, BuildingSystem.ENVIRONMENT)
+    point = await make_point(db, eq, "flood", "bool", 0.0)
+    await add_threshold(db, "flood", extra={"immediate_critical_above": 0})
+
+    t1 = BASE_NOW
+    await add_reading(db, point.id, t1, 1.0)
+    outcome1 = await evaluate_tick(db, now=t1)
+    assert outcome1.opened == 1
+
+    t2 = t1 + timedelta(minutes=1)
+    await add_reading(db, point.id, t2, 0.0)  # water cleared
+    outcome2 = await evaluate_tick(db, now=t2)
+
+    assert outcome2.closed == 1
+    assert await open_findings_for(db, point.id) == []
+    closed = (
+        await db.execute(
+            select(Finding).where(
+                Finding.monitoring_point_id == point.id, Finding.details["rule"].astext == "flood"
+            )
+        )
+    ).scalars().one()
+    assert closed.closed_at == t2
+
+
 # --- off-hours HVAC accumulation ---------------------------------------------
 
 

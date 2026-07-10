@@ -16,8 +16,10 @@ drops below `base_threshold - 5% * base_threshold`, where `base_threshold`
 is the *warning* threshold when one exists (so a CRITICAL finding that
 regresses to WARNING-range values is deliberately left open — a documented,
 conservative choice; see `_apply_crossing`), else the single trigger
-threshold (flood's `immediate_critical_above`, phase_imbalance's
-`imbalance_pct`).
+threshold (phase_imbalance's `imbalance_pct`). Flood is the exception: as a
+boolean-style sensor it has no meaningful hysteresis band, so it closes on
+its own fixed rule (value <= `immediate_critical_above`) instead of the
+generic 5% margin — see `_evaluate_flood`.
 
 Findings are looked up by `(monitoring_point_id, details["rule"])` so each
 rule owns exactly one open finding per point at a time. `rule` values this
@@ -44,6 +46,12 @@ from app.models.threshold import ThresholdConfig
 
 IL_TZ = ZoneInfo("Asia/Jerusalem")
 _HYSTERESIS_MARGIN = 0.05
+# Flood is a boolean-style sensor with no meaningful hysteresis band: the
+# generic warning-fraction margin degenerates to `value < 0` (unreachable)
+# when the trigger threshold is 0, so the flood finding closes on a tiny
+# fixed epsilon above the trigger instead (value <= immediate_critical_above
+# clears the finding; see `_evaluate_flood`).
+_FLOOD_CLOSE_EPSILON = 1e-9
 _TICK_WINDOW_S = 90
 _OFF_HOURS_START = time(6, 30)
 _OFF_HOURS_END = time(22, 0)
@@ -362,7 +370,9 @@ async def _evaluate_flood(
         return
     above = th.extra.get("immediate_critical_above", 0)
     severity_now = FindingSeverity.CRITICAL if value > above else None
-    close_threshold = above * (1 - _HYSTERESIS_MARGIN)
+    # Flood-specific close condition (not the generic hysteresis formula):
+    # water cleared once value <= above (== 0 for the default threshold).
+    close_threshold = above + _FLOOD_CLOSE_EPSILON
     key = (point_id, "flood")
     existing = open_findings.get(key)
 
