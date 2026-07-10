@@ -2,8 +2,10 @@
 
 import enum
 from datetime import datetime
+from typing import Any
 
 from sqlalchemy import Boolean, DateTime, Enum, ForeignKey, Integer, String, func
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.db import Base
@@ -29,6 +31,13 @@ class User(Base):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     failed_attempts: Mapped[int] = mapped_column(Integer, default=0)
     locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    # Web Push subscription (Plan 5 Task 7, spec §4.4): the browser
+    # `PushSubscription.toJSON()` shape, i.e. `{"endpoint": ..., "keys":
+    # {"p256dh": ..., "auth": ...}}` — stored verbatim, validated minimally
+    # by `app.api.push`'s request model. Nullable: most users never opt in.
+    # Cleared (set back to None) by `app.notify.transport.send_web_push` on
+    # a 404/410 "gone" response from the push service.
+    push_subscription: Mapped[dict[str, Any] | None] = mapped_column(JSONB, default=None)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )

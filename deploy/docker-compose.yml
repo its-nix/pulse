@@ -24,6 +24,9 @@ services:
       SIM_SEED: ${SIM_SEED:-20260709}
       SIMULATOR_ENABLED: ${SIMULATOR_ENABLED:-true}
       TICK_SECONDS: ${TICK_SECONDS:-60}
+      VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
+      VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
+      VAPID_CLAIMS_EMAIL: ${VAPID_CLAIMS_EMAIL:-}
     depends_on:
       db:
         condition: service_healthy

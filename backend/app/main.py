@@ -15,7 +15,9 @@ from app.api.auth import router as auth_router
 from app.api.branch_detail import router as branch_detail_router
 from app.api.branches import router as branches_router
 from app.api.live import router as live_router
+from app.api.notify_ws import router as notify_ws_router
 from app.api.overview import router as overview_router
+from app.api.push import router as push_router
 from app.core.config import settings
 from app.core.db import SessionLocal
 from app.engine.alerts import sync_alerts
@@ -23,6 +25,7 @@ from app.engine.forecast import run_forecast
 from app.engine.rules import evaluate_tick
 from app.llm.narrate import narrate_new_alerts
 from app.notify.engine import escalate_overdue, notify_new_alerts, release_quiet_hours
+from app.notify.transport import dispatch_pending, push_warning_batch
 from app.simulator.tick import run_tick
 
 logger = logging.getLogger(__name__)
@@ -62,6 +65,21 @@ async def _notify_safely(db: AsyncSession, *, now: datetime) -> int:
         return 0
 
 
+async def _dispatch_safely(db: AsyncSession, *, now: datetime) -> int:
+    """Wraps `dispatch_pending` (Plan 5 Task 7) so a transport bug (a bad push
+    payload, a WS bus hiccup) can never fail the tick/forecast/maintenance
+    job, mirroring `_notify_safely`/`_narrate_safely`. Self-healing for the
+    same reason: `dispatch_pending` re-queries `status='pending'` rows each
+    call, so a missed pass is picked up on the next cycle.
+    """
+    try:
+        outcome = await dispatch_pending(db, now=now)
+        return outcome.in_app_delivered + outcome.push_sent
+    except Exception:
+        logger.exception("notification dispatch failed")
+        return 0
+
+
 async def _run_tick_job() -> None:
     """Scheduler callback: one fleet tick + rule evaluation + alert sync, same session/loop.
 
@@ -72,8 +90,10 @@ async def _run_tick_job() -> None:
     their findings did (UAT §11.2: threshold crossing -> toast within 10s).
     `notify_new_alerts` (Plan 5 Task 6) runs right after that, so a newly
     materialized alert gets its NotificationDelivery rows on the same tick;
-    narration runs last since it only decorates an already-notifiable alert.
-    Gated the same way the tick itself is: all four only run when
+    `dispatch_pending` (Plan 5 Task 7) runs right after that so those rows
+    deliver (WS publish / critical push) on the same tick too; narration runs
+    last since it only decorates an already-notifiable, already-delivered
+    alert. Gated the same way the tick itself is: all five only run when
     `should_start_scheduler()` registered this job in the first place. Never
     raises.
     """
@@ -84,10 +104,11 @@ async def _run_tick_job() -> None:
             outcome = await evaluate_tick(db, now=now)
             alert_outcome = await sync_alerts(db, now=now)
             notified = await _notify_safely(db, now=now)
+            dispatched = await _dispatch_safely(db, now=now)
             narrated = await _narrate_safely(db)
         logger.info(
             "tick complete: %d rows written; rules opened=%d upgraded=%d closed=%d; "
-            "alerts opened=%d deduped=%d closed=%d; notified=%d; narrated=%d",
+            "alerts opened=%d deduped=%d closed=%d; notified=%d; dispatched=%d; narrated=%d",
             rows,
             outcome.opened,
             outcome.upgraded,
@@ -96,6 +117,7 @@ async def _run_tick_job() -> None:
             alert_outcome.deduped,
             alert_outcome.closed,
             notified,
+            dispatched,
             narrated,
         )
     except Exception:
@@ -110,9 +132,10 @@ async def _run_forecast_job() -> None:
     "this minute's" readings, so it doesn't need to share the tick's `now`
     or session. `sync_alerts` runs right after, in the same session/loop, so
     a newly-opened trend finding alerts immediately rather than waiting for
-    the next tick (recorded mandate). `notify_new_alerts` runs right after
-    that (Plan 5 Task 6), same reasoning as `_run_tick_job`. Gated the same
-    way as the tick job. Never raises.
+    the next tick (recorded mandate). `notify_new_alerts` and
+    `dispatch_pending` run right after that (Plan 5 Task 6/7), same
+    reasoning as `_run_tick_job`. Gated the same way as the tick job. Never
+    raises.
     """
     try:
         now = datetime.now(UTC).replace(second=0, microsecond=0)
@@ -120,10 +143,11 @@ async def _run_forecast_job() -> None:
             outcome = await run_forecast(db, now=now)
             alert_outcome = await sync_alerts(db, now=now)
             notified = await _notify_safely(db, now=now)
+            dispatched = await _dispatch_safely(db, now=now)
             narrated = await _narrate_safely(db)
         logger.info(
             "forecast complete: opened=%d refreshed=%d closed=%d; "
-            "alerts opened=%d deduped=%d closed=%d; notified=%d; narrated=%d",
+            "alerts opened=%d deduped=%d closed=%d; notified=%d; dispatched=%d; narrated=%d",
             outcome.opened,
             outcome.refreshed,
             outcome.closed,
@@ -131,6 +155,7 @@ async def _run_forecast_job() -> None:
             alert_outcome.deduped,
             alert_outcome.closed,
             notified,
+            dispatched,
             narrated,
         )
     except Exception:
@@ -138,21 +163,55 @@ async def _run_forecast_job() -> None:
 
 
 async def _run_notify_maintenance_job() -> None:
-    """Scheduler callback (Plan 5 Task 6): quiet-hours release + escalation.
+    """Scheduler callback (Plan 5 Task 6/7): quiet-hours release + escalation
+    + transport dispatch.
 
     Own cadence (`settings.notify_maintenance_minutes`), independent of
-    tick/forecast — both operations are clock-driven (a fixed quiet-hours
-    boundary; a 2h-unacknowledged deadline) rather than tied to a specific
-    tick's data. Gated the same way as the other jobs. Never raises.
+    tick/forecast — both `release_quiet_hours` and `escalate_overdue` are
+    clock-driven (a fixed quiet-hours boundary; a 2h-unacknowledged deadline)
+    rather than tied to a specific tick's data. `dispatch_pending` runs right
+    after: both of the above can flip/create `status='pending'`
+    `in_app`/`push` rows (a released warning, a fresh critical escalation)
+    that would otherwise sit undelivered until the next tick/forecast cycle
+    — per Task 7 brief ("critical push -> immediate each engine/maintenance
+    cycle"). Gated the same way as the other jobs. Never raises.
     """
     try:
         now = datetime.now(UTC)
         async with SessionLocal() as db:
             released = await release_quiet_hours(db, now=now)
             escalated = await escalate_overdue(db, now=now)
-        logger.info("notify maintenance: released=%d escalated=%d", released, escalated)
+            dispatched = await _dispatch_safely(db, now=now)
+        logger.info(
+            "notify maintenance: released=%d escalated=%d dispatched=%d",
+            released,
+            escalated,
+            dispatched,
+        )
     except Exception:
         logger.exception("notify maintenance failed")
+
+
+async def _run_push_warning_batch_job() -> None:
+    """Scheduler callback (Plan 5 Task 7): hourly summary push for pending
+    'warning' push rows (`app.notify.transport.push_warning_batch`). Own
+    cadence (`settings.push_warning_batch_minutes`), deliberately separate
+    from `dispatch_pending`'s per-tick cadence — batching is the whole point
+    (one push per user per hour, not one per alert). Gated the same way as
+    the other jobs. Never raises.
+    """
+    try:
+        now = datetime.now(UTC)
+        async with SessionLocal() as db:
+            outcome = await push_warning_batch(db, now=now)
+        logger.info(
+            "warning push batch: sent=%d failed=%d left_pending=%d",
+            outcome.push_sent,
+            outcome.push_failed,
+            outcome.push_left_pending,
+        )
+    except Exception:
+        logger.exception("warning push batch failed")
 
 
 @asynccontextmanager
@@ -183,6 +242,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             max_instances=1,
             coalesce=True,
         )
+        scheduler.add_job(
+            _run_push_warning_batch_job,
+            "interval",
+            minutes=settings.push_warning_batch_minutes,
+            max_instances=1,
+            coalesce=True,
+        )
         scheduler.start()
     try:
         yield
@@ -202,7 +268,9 @@ app.include_router(branches_router)
 app.include_router(branch_detail_router)
 app.include_router(overview_router)
 app.include_router(live_router)
+app.include_router(notify_ws_router)
 app.include_router(alerts_router)
+app.include_router(push_router)
 
 
 @app.get("/healthz")

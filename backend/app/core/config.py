@@ -30,5 +30,20 @@ class Settings(BaseSettings):
     opencode_base_url: str = "https://opencode.ai/zen/v1"
     opencode_model: str = "opencode/big-pickle"
 
+    # Notification transports (Plan 5 Task 7, Global Constraints "Notification
+    # WS"): re-auth cadence for /api/ws/notifications (P4 mandate — this
+    # channel does NOT inherit the telemetry WS's handshake-only auth
+    # sanction). Web Push via VAPID; empty keys -> push disabled silently
+    # (app.notify.transport.send_web_push no-ops with a log line; rows stay
+    # pending — demo must not require VAPID setup). Generate a pair with
+    # `python -m app.notify.gen_vapid`.
+    ws_reauth_seconds: int = 60
+    vapid_private_key: str = ""
+    vapid_public_key: str = ""
+    vapid_claims_email: str = ""
+    # Hourly summary push for pending 'warning' rows (app.notify.transport
+    # .push_warning_batch); own cadence, independent of tick/forecast.
+    push_warning_batch_minutes: int = 60
+
 
 settings = Settings()
