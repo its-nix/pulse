@@ -4,7 +4,7 @@ import enum
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import DateTime, Enum, ForeignKey, Integer, func
+from sqlalchemy import DateTime, Enum, ForeignKey, Index, Integer, func, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -28,6 +28,13 @@ class FindingKind(enum.StrEnum):
 
 class Finding(Base):
     __tablename__ = "findings"
+    __table_args__ = (
+        Index(
+            "ix_findings_open",
+            "monitoring_point_id",
+            postgresql_where=text("closed_at IS NULL"),
+        ),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     monitoring_point_id: Mapped[int] = mapped_column(
