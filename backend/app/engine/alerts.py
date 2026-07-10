@@ -34,6 +34,22 @@ update including this one — but we still set it explicitly to keep the write
 non-magic and independent of that side effect, per the recorded reviewer
 note). Every alert-list query elsewhere filters `status=open`, so born-closed
 rows are invisible to end users while remaining audit-visible and idempotent.
+
+Revival of orphaned dedup siblings: because a born-closed Alert permanently
+owns its Finding's row (unique `finding_id` FK — it can never be
+re-materialized), a dedup *target* closing while a born-closed sibling's
+Finding is still open would otherwise leave that key with zero open alerts
+for an active condition (e.g. a rule finding and a trend finding colliding on
+the same equipment/parameter — an expected steady-state co-occurrence, not a
+rare edge case; see task-4 review). `_auto_close` guards against this: right
+after closing an alert, it looks for the most recent CLOSED sibling alert on
+the same dedup key (equipment, parameter, mapped severity) whose own Finding
+is still open — "CLOSED alert + OPEN finding" is precisely the born-closed
+signature, since a normally-auto-closed alert always has a CLOSED finding —
+and revives it: `status=open`, `closed_at=None`, `last_seen_at=now`, keeping
+its original `opened_at` and `repeat_count`. This is audited as `alert_opened`
+with `revived=True` and counted in `AlertSyncOutcome.revived` (kept separate
+from `opened` so `opened` stays "freshly materialized from a Finding").
 """
 
 from __future__ import annotations
@@ -80,11 +96,12 @@ _TREND_PREFIX = "תחזית: "
 
 @dataclass
 class AlertSyncOutcome:
-    """Counts of alerts opened/deduped/closed by one `sync_alerts` call."""
+    """Counts of alerts opened/deduped/closed/revived by one `sync_alerts` call."""
 
     opened: int = 0
     deduped: int = 0
     closed: int = 0
+    revived: int = 0
 
 
 def _map_severity(finding_severity: FindingSeverity) -> AlertSeverity:
@@ -117,19 +134,75 @@ def _audit(db: AsyncSession, action: str, *, alert_id: int, finding_id: int, **e
     )
 
 
-async def _auto_close(db: AsyncSession, now: datetime, outcome: AlertSyncOutcome) -> None:
-    """Close every OPEN Alert whose Finding has since closed; narration untouched."""
+async def _revive_born_closed_sibling(
+    db: AsyncSession,
+    *,
+    equipment_id: int,
+    severity: AlertSeverity,
+    parameter: str,
+    now: datetime,
+    outcome: AlertSyncOutcome,
+) -> None:
+    """Revive the most recent born-closed dedup sibling on this key, if one exists.
+
+    "Born-closed dedup artifact" == CLOSED alert whose own Finding is still
+    OPEN — a normally-auto-closed alert always has a CLOSED finding, so this
+    is an unambiguous signature. See module docstring "Revival" section.
+    """
+    if not parameter:
+        return
     stmt = (
         select(Alert)
         .join(Finding, Alert.finding_id == Finding.id)
+        .where(
+            Alert.equipment_id == equipment_id,
+            Alert.severity == severity,
+            Alert.status == AlertStatus.CLOSED,
+            Finding.closed_at.is_(None),
+            Finding.details["parameter"].astext == parameter,
+        )
+        .order_by(Alert.last_seen_at.desc())
+        .limit(1)
+    )
+    sibling = (await db.execute(stmt)).scalars().first()
+    if sibling is None:
+        return
+    sibling.status = AlertStatus.OPEN
+    sibling.closed_at = None
+    sibling.last_seen_at = now
+    outcome.revived += 1
+    _audit(db, "alert_opened", alert_id=sibling.id, finding_id=sibling.finding_id, revived=True)
+
+
+async def _auto_close(db: AsyncSession, now: datetime, outcome: AlertSyncOutcome) -> None:
+    """Close every OPEN Alert whose Finding has since closed; narration untouched.
+
+    After closing, check for an orphaned born-closed dedup sibling on the same
+    key (equipment, parameter, mapped severity) whose Finding is still open,
+    and revive it — otherwise an active condition could end up with zero open
+    alerts (see module docstring "Revival" section).
+    """
+    stmt = (
+        select(Alert, Finding)
+        .join(Finding, Alert.finding_id == Finding.id)
         .where(Alert.status == AlertStatus.OPEN, Finding.closed_at.is_not(None))
     )
-    rows = (await db.execute(stmt)).scalars().all()
-    for alert in rows:
+    rows = (await db.execute(stmt)).all()
+    for alert, finding in rows:
         alert.status = AlertStatus.CLOSED
         alert.closed_at = now
         outcome.closed += 1
         _audit(db, "alert_closed", alert_id=alert.id, finding_id=alert.finding_id)
+
+        parameter = str((finding.details or {}).get("parameter", ""))
+        await _revive_born_closed_sibling(
+            db,
+            equipment_id=alert.equipment_id,
+            severity=alert.severity,
+            parameter=parameter,
+            now=now,
+            outcome=outcome,
+        )
 
 
 async def _find_dedup_target(
@@ -237,7 +310,8 @@ async def _materialize_new_alerts(
 
 
 async def sync_alerts(db: AsyncSession, *, now: datetime) -> AlertSyncOutcome:
-    """Materialize new Alerts from un-alerted Findings, dedup, and auto-close.
+    """Materialize new Alerts from un-alerted Findings, dedup, auto-close, and
+    revive orphaned dedup siblings.
 
     Deterministic and idempotent: calling it twice for the same `now` with no
     intervening Finding changes yields an all-zero second `AlertSyncOutcome`

@@ -357,6 +357,120 @@ async def test_info_finding_never_closed_alert_stays_open(db):
     assert outcome2.deduped == 0
 
 
+# --- revival of orphaned dedup siblings --------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_revive_born_closed_sibling_when_dedup_target_closes(db):
+    """Reviewer scenario (task-4-review.md): finding A opens alert X; finding B
+    (same equipment/parameter/mapped-severity, within the 1h dedup window)
+    dedups into X, born-closed as alert Y. When A's finding closes, X auto-closes
+    — but B's finding is still open, so Y must be revived rather than leaving the
+    key with zero open alerts for an active condition.
+    """
+    eq = await make_equipment(db)
+    point = await make_point(db, eq, "vibration_rms")
+    details = {
+        "rule": "vibration_rms",
+        "parameter": "vibration_rms",
+        "value": 5.0,
+        "threshold": 4.5,
+    }
+
+    finding_a = await make_finding(
+        db, point.id, FindingSeverity.WARNING, dict(details), opened_at=BASE_NOW
+    )
+    outcome1 = await sync_alerts(db, now=BASE_NOW)
+    assert outcome1.opened == 1
+
+    t2 = BASE_NOW + timedelta(minutes=30)
+    finding_b = await make_finding(
+        db, point.id, FindingSeverity.WARNING, dict(details), opened_at=t2
+    )
+    outcome2 = await sync_alerts(db, now=t2)
+    assert outcome2.deduped == 1
+
+    alert_x = await alert_for_finding(db, finding_a.id)
+    alert_y = await alert_for_finding(db, finding_b.id)
+    assert alert_x.repeat_count == 2
+    assert alert_y.status == AlertStatus.CLOSED
+
+    # finding A closes; finding B (behind alert Y) is still open
+    t3 = t2 + timedelta(minutes=5)
+    finding_a.closed_at = t3
+    await db.commit()
+
+    outcome3 = await sync_alerts(db, now=t3)
+    assert outcome3.closed == 1
+    assert outcome3.revived == 1
+
+    open_alerts = (
+        await db.execute(
+            select(Alert).where(Alert.equipment_id == eq.id, Alert.status == AlertStatus.OPEN)
+        )
+    ).scalars().all()
+    assert len(open_alerts) == 1
+    assert open_alerts[0].id == alert_y.id
+
+    await db.refresh(alert_y)
+    assert alert_y.status == AlertStatus.OPEN
+    assert alert_y.closed_at is None
+    assert alert_y.last_seen_at == t3
+    assert alert_y.opened_at == t2  # original opened_at preserved
+    assert alert_y.repeat_count == 1  # unchanged by revival
+
+    await db.refresh(alert_x)
+    assert alert_x.status == AlertStatus.CLOSED
+    assert alert_x.closed_at == t3
+
+    # idempotency still holds after revival: repeat call is a no-op
+    outcome4 = await sync_alerts(db, now=t3)
+    assert outcome4.opened == 0
+    assert outcome4.deduped == 0
+    assert outcome4.closed == 0
+    assert outcome4.revived == 0
+
+
+@pytest.mark.asyncio
+async def test_no_revival_when_sibling_finding_also_closed(db):
+    eq = await make_equipment(db)
+    point = await make_point(db, eq, "vibration_rms")
+    details = {
+        "rule": "vibration_rms",
+        "parameter": "vibration_rms",
+        "value": 5.0,
+        "threshold": 4.5,
+    }
+
+    finding_a = await make_finding(
+        db, point.id, FindingSeverity.WARNING, dict(details), opened_at=BASE_NOW
+    )
+    await sync_alerts(db, now=BASE_NOW)
+
+    t2 = BASE_NOW + timedelta(minutes=30)
+    finding_b = await make_finding(
+        db, point.id, FindingSeverity.WARNING, dict(details), opened_at=t2
+    )
+    await sync_alerts(db, now=t2)
+
+    # both underlying findings close together — no active condition remains
+    t3 = t2 + timedelta(minutes=5)
+    finding_a.closed_at = t3
+    finding_b.closed_at = t3
+    await db.commit()
+
+    outcome3 = await sync_alerts(db, now=t3)
+    assert outcome3.closed == 1  # only alert X was OPEN; Y was already born-closed
+    assert outcome3.revived == 0
+
+    open_alerts = (
+        await db.execute(
+            select(Alert).where(Alert.equipment_id == eq.id, Alert.status == AlertStatus.OPEN)
+        )
+    ).scalars().all()
+    assert len(open_alerts) == 0
+
+
 # --- audit log -------------------------------------------------------------
 
 
