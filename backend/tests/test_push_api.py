@@ -52,6 +52,50 @@ async def test_subscribe_rejects_non_url_endpoint(client, db):
 
 
 @pytest.mark.asyncio
+async def test_subscribe_rejects_non_https_endpoint(client, db):
+    """Plan 6 Task 5 push hardening: http:// is no longer accepted, only https://."""
+    await login_as(client, db, Role.REGIONAL_MANAGER, region="מרכז")
+    resp = await client.post(
+        "/api/push/subscribe",
+        json={
+            "endpoint": "http://push.example.com/abcd",
+            "keys": {"p256dh": "a", "auth": "b"},
+        },
+    )
+    assert resp.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_subscribe_rejects_oversized_payload(client, db):
+    """Plan 6 Task 5 push hardening: the serialized subscription is capped at 4KB."""
+    await login_as(client, db, Role.REGIONAL_MANAGER, region="מרכז")
+    resp = await client.post(
+        "/api/push/subscribe",
+        json={
+            "endpoint": "https://push.example.com/abcd",
+            "keys": {"p256dh": "a" * 5000, "auth": "b"},
+        },
+    )
+    assert resp.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_subscribe_accepts_payload_at_the_boundary(client, db):
+    """A subscription comfortably under the 4KB cap (a real one is a few
+    hundred bytes) must not be rejected — the cap is generous headroom, not
+    a trap for legitimate payloads."""
+    await login_as(client, db, Role.REGIONAL_MANAGER, region="מרכז")
+    resp = await client.post(
+        "/api/push/subscribe",
+        json={
+            "endpoint": "https://push.example.com/abcd",
+            "keys": {"p256dh": "a" * 200, "auth": "b" * 50},
+        },
+    )
+    assert resp.status_code == 204
+
+
+@pytest.mark.asyncio
 async def test_subscribe_rejects_empty_key_values(client, db):
     await login_as(client, db, Role.REGIONAL_MANAGER, region="מרכז")
     resp = await client.post(

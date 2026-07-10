@@ -28,7 +28,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import CurrentUser
@@ -44,7 +44,8 @@ from app.notify.engine import active_mute
 router = APIRouter(prefix="/api")
 
 _IS_NEW_WINDOW = timedelta(seconds=60)
-_LIST_CAP = 200
+_DEFAULT_LIMIT = 50
+_MAX_LIMIT = 200
 _OUTBOX_CAP = 100
 _MUTE_MAX_DAYS = 7
 
@@ -71,6 +72,18 @@ class AlertOut(BaseModel):
     equipment_label: str
     system: str
     is_new: bool
+
+
+class AlertListOut(BaseModel):
+    """Plan 6 Task 5: `GET /api/alerts` pagination envelope. `total` is the
+    count over the SAME filtered scope as `items` (region + status/severity
+    predicates), independent of `limit`/`offset`, so the frontend can always
+    tell whether more pages exist (`items.length < total`) regardless of
+    which page it's currently showing.
+    """
+
+    items: list[AlertOut]
+    total: int
 
 
 class BadgeOut(BaseModel):
@@ -128,40 +141,55 @@ def _alert_out(alert: Alert, branch_name: str, equipment_label: str, system: str
     )
 
 
-@router.get("/alerts", response_model=list[AlertOut])
+@router.get("/alerts", response_model=AlertListOut)
 async def list_alerts(
     user: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
     filter: Annotated[  # noqa: A002 (matches the brief's query param name)
         Literal["all", "open", "critical", "warning", "info"], Query()
     ] = "open",
-) -> list[AlertOut]:
-    stmt = (
+    limit: Annotated[int, Query(ge=1, le=_MAX_LIMIT)] = _DEFAULT_LIMIT,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> AlertListOut:
+    """Plan 6 Task 5: paginated (`limit`/`offset`, default 50 / max 200) with
+    a `total` count over the same filtered (region + status/severity) scope,
+    independent of the page window — see `AlertListOut` docstring. `total`
+    is computed via a second `count()` query over the identical predicate
+    set (built once, reused for both the page query and the count) rather
+    than a window function, since this table is demo-scale and a second
+    simple query keeps the two queries trivially easy to reason about
+    independently.
+    """
+    base_stmt = (
         select(Alert, Branch.name, Equipment.label, Equipment.system)
         .join(Branch, Alert.branch_id == Branch.id)
         .join(Equipment, Alert.equipment_id == Equipment.id)
     )
     scope = region_filter(user)
     if scope is not None:
-        stmt = stmt.where(Branch.region == scope)
+        base_stmt = base_stmt.where(Branch.region == scope)
 
     if filter == "open":
-        stmt = stmt.where(Alert.status == AlertStatus.OPEN)
+        base_stmt = base_stmt.where(Alert.status == AlertStatus.OPEN)
     elif filter in _SEVERITY_FILTERS:
         # severity filters imply status=open (PRD §5.1 chips context).
-        stmt = stmt.where(
+        base_stmt = base_stmt.where(
             Alert.status == AlertStatus.OPEN, Alert.severity == _SEVERITY_FILTERS[filter]
         )
     # filter == "all" -> no status/severity predicate.
 
-    stmt = stmt.order_by(Alert.opened_at.desc()).limit(_LIST_CAP)
-    rows = (await db.execute(stmt)).all()
+    count_stmt = select(func.count()).select_from(base_stmt.with_only_columns(Alert.id).subquery())
+    total = (await db.execute(count_stmt)).scalar_one()
+
+    page_stmt = base_stmt.order_by(Alert.opened_at.desc()).limit(limit).offset(offset)
+    rows = (await db.execute(page_stmt)).all()
 
     now = datetime.now(UTC)
-    return [
+    items = [
         _alert_out(alert, branch_name, equipment_label, system.value, now)
         for alert, branch_name, equipment_label, system in rows
     ]
+    return AlertListOut(items=items, total=total)
 
 
 async def _scoped_alert(db: AsyncSession, alert_id: int, user: User) -> tuple[Alert, str, str, str]:

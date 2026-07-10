@@ -1,7 +1,7 @@
 import { act, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type { AlertItem } from "../api/types";
+import type { AlertItem, AlertsListResponse } from "../api/types";
 import { NotificationsProvider } from "../notifications/NotificationsContext";
 import AlertsPage from "./AlertsPage";
 
@@ -65,6 +65,12 @@ function makeAlert(overrides: Partial<AlertItem> = {}): AlertItem {
   };
 }
 
+/**
+ * Plan 6 Task 5: `GET /api/alerts` now returns `{items, total}` and accepts `limit`/`offset`.
+ * `mockApi`'s `alerts` map still holds the FULL per-filter list (as before); this helper slices
+ * it by the requested `limit`/`offset` and reports `total` as the full list's length, so tests
+ * can exercise pagination just by controlling how many alerts they seed per filter.
+ */
 function mockApi({
   alerts = {},
   badge = { open: 0 },
@@ -76,8 +82,18 @@ function mockApi({
 } = {}) {
   apiFetchMock.mockImplementation((path: string, init?: RequestInit) => {
     if (path === "/api/alerts/badge") return Promise.resolve(badge);
-    const listMatch = path.match(/^\/api\/alerts\?filter=(\w+)$/);
-    if (listMatch) return Promise.resolve(alerts[listMatch[1]] ?? []);
+    const listMatch = path.match(/^\/api\/alerts\?filter=(\w+)&limit=(\d+)&offset=(\d+)$/);
+    if (listMatch) {
+      const [, f, limitStr, offsetStr] = listMatch;
+      const limit = Number(limitStr);
+      const offset = Number(offsetStr);
+      const all = alerts[f] ?? [];
+      const response: AlertsListResponse = {
+        items: all.slice(offset, offset + limit),
+        total: all.length,
+      };
+      return Promise.resolve(response);
+    }
     const ackMatch = path.match(/^\/api\/alerts\/(\d+)\/ack$/);
     if (ackMatch && init?.method === "POST") {
       const id = Number(ackMatch[1]);
@@ -109,12 +125,12 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-test("defaults to the 'open' filter chip and fetches ?filter=open", async () => {
+test("defaults to the 'open' filter chip and fetches ?filter=open&limit=50&offset=0", async () => {
   mockApi({ alerts: { open: [] } });
   renderPage();
 
   await screen.findByText("אין התראות להצגה");
-  expect(apiFetchMock).toHaveBeenCalledWith("/api/alerts?filter=open");
+  expect(apiFetchMock).toHaveBeenCalledWith("/api/alerts?filter=open&limit=50&offset=0");
   const openTab = screen.getByRole("tab", { name: "פתוחות" });
   expect(openTab.getAttribute("aria-selected")).toBe("true");
 });
@@ -128,7 +144,7 @@ test("clicking a filter chip refetches with the mapped query param", async () =>
     screen.getByRole("tab", { name: "קריטי" }).click();
   });
 
-  expect(apiFetchMock).toHaveBeenCalledWith("/api/alerts?filter=critical");
+  expect(apiFetchMock).toHaveBeenCalledWith("/api/alerts?filter=critical&limit=50&offset=0");
   expect(await screen.findByTestId("alert-card-1")).toBeInTheDocument();
 });
 
@@ -197,16 +213,18 @@ test("an older filter's slow response landing after a newer filter's response do
   // The 'open' filter's fetch resolves LAST even though it's fired FIRST (before the switch to
   // 'critical'), simulating exactly the out-of-order-network scenario the request-sequence guard
   // in AlertsPage.load() defends against.
-  let resolveOpen!: (alerts: AlertItem[]) => void;
-  const openPromise = new Promise<AlertItem[]>((resolve) => {
+  let resolveOpen!: (result: AlertsListResponse) => void;
+  const openPromise = new Promise<AlertsListResponse>((resolve) => {
     resolveOpen = resolve;
   });
   const criticalAlert = makeAlert({ id: 2, title: "קריטי חדש" });
 
   apiFetchMock.mockImplementation((path: string) => {
     if (path === "/api/alerts/badge") return Promise.resolve({ open: 0 });
-    if (path === "/api/alerts?filter=open") return openPromise;
-    if (path === "/api/alerts?filter=critical") return Promise.resolve([criticalAlert]);
+    if (path === "/api/alerts?filter=open&limit=50&offset=0") return openPromise;
+    if (path === "/api/alerts?filter=critical&limit=50&offset=0") {
+      return Promise.resolve({ items: [criticalAlert], total: 1 });
+    }
     return Promise.reject(new Error(`unexpected apiFetch path: ${path}`));
   });
 
@@ -221,7 +239,7 @@ test("an older filter's slow response landing after a newer filter's response do
 
   // Now let the stale 'open' response land late.
   await act(async () => {
-    resolveOpen([]);
+    resolveOpen({ items: [], total: 0 });
     await openPromise;
   });
 
@@ -235,7 +253,9 @@ test("a WS alert event triggers an immediate refetch of the current filter", asy
   renderPage();
   await screen.findByText("אין התראות להצגה");
 
-  const callsBefore = apiFetchMock.mock.calls.filter((c) => c[0] === "/api/alerts?filter=open").length;
+  const callsBefore = apiFetchMock.mock.calls.filter(
+    (c) => c[0] === "/api/alerts?filter=open&limit=50&offset=0",
+  ).length;
 
   const ws = MockWebSocket.instances[0];
   await act(async () => {
@@ -255,6 +275,98 @@ test("a WS alert event triggers an immediate refetch of the current filter", asy
     });
   });
 
-  const callsAfter = apiFetchMock.mock.calls.filter((c) => c[0] === "/api/alerts?filter=open").length;
+  const callsAfter = apiFetchMock.mock.calls.filter(
+    (c) => c[0] === "/api/alerts?filter=open&limit=50&offset=0",
+  ).length;
   expect(callsAfter).toBeGreaterThan(callsBefore);
+});
+
+// --- pagination / load more (Plan 6 Task 5) -------------------------------------
+
+test("'טען עוד' is hidden when the loaded list already covers the total", async () => {
+  mockApi({ alerts: { open: [makeAlert()] } });
+  renderPage();
+
+  await screen.findByTestId("alert-card-1");
+  expect(screen.queryByRole("button", { name: "טען עוד" })).not.toBeInTheDocument();
+});
+
+test("'טען עוד' appears when more rows exist, and appends the next page on click", async () => {
+  const openAlerts = Array.from({ length: 55 }, (_, i) => makeAlert({ id: i + 1 }));
+  mockApi({ alerts: { open: openAlerts } });
+  renderPage();
+
+  await screen.findByTestId("alert-card-1");
+  expect(screen.getAllByTestId(/^alert-card-/)).toHaveLength(50);
+
+  const loadMoreButton = screen.getByRole("button", { name: "טען עוד" });
+
+  await act(async () => {
+    loadMoreButton.click();
+  });
+
+  expect(apiFetchMock).toHaveBeenCalledWith("/api/alerts?filter=open&limit=50&offset=50");
+  await screen.findByTestId("alert-card-55");
+  expect(screen.getAllByTestId(/^alert-card-/)).toHaveLength(55);
+
+  // now fully loaded -> button disappears
+  expect(screen.queryByRole("button", { name: "טען עוד" })).not.toBeInTheDocument();
+});
+
+test("switching filters resets back to the first page (no stale 'load more' window)", async () => {
+  const openAlerts = Array.from({ length: 55 }, (_, i) => makeAlert({ id: i + 1 }));
+  const criticalAlerts = [makeAlert({ id: 900, title: "קריטי" })];
+  mockApi({ alerts: { open: openAlerts, critical: criticalAlerts } });
+  renderPage();
+
+  await screen.findByTestId("alert-card-1");
+  await act(async () => {
+    screen.getByRole("button", { name: "טען עוד" }).click();
+  });
+  await screen.findByTestId("alert-card-55");
+
+  await act(async () => {
+    screen.getByRole("tab", { name: "קריטי" }).click();
+  });
+
+  expect(await screen.findByTestId("alert-card-900")).toBeInTheDocument();
+  expect(screen.getAllByTestId(/^alert-card-/)).toHaveLength(1);
+  // the filter-change fetch must have gone back to a fresh offset=0/limit=50 page, not the
+  // widened 55-row window from the previous filter's "load more".
+  expect(apiFetchMock).toHaveBeenCalledWith("/api/alerts?filter=critical&limit=50&offset=0");
+});
+
+test("the periodic/WS refetch preserves the loaded window instead of collapsing to the default page size", async () => {
+  const openAlerts = Array.from({ length: 55 }, (_, i) => makeAlert({ id: i + 1 }));
+  mockApi({ alerts: { open: openAlerts } });
+  renderPage();
+
+  await screen.findByTestId("alert-card-1");
+  await act(async () => {
+    screen.getByRole("button", { name: "טען עוד" }).click();
+  });
+  await screen.findByTestId("alert-card-55");
+  expect(screen.getAllByTestId(/^alert-card-/)).toHaveLength(55);
+
+  const ws = MockWebSocket.instances[0];
+  await act(async () => {
+    ws.triggerOpen();
+    ws.triggerMessage({
+      type: "alert",
+      alert: {
+        id: 999,
+        branch_id: 1,
+        branch_name: "סניף חיפה",
+        title: "חדשה",
+        severity: "warning",
+        status: "open",
+        opened_at: "2026-07-10T12:00:00Z",
+        repeat_count: 1,
+      },
+    });
+  });
+
+  // the refresh must have requested the widened window (55), not the default page size (50).
+  expect(apiFetchMock).toHaveBeenCalledWith("/api/alerts?filter=open&limit=55&offset=0");
+  expect(screen.getAllByTestId(/^alert-card-/)).toHaveLength(55);
 });

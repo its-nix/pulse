@@ -176,6 +176,18 @@ export interface AlertItem {
   is_new: boolean;
 }
 
+/**
+ * `GET /api/alerts` response envelope (Plan 6 Task 5): paginated
+ * (`?limit=&offset=`, default 50 / max 200) with `total` counted over the
+ * same filtered scope as `items`, independent of the current page, so the
+ * frontend can always tell whether more pages exist
+ * (`items.length < total`) regardless of which page it's showing.
+ */
+export interface AlertsListResponse {
+  items: AlertItem[];
+  total: number;
+}
+
 /** `GET /api/alerts/badge` (Plan 5 Task 6). */
 export interface AlertsBadge {
   open: number;

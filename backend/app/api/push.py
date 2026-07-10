@@ -8,6 +8,20 @@ Re-subscribing simply overwrites the previous subscription (a browser only
 ever has one active subscription per origin at a time, so there is nothing
 to reconcile).
 
+Push hardening (Plan 6 Task 5, Global Constraints P5 mandate 6 — "push
+hardening: https-only endpoints, 4KB payload cap"):
+  * `endpoint` must be `https://` — `http://` is rejected with 422. Real
+    browser Push services (`fcm.googleapis.com`, `updates.push.services.
+    mozilla.com`, ...) are always https; an http endpoint can only be a
+    malformed/malicious payload, never a legitimate subscription, so this is
+    a strict tightening of the old Task 7 validator (which accepted either
+    scheme) rather than a behavior change any real client can hit.
+  * the full request body, serialized, is capped at 4KB (`_MAX_SUBSCRIPTION_BYTES`)
+    — a real `PushSubscription.toJSON()` is a few hundred bytes; 4KB is
+    generous headroom while still bounding what gets stored on `User.
+    push_subscription` (an unbounded JSONB column) against an abusive or
+    buggy caller.
+
 `GET /api/push/vapid-key` hands the frontend `settings.vapid_public_key` so
 it can call `PushManager.subscribe({applicationServerKey: key})` — an empty
 string when VAPID isn't configured, which the frontend must treat as "push
@@ -16,10 +30,11 @@ keys, so subscribing without a key configured would be pointless but is not
 itself rejected here, keeping this endpoint dependency-free of `transport`).
 """
 
+import json
 from typing import Annotated
 
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import CurrentUser
@@ -27,6 +42,8 @@ from app.core.config import settings
 from app.core.db import get_db
 
 router = APIRouter(prefix="/api")
+
+_MAX_SUBSCRIPTION_BYTES = 4096
 
 
 class PushKeys(BaseModel):
@@ -40,10 +57,17 @@ class PushSubscribeIn(BaseModel):
 
     @field_validator("endpoint")
     @classmethod
-    def _endpoint_is_url(cls, v: str) -> str:
-        if not (v.startswith("https://") or v.startswith("http://")):
-            raise ValueError("endpoint must be an http(s) URL")
+    def _endpoint_is_https(cls, v: str) -> str:
+        if not v.startswith("https://"):
+            raise ValueError("endpoint must be an https:// URL")
         return v
+
+    @model_validator(mode="after")
+    def _payload_size_cap(self) -> "PushSubscribeIn":
+        size = len(json.dumps(self.model_dump(), ensure_ascii=False).encode("utf-8"))
+        if size > _MAX_SUBSCRIPTION_BYTES:
+            raise ValueError(f"subscription payload exceeds {_MAX_SUBSCRIPTION_BYTES} bytes")
+        return self
 
 
 class VapidKeyOut(BaseModel):

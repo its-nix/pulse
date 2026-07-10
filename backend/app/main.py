@@ -29,7 +29,13 @@ from app.engine.forecast import run_forecast
 from app.engine.rules import close_stale_info_findings, evaluate_tick
 from app.engine.seed_thresholds import seed_if_empty
 from app.llm.narrate import narrate_new_alerts
-from app.notify.engine import escalate_overdue, notify_new_alerts, release_quiet_hours
+from app.notify.engine import (
+    escalate_overdue,
+    notify_new_alerts,
+    release_quiet_hours,
+    render_daily_digest,
+    render_weekly_digest,
+)
 from app.notify.transport import dispatch_pending, push_warning_batch
 from app.scoring.snapshot import write_daily_snapshots
 from app.simulator.tick import run_tick
@@ -262,6 +268,44 @@ async def _run_score_snapshot_job() -> None:
         logger.exception("score snapshot job failed")
 
 
+async def _run_daily_digest_job() -> None:
+    """Scheduler callback (Plan 6 Task 5, PRD §6.1 table 7): renders the
+    per-user DAILY warning digest email (`app.notify.engine.render_daily_digest`).
+
+    Cron-triggered once/day (`settings.daily_digest_hour`/`_minute`, Asia/
+    Jerusalem — same pattern as `_run_score_snapshot_job`), not interval —
+    a digest is inherently a once-per-calendar-day artifact.
+    `render_daily_digest` is itself idempotent (a rerun finds no more
+    `digest_pending` warning rows and sends nothing), so a scheduler
+    restart/coalesced retry the same day is harmless. Gated the same way as
+    the other jobs. Never raises.
+    """
+    try:
+        now = datetime.now(UTC)
+        async with SessionLocal() as db:
+            sent = await render_daily_digest(db, now=now)
+        logger.info("daily digest: sent=%d", sent)
+    except Exception:
+        logger.exception("daily digest job failed")
+
+
+async def _run_weekly_digest_job() -> None:
+    """Scheduler callback (Plan 6 Task 5, PRD §6.1 table 7): renders the
+    per-user WEEKLY info digest email (`app.notify.engine.render_weekly_digest`).
+
+    Cron-triggered once/week (Sunday, `settings.weekly_digest_hour`/`_minute`,
+    Asia/Jerusalem) — same idempotency/gating reasoning as
+    `_run_daily_digest_job`. Never raises.
+    """
+    try:
+        now = datetime.now(UTC)
+        async with SessionLocal() as db:
+            sent = await render_weekly_digest(db, now=now)
+        logger.info("weekly digest: sent=%d", sent)
+    except Exception:
+        logger.exception("weekly digest job failed")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # Plan 5 final review F3: a skipped runbook step (deploy/README step 8)
@@ -324,6 +368,27 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             CronTrigger(
                 hour=settings.score_snapshot_hour,
                 minute=settings.score_snapshot_minute,
+                timezone=IL_TZ,
+            ),
+            max_instances=1,
+            coalesce=True,
+        )
+        scheduler.add_job(
+            _run_daily_digest_job,
+            CronTrigger(
+                hour=settings.daily_digest_hour,
+                minute=settings.daily_digest_minute,
+                timezone=IL_TZ,
+            ),
+            max_instances=1,
+            coalesce=True,
+        )
+        scheduler.add_job(
+            _run_weekly_digest_job,
+            CronTrigger(
+                day_of_week=settings.weekly_digest_day_of_week,
+                hour=settings.weekly_digest_hour,
+                minute=settings.weekly_digest_minute,
                 timezone=IL_TZ,
             ),
             max_instances=1,

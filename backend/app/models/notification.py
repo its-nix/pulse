@@ -61,15 +61,36 @@ class NotificationDelivery(Base):
     `notify_new_alerts` docstring); `"escalation"` is written only by
     `escalate_overdue`.
     `status` in
-    `("pending", "delivered", "queued_quiet_hours", "muted", "failed", "stale")`.
+    `("pending", "delivered", "queued_quiet_hours", "digest_pending", "muted",
+    "failed", "stale")`.
     `"failed"` is reserved for Task 7's transports (e.g. a push subscription
     that 410s) — this module never writes it. `"stale"` (Plan 5 final review
-    F2) is written only by `app.notify.engine.release_quiet_hours`: a
-    `queued_quiet_hours` row whose alert is no longer `OPEN` by release time
-    (it hysteresis-closed overnight) is terminal-ed here instead of being
-    released, so a resolved issue never renders a fresh `OutboxMessage` or
-    flips to `'pending'` at the ~06:30 release; `meta` carries
-    `{"reason": "alert_closed_before_release"}`.
+    F2) is written by `app.notify.engine.release_quiet_hours` (a
+    `queued_quiet_hours` row whose alert is no longer `OPEN` by release time,
+    it hysteresis-closed overnight — terminal-ed instead of released) AND, as
+    of Plan 6 Task 5, by the digest jobs (a `digest_pending` row whose alert
+    is no longer `OPEN` by digest-render time — see below); either way `meta`
+    carries `{"reason": "alert_closed_before_release"}` or
+    `{"reason": "alert_closed_before_digest"}` respectively.
+
+    `"digest_pending"` (Plan 6 Task 5, PRD §6.1 table 7): the `channel='email'`
+    status for `warning`/`info` severity alerts. PRD table 7 replaces their
+    per-alert immediate email with a per-user DAILY (warning) or WEEKLY
+    (info) digest email — `app.notify.engine._dispatch` writes these rows
+    `'digest_pending'` (no `OutboxMessage` yet, unlike the old immediate
+    `'delivered'` render) the moment the alert is dispatched, **regardless of
+    quiet hours** (a digest's send time is fixed by its own cron schedule, so
+    queuing an email row for quiet-hours release would be meaningless — only
+    `in_app`/`push` rows still queue during quiet hours). `critical` email
+    (and its only-critical `sms`) is UNCHANGED: still rendered immediately to
+    `OutboxMessage` with `status='delivered'`, still bypasses quiet hours
+    entirely. `app.notify.engine.render_daily_digest`/`render_weekly_digest`
+    collect `digest_pending` rows for their severity, group them per user
+    (further grouped by branch within the rendered body), render ONE
+    `OutboxMessage` per user per run, and flip those rows to `'delivered'`;
+    a `digest_pending` row whose alert already closed by render time is
+    skipped from the digest and flipped straight to `'stale'` instead (never
+    rendered, matching the `queued_quiet_hours`/`'stale'` precedent above).
     """
 
     __tablename__ = "notification_deliveries"

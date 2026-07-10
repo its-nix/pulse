@@ -55,5 +55,21 @@ class Settings(BaseSettings):
     score_snapshot_hour: int = 23
     score_snapshot_minute: int = 55
 
+    # Notification digests (Plan 6 Task 5, PRD §6.1 table 7): warning alerts'
+    # email channel is a DAILY per-user summary instead of an immediate send;
+    # info alerts' email channel is a WEEKLY summary. Both cron-triggered
+    # (Asia/Jerusalem, like `score_snapshot_*`) rather than interval-based —
+    # a digest is inherently a once-per-calendar-period artifact. Both jobs
+    # are idempotent (a rerun finds no more `digest_pending` rows and sends
+    # nothing), so a scheduler restart/coalesced retry the same period is
+    # harmless. 07:00 for both: early enough to be read at the start of the
+    # business day, after the day's/week's quiet-hours release window (ends
+    # 06:30) has already folded in any overnight-queued warnings.
+    daily_digest_hour: int = 7
+    daily_digest_minute: int = 0
+    weekly_digest_hour: int = 7
+    weekly_digest_minute: int = 0
+    weekly_digest_day_of_week: str = "sun"
+
 
 settings = Settings()

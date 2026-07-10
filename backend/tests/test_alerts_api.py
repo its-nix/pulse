@@ -77,7 +77,8 @@ async def test_default_filter_is_open_only(client, db):
     resp = await client.get("/api/alerts")
     assert resp.status_code == 200
     body = resp.json()
-    assert [a["id"] for a in body] == [open_alert.id]
+    assert [a["id"] for a in body["items"]] == [open_alert.id]
+    assert body["total"] == 1
 
 
 @pytest.mark.asyncio
@@ -92,7 +93,8 @@ async def test_filter_all_includes_closed(client, db):
 
     await login_as(client, db, Role.NATIONAL_MANAGER)
     body = (await client.get("/api/alerts?filter=all")).json()
-    assert len(body) == 2
+    assert len(body["items"]) == 2
+    assert body["total"] == 2
 
 
 @pytest.mark.asyncio
@@ -110,8 +112,9 @@ async def test_severity_filter_implies_open(client, db):
 
     await login_as(client, db, Role.NATIONAL_MANAGER)
     body = (await client.get("/api/alerts?filter=critical")).json()
-    assert [a["id"] for a in body] == [open_critical.id]
-    assert all(a["status"] == "open" for a in body)
+    assert [a["id"] for a in body["items"]] == [open_critical.id]
+    assert all(a["status"] == "open" for a in body["items"])
+    assert body["total"] == 1
 
 
 @pytest.mark.asyncio
@@ -124,8 +127,9 @@ async def test_alerts_shape_and_ordering(client, db):
 
     await login_as(client, db, Role.NATIONAL_MANAGER)
     body = (await client.get("/api/alerts?filter=all")).json()
-    assert [a["id"] for a in body] == [newer.id, older.id]
-    item = body[0]
+    assert [a["id"] for a in body["items"]] == [newer.id, older.id]
+    assert body["total"] == 2
+    item = body["items"][0]
     assert set(item.keys()) == {
         "id", "branch_id", "branch_name", "title", "severity", "status", "explanation",
         "recommended_action", "repeat_count", "opened_at", "last_seen_at", "acknowledged_at",
@@ -147,9 +151,80 @@ async def test_is_new_flag(client, db):
 
     await login_as(client, db, Role.NATIONAL_MANAGER)
     body = (await client.get("/api/alerts?filter=all")).json()
-    by_id = {a["id"]: a for a in body}
+    by_id = {a["id"]: a for a in body["items"]}
     assert by_id[fresh.id]["is_new"] is True
     assert by_id[stale.id]["is_new"] is False
+
+
+# --- pagination (Plan 6 Task 5) --------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_pagination_default_limit_and_total(client, db):
+    branch = await make_branch(db)
+    eq = await make_equipment(db, branch)
+    for i in range(55):
+        await make_alert(db, branch, eq, opened_at=BASE_NOW + timedelta(minutes=i))
+    await db.commit()
+
+    await login_as(client, db, Role.NATIONAL_MANAGER)
+    body = (await client.get("/api/alerts?filter=all")).json()
+    assert len(body["items"]) == 50  # default limit
+    assert body["total"] == 55
+
+
+@pytest.mark.asyncio
+async def test_pagination_limit_and_offset_walk_the_full_set(client, db):
+    branch = await make_branch(db)
+    eq = await make_equipment(db, branch)
+    alerts = [
+        await make_alert(db, branch, eq, opened_at=BASE_NOW + timedelta(minutes=i))
+        for i in range(5)
+    ]
+    await db.commit()
+    # newest first (opened_at desc), matching the endpoint's ordering
+    expected_ids = [a.id for a in reversed(alerts)]
+
+    await login_as(client, db, Role.NATIONAL_MANAGER)
+    page1 = (await client.get("/api/alerts?filter=all&limit=2&offset=0")).json()
+    page2 = (await client.get("/api/alerts?filter=all&limit=2&offset=2")).json()
+    page3 = (await client.get("/api/alerts?filter=all&limit=2&offset=4")).json()
+
+    assert [a["id"] for a in page1["items"]] == expected_ids[0:2]
+    assert [a["id"] for a in page2["items"]] == expected_ids[2:4]
+    assert [a["id"] for a in page3["items"]] == expected_ids[4:5]
+    assert page1["total"] == page2["total"] == page3["total"] == 5
+
+
+@pytest.mark.asyncio
+async def test_pagination_limit_over_max_is_422(client, db):
+    await login_as(client, db, Role.NATIONAL_MANAGER)
+    resp = await client.get("/api/alerts?limit=201")
+    assert resp.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_pagination_negative_offset_is_422(client, db):
+    await login_as(client, db, Role.NATIONAL_MANAGER)
+    resp = await client.get("/api/alerts?offset=-1")
+    assert resp.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_pagination_total_reflects_filtered_scope_not_page(client, db):
+    """`total` must count the SAME filtered scope as `items` — a severity
+    filter narrows both together, not just the page."""
+    branch = await make_branch(db)
+    eq = await make_equipment(db, branch)
+    await make_alert(db, branch, eq, severity=AlertSeverity.CRITICAL, status=AlertStatus.OPEN)
+    await make_alert(db, branch, eq, severity=AlertSeverity.WARNING, status=AlertStatus.OPEN)
+    await make_alert(db, branch, eq, severity=AlertSeverity.WARNING, status=AlertStatus.OPEN)
+    await db.commit()
+
+    await login_as(client, db, Role.NATIONAL_MANAGER)
+    body = (await client.get("/api/alerts?filter=warning&limit=1")).json()
+    assert len(body["items"]) == 1
+    assert body["total"] == 2
 
 
 # --- scoping -------------------------------------------------------------------
@@ -167,7 +242,8 @@ async def test_regional_manager_scoped_to_own_region(client, db):
 
     await login_as(client, db, Role.REGIONAL_MANAGER, region="צפון")
     body = (await client.get("/api/alerts")).json()
-    assert [a["id"] for a in body] == [north_alert.id]
+    assert [a["id"] for a in body["items"]] == [north_alert.id]
+    assert body["total"] == 1
 
 
 @pytest.mark.asyncio

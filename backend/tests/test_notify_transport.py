@@ -426,6 +426,91 @@ async def test_no_vapid_keys_is_noop_leaves_pending(db, monkeypatch):
     assert delivery.status == "pending"  # left untouched; not counted as failed
 
 
+# --- push hardening: no-VAPID short-circuit (Plan 6 Task 5) --------------------
+
+
+@pytest.mark.asyncio
+async def test_dispatch_pending_no_vapid_logs_once_not_per_row(db, monkeypatch):
+    """Multiple pending critical push rows with no VAPID keys configured must
+    produce exactly one aggregate log call, not one per row (the old
+    `send_web_push`-per-row path logged N times for N rows). Asserted by
+    monkeypatching the module logger's `.info` directly (not `caplog`): this
+    suite's session-scoped `db_url` fixture runs Alembic, whose `env.py`
+    calls `logging.config.fileConfig` — that disables every logger that
+    already existed at that point (default `disable_existing_loggers=True`),
+    which silently swallows `caplog`-based assertions on this module's
+    logger for the rest of the session.
+    """
+    log_calls = []
+    monkeypatch.setattr("app.notify.transport.logger.info", lambda *a, **k: log_calls.append(a))
+
+    branch = await make_branch(db)
+    equipment = await make_equipment(db, branch)
+    user1 = await make_user(db)
+    user2 = await make_user(db)
+    user1.push_subscription = SUBSCRIPTION
+    user2.push_subscription = SUBSCRIPTION
+    await db.commit()
+    alert1 = await make_alert(db, branch, equipment, severity=AlertSeverity.CRITICAL)
+    alert2 = await make_alert(db, branch, equipment, severity=AlertSeverity.CRITICAL)
+    await make_delivery(db, alert1, user1, channel="push")
+    await make_delivery(db, alert2, user2, channel="push")
+    await db.commit()
+
+    outcome = await dispatch_pending(db, now=BASE_NOW)
+
+    assert outcome.push_sent == 0
+    assert outcome.push_left_pending == 2
+    no_vapid_calls = [c for c in log_calls if "no VAPID keys" in c[0]]
+    assert len(no_vapid_calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_push_warning_batch_short_circuits_before_querying_when_no_vapid(db, monkeypatch):
+    """`push_warning_batch` must not even run its SELECT (let alone call
+    `send_web_push`) when VAPID isn't configured — verified by making the
+    query itself explode if it's ever executed."""
+    from sqlalchemy.ext.asyncio import AsyncSession as _AsyncSession
+
+    branch = await make_branch(db)
+    equipment = await make_equipment(db, branch)
+    user = await make_user(db)
+    user.push_subscription = SUBSCRIPTION
+    await db.commit()
+    alert = await make_alert(db, branch, equipment, severity=AlertSeverity.WARNING)
+    delivery = await make_delivery(db, alert, user, channel="push")
+    await db.commit()
+
+    original_execute = _AsyncSession.execute
+
+    async def _guarded_execute(self, *args, **kwargs):
+        pytest.fail("push_warning_batch must not query when VAPID is unconfigured")
+
+    monkeypatch.setattr(_AsyncSession, "execute", _guarded_execute)
+    try:
+        outcome = await push_warning_batch(db, now=BASE_NOW)
+    finally:
+        monkeypatch.setattr(_AsyncSession, "execute", original_execute)
+
+    assert outcome.push_sent == 0
+    assert outcome.push_left_pending == 0
+
+    await db.refresh(delivery)
+    assert delivery.status == "pending"  # untouched
+
+
+@pytest.mark.asyncio
+async def test_push_warning_batch_logs_one_line_when_no_vapid(db, monkeypatch):
+    log_calls = []
+    monkeypatch.setattr("app.notify.transport.logger.info", lambda *a, **k: log_calls.append(a))
+
+    outcome = await push_warning_batch(db, now=BASE_NOW)
+
+    assert outcome == DispatchOutcome()
+    no_vapid_calls = [c for c in log_calls if "no VAPID keys" in c[0]]
+    assert len(no_vapid_calls) == 1
+
+
 @pytest.mark.asyncio
 async def test_send_web_push_no_subscription_returns_failed_result(db, monkeypatch):
     from app.core.config import settings

@@ -70,24 +70,38 @@ recipients were just re-contacted).
 Recipient x channel matrix (Task 6 brief's binding fallback — the design doc
 spec §4.4 paraphrases PRD §6.1 rather than tabling it verbatim, e.g. it does
 not enumerate exact `info` recipients, so the brief's table is what this
-module implements; see task-6-report.md "matrix source" for the reasoning):
+module implements; see task-6-report.md "matrix source" for the reasoning).
+**Plan 6 Task 5 update (PRD §6.1 table 7, binding — replaces the immediate
+warning/info email of the original Task 6 matrix)**: `info` gains an `email`
+channel it never had before (weekly digest); `warning`'s `email` channel is
+now a daily digest instead of an immediate send; `sms` stays critical-only,
+matching table 7 ("SMS למנהל אזור" is listed only on the critical row):
 
     severity  recipients                                          channels
     --------  --------------------------------------------------  ------------------------
     critical  national managers + regional manager(s) of the       in_app, push, sms, email
-              alert's branch region + technician(s) of that
+              alert's branch region + technician(s) of that        (all immediate, unchanged)
               region (on-call placeholder; no contractor
               integration in this project)
-    warning   regional manager(s) of the branch's region           in_app, push, email
-    info      national managers + regional manager(s) of the       in_app
-              branch's region
+    warning   regional manager(s) of the branch's region           in_app, push (immediate,
+                                                                     batched/queued per quiet
+                                                                     hours as before), email
+                                                                     (DAILY digest — see below)
+    info      national managers + regional manager(s) of the       in_app (immediate), email
+              branch's region                                      (WEEKLY digest — see below)
 
 Quiet hours (22:00-06:30 Asia/Jerusalem): critical always bypasses this
-entirely. warning/info deliveries created during quiet hours get
-`status='queued_quiet_hours'` (no `OutboxMessage` yet) instead of
+entirely. warning/info `in_app`/`push` deliveries created during quiet hours
+get `status='queued_quiet_hours'` (no `OutboxMessage` yet) instead of
 `'pending'`/`'delivered'`; `release_quiet_hours` flips them once `now` is
-outside the window, rendering the outbox for sms/email at *release* time
-(not creation time) since that's when the message is actually "sent".
+outside the window. **`email` rows are NOT subject to quiet hours at all**
+(Plan 6 Task 5): a digest's send time is fixed by its own cron schedule
+(`render_daily_digest`/`render_weekly_digest`, see below), so queuing an
+individual email row for quiet-hours release would be meaningless — the row
+goes straight to `status='digest_pending'` the moment it's dispatched,
+regardless of the clock. `sms` never queues either (critical-only, and
+critical bypasses quiet hours entirely) — so `release_quiet_hours` now only
+ever sees `in_app`/`push` rows.
 
 Mute: `app.engine.alerts` is untouched — a muted equipment's alerts are
 still created. This module still computes the full recipient x channel set
@@ -95,11 +109,31 @@ for a muted alert (so the matrix itself is exercised and testable) but
 writes every row `status='muted'` instead of dispatching it, and creates no
 `OutboxMessage` — the row IS the audit trail of what was suppressed. Mute
 takes priority over quiet hours (a muted critical alert's rows are
-`'muted'`, not `'pending'`).
+`'muted'`, not `'pending'`), and over the digest (a muted alert's email row
+is `'muted'`, never `'digest_pending'`, so it never appears in a digest).
+
+Digests (Plan 6 Task 5, PRD §6.1 table 7): `render_daily_digest` (warning)
+and `render_weekly_digest` (info) are the only things that ever consume
+`status='digest_pending'` rows, called from dedicated cron scheduler jobs
+(`app.main`, 07:00 Israel daily / Sunday weekly — quiet-hours release ends
+06:30, so an overnight-queued-then-released warning's `in_app`/`push` rows
+are already resolved by the time the digest runs, even though its `email`
+row was `digest_pending` all along and unaffected by the release). Both
+group their pending rows by `user_id` (then by `branch_id` within one user's
+body) and render exactly ONE `OutboxMessage` per user per run — never one
+per alert, that's the entire point of a digest replacing per-alert email. A
+row whose alert is no longer `AlertStatus.OPEN` by render time is skipped
+from the digest body and flipped straight to `status='stale'` instead
+(`meta={"reason": "alert_closed_before_digest"}`) — mirroring
+`release_quiet_hours`' F2 stale-handling: a resolved issue must never appear
+in a summary the recipient reads after the fact. Idempotent: once a run
+processes every `digest_pending` row for its severity, a second run in the
+same period finds none and sends nothing (returns 0).
 """
 
 from __future__ import annotations
 
+from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
@@ -122,13 +156,18 @@ _ESCALATION_UNACK_WINDOW = timedelta(hours=2)
 
 _SYSTEM_ACTOR = "system"
 
-# Channels per Alert severity (Task 6 brief matrix — see module docstring).
+# Channels per Alert severity (Task 6 brief matrix, updated by Plan 6 Task 5
+# per PRD §6.1 table 7 — see module docstring "Recipient x channel matrix").
 _CHANNELS: dict[AlertSeverity, tuple[str, ...]] = {
     AlertSeverity.CRITICAL: ("in_app", "push", "sms", "email"),
     AlertSeverity.WARNING: ("in_app", "push", "email"),
-    AlertSeverity.INFO: ("in_app",),
+    AlertSeverity.INFO: ("in_app", "email"),
 }
 _OUTBOX_CHANNELS = frozenset({"sms", "email"})
+# Severities whose `email` channel is a digest (Plan 6 Task 5) rather than an
+# immediate send — `sms` is critical-only and always immediate; `critical`'s
+# own `email` is also always immediate (see `_dispatch`).
+_DIGEST_SEVERITIES = frozenset({AlertSeverity.WARNING, AlertSeverity.INFO})
 
 # Hebrew severity wording for the outbox body prose (matches
 # app.llm.opencode's _SEVERITY_HE convention) — the rest of the rendered
@@ -235,9 +274,14 @@ async def _dispatch(
     """Create every NotificationDelivery (+ OutboxMessage) row for one alert/kind.
 
     Mute takes priority: if the equipment is actively muted, every row is
-    written `status='muted'` and no `OutboxMessage` is created. Otherwise,
-    critical bypasses quiet hours entirely; warning/info created during
-    quiet hours are queued instead of dispatched.
+    written `status='muted'` and no `OutboxMessage` is created. Otherwise:
+      * `email` on a `warning`/`info` alert (Plan 6 Task 5) -> always
+        `'digest_pending'`, independent of quiet hours (its send time is the
+        digest cron, not "now") — checked BEFORE the quiet-hours branch so
+        it never falls into `queued_quiet_hours`.
+      * critical bypasses quiet hours entirely for every other channel too.
+      * warning/info `in_app`/`push` created during quiet hours are queued
+        instead of dispatched.
     """
     muted = await is_muted(db, equipment.id, now)
     quiet = alert.severity != AlertSeverity.CRITICAL and in_quiet_hours(now)
@@ -249,6 +293,8 @@ async def _dispatch(
         for channel in channels:
             if muted:
                 status = "muted"
+            elif channel == "email" and alert.severity in _DIGEST_SEVERITIES:
+                status = "digest_pending"
             elif quiet:
                 status = "queued_quiet_hours"
             elif channel in _OUTBOX_CHANNELS:
@@ -332,61 +378,44 @@ async def notify_new_alerts(db: AsyncSession, *, now: datetime) -> NotifyOutcome
 async def release_quiet_hours(db: AsyncSession, *, now: datetime) -> int:
     """Flip `queued_quiet_hours` deliveries once `now` is outside quiet hours.
 
-    in_app/push -> `status='pending'` (Task 7's transports pick these up).
-    sms/email -> rendered to `OutboxMessage` right now and `status='delivered'`
-    (release time IS send time for these two channels — see module
-    docstring "Quiet hours" section). Returns the count released; a no-op
-    (returns 0) while still inside quiet hours.
+    -> `status='pending'` (Task 7's transports pick these up). Returns the
+    count released; a no-op (returns 0) while still inside quiet hours.
 
-    Plan 5 final review F2: a row queued at (say) 23:00 for an alert that
-    hysteresis-closes overnight must NOT deliver at the ~06:30 release —
-    that would render a fresh sms/email `OutboxMessage` and surface a
-    toast/push for an issue that no longer exists. So this join also loads
-    the parent `Alert` and checks `status == OPEN` at release time: a row
-    whose alert is no longer open is moved to the terminal `status='stale'`
-    instead (`meta={"reason": "alert_closed_before_release"}`) — no
-    `OutboxMessage` is rendered and it is never flipped to `'pending'`. Only
-    still-open alerts' rows release normally. `'stale'` rows are terminal
-    (like `'delivered'`/`'muted'`) and are not picked up by any later pass.
+    Plan 6 Task 5 simplification: since `_dispatch` now routes `email` on
+    warning/info straight to `'digest_pending'` (never `'queued_quiet_hours'`,
+    see module docstring "Quiet hours") and `sms` is critical-only (always
+    bypasses quiet hours), the only channels that can ever be
+    `'queued_quiet_hours'` are `in_app`/`push` — this function no longer
+    renders any `OutboxMessage` at release time (that used to happen for the
+    old immediate warning email; digests own all email rendering now).
+
+    Plan 5 final review F2 (still binding): a row queued at (say) 23:00 for
+    an alert that hysteresis-closes overnight must NOT flip to `'pending'`
+    at the ~06:30 release — that would surface a toast/push for an issue
+    that no longer exists. So this join also loads the parent `Alert` and
+    checks `status == OPEN` at release time: a row whose alert is no longer
+    open is moved to the terminal `status='stale'` instead
+    (`meta={"reason": "alert_closed_before_release"}`). Only still-open
+    alerts' rows release normally. `'stale'` rows are terminal (like
+    `'delivered'`/`'muted'`) and are not picked up by any later pass.
     """
     if in_quiet_hours(now):
         return 0
 
     stmt = (
-        select(NotificationDelivery, Alert, Equipment, Branch, User)
+        select(NotificationDelivery, Alert)
         .join(Alert, NotificationDelivery.alert_id == Alert.id)
-        .join(Equipment, Alert.equipment_id == Equipment.id)
-        .join(Branch, Alert.branch_id == Branch.id)
-        .join(User, NotificationDelivery.user_id == User.id)
         .where(NotificationDelivery.status == "queued_quiet_hours")
     )
     rows = (await db.execute(stmt)).all()
     released = 0
-    for delivery, alert, equipment, branch, user in rows:
+    for delivery, alert in rows:
         if alert.status != AlertStatus.OPEN:
             delivery.status = "stale"
             delivery.meta = {"reason": "alert_closed_before_release"}
             continue
 
-        if delivery.channel in _OUTBOX_CHANNELS:
-            delivery.status = "delivered"
-            delivery.delivered_at = now
-            subject, body = _render_outbox(
-                alert=alert, equipment=equipment, branch=branch, user=user, channel=delivery.channel
-            )
-            db.add(
-                OutboxMessage(
-                    alert_id=alert.id,
-                    user_id=user.id,
-                    channel=delivery.channel,
-                    recipient=user.username,
-                    subject=subject,
-                    body=body,
-                    created_at=now,
-                )
-            )
-        else:
-            delivery.status = "pending"
+        delivery.status = "pending"
         released += 1
 
     await db.commit()
@@ -459,3 +488,117 @@ async def escalate_overdue(db: AsyncSession, *, now: datetime) -> int:
 
     await db.commit()
     return count
+
+
+# --- digests (Plan 6 Task 5, PRD §6.1 table 7) --------------------------------
+
+
+def _digest_line(alert: Alert, equipment: Equipment) -> str:
+    """One per-alert line inside a digest body: title, equipment, time, severity word."""
+    ts = alert.opened_at.astimezone(IL_TZ).strftime("%d/%m %H:%M")
+    return f"{alert.title} | {equipment.label} | {ts} | חומרה: {_SEVERITY_HE[alert.severity]}"
+
+
+def _digest_header(kind: str, now: datetime) -> str:
+    if kind == "daily":
+        date_str = now.astimezone(IL_TZ).strftime("%d/%m/%Y")
+        return f"סיכום התראות יומי — {date_str}"
+    return "סיכום התראות שבועי"
+
+
+async def _render_digest(
+    db: AsyncSession, *, now: datetime, severity: AlertSeverity, kind: str
+) -> int:
+    """Shared implementation of `render_daily_digest`/`render_weekly_digest` —
+    see module docstring "Digests" section for the full contract. Collects
+    every `status='digest_pending', channel='email'` row of `severity`,
+    groups by user (then by branch within one user's body), renders ONE
+    `OutboxMessage` per user, and marks those rows `'delivered'`. A row whose
+    alert already closed is skipped from the body and marked `'stale'`
+    instead. Returns the number of digest emails sent (i.e. distinct users
+    with at least one still-open row) — 0 is a valid idempotent no-op when
+    rerun with nothing left pending.
+
+    `OutboxMessage.alert_id` is a non-null FK to a single alert, but a digest
+    summarizes many; the schema wasn't extended for a multi-alert message
+    (Task 5 scope keeps `models/notification.py` to a docstring-only change),
+    so the lowest alert id among the digest's contents is stored as a
+    representative reference — traceability only, the full list lives in
+    `body`.
+    """
+    stmt = (
+        select(NotificationDelivery, Alert, Equipment, Branch, User)
+        .join(Alert, NotificationDelivery.alert_id == Alert.id)
+        .join(Equipment, Alert.equipment_id == Equipment.id)
+        .join(Branch, Alert.branch_id == Branch.id)
+        .join(User, NotificationDelivery.user_id == User.id)
+        .where(
+            NotificationDelivery.status == "digest_pending",
+            NotificationDelivery.channel == "email",
+            Alert.severity == severity,
+        )
+        .order_by(User.id, Branch.name, Alert.opened_at)
+    )
+    rows = (await db.execute(stmt)).all()
+
+    Row = tuple[NotificationDelivery, Alert, Equipment, Branch, User]
+    by_user: dict[int, list[Row]] = defaultdict(list)
+    for delivery, alert, equipment, branch, user in rows:
+        if alert.status != AlertStatus.OPEN:
+            delivery.status = "stale"
+            delivery.meta = {"reason": "alert_closed_before_digest"}
+            continue
+        by_user[user.id].append((delivery, alert, equipment, branch, user))
+
+    header = _digest_header(kind, now)
+    sent = 0
+    for items in by_user.values():
+        user = items[0][4]
+        by_branch: dict[int, list[Row]] = defaultdict(list)
+        for item in items:
+            by_branch[item[3].id].append(item)
+
+        lines = [header, ""]
+        for branch_items in by_branch.values():
+            branch = branch_items[0][3]
+            lines.append(f"{branch.name}:")
+            for delivery, alert, equipment, _branch, _user in branch_items:
+                lines.append(f"  • {_digest_line(alert, equipment)}")
+                delivery.status = "delivered"
+                delivery.delivered_at = now
+            lines.append("")
+        lines.append(f'סה"כ {len(items)} התראות.')
+        body = "\n".join(lines)
+
+        representative_alert_id = min(alert.id for _d, alert, _e, _b, _u in items)
+        db.add(
+            OutboxMessage(
+                alert_id=representative_alert_id,
+                user_id=user.id,
+                channel="email",
+                recipient=user.username,
+                subject=header,
+                body=body,
+                created_at=now,
+            )
+        )
+        sent += 1
+
+    await db.commit()
+    return sent
+
+
+async def render_daily_digest(db: AsyncSession, *, now: datetime) -> int:
+    """Daily per-user WARNING digest email (PRD §6.1 table 7 "סיכום יומי
+    במייל"). Own cron cadence (`app.main`, 07:00 Israel) — idempotent, see
+    module docstring "Digests" section.
+    """
+    return await _render_digest(db, now=now, severity=AlertSeverity.WARNING, kind="daily")
+
+
+async def render_weekly_digest(db: AsyncSession, *, now: datetime) -> int:
+    """Weekly per-user INFO digest email (PRD §6.1 table 7 "סיכום שבועי").
+    Own cron cadence (`app.main`, Sunday 07:00 Israel) — idempotent, see
+    module docstring "Digests" section.
+    """
+    return await _render_digest(db, now=now, severity=AlertSeverity.INFO, kind="weekly")

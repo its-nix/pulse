@@ -186,6 +186,10 @@ async def _apply_push_result(
         outcome.push_failed += len(deliveries)
 
 
+def _vapid_configured() -> bool:
+    return bool(settings.vapid_private_key and settings.vapid_public_key)
+
+
 async def dispatch_pending(db: AsyncSession, *, now: datetime) -> DispatchOutcome:
     """Consume every `status='pending'` `in_app`/`push` row (Task 6's queue).
 
@@ -195,8 +199,18 @@ async def dispatch_pending(db: AsyncSession, *, now: datetime) -> DispatchOutcom
     Call this after `app.notify.engine.notify_new_alerts` (new rows) and
     also after `release_quiet_hours`/`escalate_overdue` (both can flip or
     create new `'pending'` rows) — see `app.main` wiring.
+
+    Push hardening (Plan 6 Task 5): `in_app` rows still need this query
+    regardless of VAPID configuration (they don't touch push at all), so the
+    combined SELECT can't be skipped outright — but when VAPID isn't
+    configured, every critical `push` row is left `'pending'` WITHOUT ever
+    calling `send_web_push` (which would otherwise log once per row, one
+    line per pending critical push, forever until keys are set). `now`
+    without keys is checked once per call instead, and only a single
+    aggregate log line is emitted (only if there was anything to skip).
     """
     outcome = DispatchOutcome()
+    vapid_configured = _vapid_configured()
     stmt = (
         select(NotificationDelivery, Alert, Branch, Equipment)
         .join(Alert, NotificationDelivery.alert_id == Alert.id)
@@ -209,6 +223,7 @@ async def dispatch_pending(db: AsyncSession, *, now: datetime) -> DispatchOutcom
     )
     rows = (await db.execute(stmt)).all()
 
+    skipped_no_vapid = 0
     for delivery, alert, branch, equipment in rows:
         if delivery.channel == "in_app":
             await bus.publish(delivery.user_id, _alert_event(alert, branch.name))
@@ -222,11 +237,22 @@ async def dispatch_pending(db: AsyncSession, *, now: datetime) -> DispatchOutcom
             outcome.push_left_pending += 1
             continue  # warning push -> hourly batch job only
 
+        if not vapid_configured:
+            outcome.push_left_pending += 1
+            skipped_no_vapid += 1
+            continue  # left 'pending' untouched; no per-row send/log
+
         user = await db.get(User, delivery.user_id)
         assert user is not None  # FK guarantees this; narrows the type for mypy
         result = await send_web_push(user, _critical_push_payload(alert, branch, equipment))
         await _apply_push_result(
             db, result=result, user=user, deliveries=[delivery], now=now, outcome=outcome
+        )
+
+    if skipped_no_vapid:
+        logger.info(
+            "web push disabled (no VAPID keys configured); left %d critical push row(s) pending",
+            skipped_no_vapid,
         )
 
     await db.commit()
@@ -249,7 +275,21 @@ async def push_warning_batch(db: AsyncSession, *, now: datetime) -> DispatchOutc
     one summary push each ("יש לך N התראות חדשות"). Own hourly cadence
     (`settings.push_warning_batch_minutes`, see `app.main` wiring) —
     deliberately independent of `dispatch_pending`'s per-tick cadence.
+
+    Push hardening (Plan 6 Task 5): this job is push-only (unlike
+    `dispatch_pending`, nothing else shares its query), so when VAPID isn't
+    configured it short-circuits BEFORE running the SELECT at all — a single
+    log line, zero DB round trip, zero per-row `send_web_push` calls. The
+    rows it would have scanned are already `status='pending'` (the default)
+    and stay exactly that; nothing is lost, the next run with keys configured
+    picks them up normally.
     """
+    if not _vapid_configured():
+        logger.info(
+            "web push disabled (no VAPID keys configured); skipping warning push batch scan"
+        )
+        return DispatchOutcome()
+
     outcome = DispatchOutcome()
     stmt = (
         select(NotificationDelivery, Alert)

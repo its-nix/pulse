@@ -15,7 +15,13 @@ from app.models.finding import Finding, FindingKind, FindingSeverity
 from app.models.fleet import Branch, BranchSize, BuildingSystem, Equipment, MonitoringPoint, Region
 from app.models.notification import MuteRule, NotificationDelivery, OutboxMessage
 from app.models.user import Role, User
-from app.notify.engine import escalate_overdue, notify_new_alerts, release_quiet_hours
+from app.notify.engine import (
+    escalate_overdue,
+    notify_new_alerts,
+    release_quiet_hours,
+    render_daily_digest,
+    render_weekly_digest,
+)
 
 IL_TZ = ZoneInfo("Asia/Jerusalem")
 BASE_NOW = datetime(2026, 7, 8, 12, 0, tzinfo=UTC)
@@ -171,6 +177,10 @@ async def test_critical_routing_matrix(db):
 
 @pytest.mark.asyncio
 async def test_warning_routing_matrix(db):
+    """Plan 6 Task 5 / PRD §6.1 table 7: warning's `email` channel is now a
+    daily digest — `status='digest_pending'`, no immediate `OutboxMessage`.
+    `in_app`/`push` are unaffected (still immediate `'pending'`).
+    """
     branch = await make_branch(db, Region.CENTER)
     equipment = await make_equipment(db, branch)
     national = await make_user(db, Role.NATIONAL_MANAGER, None)
@@ -191,13 +201,23 @@ async def test_warning_routing_matrix(db):
     assert channels == {"in_app", "push", "email"}
     assert len(rows) == 3
 
-    outbox = await outbox_for(db, alert.id)
-    assert len(outbox) == 1
-    assert outbox[0].channel == "email"
+    by_channel = {r.channel: r for r in rows}
+    assert by_channel["in_app"].status == "pending"
+    assert by_channel["push"].status == "pending"
+    assert by_channel["email"].status == "digest_pending"
+    assert by_channel["email"].delivered_at is None
+
+    # no immediate outbox render for the digest-pending email — the daily
+    # digest job (render_daily_digest) is the only thing that renders it.
+    assert (await outbox_for(db, alert.id)) == []
 
 
 @pytest.mark.asyncio
 async def test_info_routing_matrix(db):
+    """Plan 6 Task 5 / PRD §6.1 table 7: info now also gets an `email`
+    channel (it never had one before) — routed to the weekly digest, i.e.
+    `status='digest_pending'`, not an immediate outbox render.
+    """
     branch = await make_branch(db, Region.CENTER)
     equipment = await make_equipment(db, branch)
     national = await make_user(db, Role.NATIONAL_MANAGER, None)
@@ -213,8 +233,14 @@ async def test_info_routing_matrix(db):
     recipient_ids = {r.user_id for r in rows}
     assert recipient_ids == {national.id, regional.id}
     channels = {r.channel for r in rows}
-    assert channels == {"in_app"}
-    assert all(r.status == "pending" for r in rows)
+    assert channels == {"in_app", "email"}
+    assert len(rows) == 4  # 2 recipients x 2 channels
+
+    by_user_channel = {(r.user_id, r.channel): r for r in rows}
+    for uid in recipient_ids:
+        assert by_user_channel[(uid, "in_app")].status == "pending"
+        assert by_user_channel[(uid, "email")].status == "digest_pending"
+
     assert (await outbox_for(db, alert.id)) == []
 
 
@@ -223,6 +249,10 @@ async def test_info_routing_matrix(db):
 
 @pytest.mark.asyncio
 async def test_quiet_hours_suppresses_warning(db):
+    """`in_app`/`push` queue as before; `email` is NOT subject to quiet hours
+    (Plan 6 Task 5 — its send time is the digest cron, not "now"), so it goes
+    straight to `digest_pending` even though it's the middle of the night.
+    """
     branch = await make_branch(db, Region.CENTER)
     equipment = await make_equipment(db, branch)
     await make_user(db, Role.REGIONAL_MANAGER, "מרכז")
@@ -238,7 +268,10 @@ async def test_quiet_hours_suppresses_warning(db):
 
     rows = await deliveries_for(db, alert.id)
     assert len(rows) == 3
-    assert all(r.status == "queued_quiet_hours" for r in rows)
+    by_channel = {r.channel: r for r in rows}
+    assert by_channel["in_app"].status == "queued_quiet_hours"
+    assert by_channel["push"].status == "queued_quiet_hours"
+    assert by_channel["email"].status == "digest_pending"
     assert (await outbox_for(db, alert.id)) == []
 
 
@@ -268,6 +301,11 @@ async def test_quiet_hours_critical_always_delivered(db):
 
 @pytest.mark.asyncio
 async def test_release_job_flips_queued_outside_quiet_hours(db):
+    """Plan 6 Task 5: `email` is `digest_pending` from the moment of
+    dispatch (never queued), so `release_quiet_hours` only ever flips the
+    `in_app`/`push` rows here — it renders no `OutboxMessage` any more (that
+    used to happen for the old immediate warning email; digests own it now).
+    """
     branch = await make_branch(db, Region.CENTER)
     equipment = await make_equipment(db, branch)
     await make_user(db, Role.REGIONAL_MANAGER, "מרכז")
@@ -280,34 +318,39 @@ async def test_release_job_flips_queued_outside_quiet_hours(db):
     await db.commit()
     await notify_new_alerts(db, now=quiet_now)
 
+    rows = await deliveries_for(db, alert.id)
+    by_channel = {r.channel: r for r in rows}
+    assert by_channel["email"].status == "digest_pending"  # unaffected by quiet hours at all
+
     # still inside quiet hours -> no-op
     still_quiet = datetime(2026, 7, 9, 5, 0, tzinfo=IL_TZ)
     released = await release_quiet_hours(db, now=still_quiet)
     assert released == 0
     rows = await deliveries_for(db, alert.id)
-    assert all(r.status == "queued_quiet_hours" for r in rows)
+    by_channel = {r.channel: r for r in rows}
+    assert by_channel["in_app"].status == "queued_quiet_hours"
+    assert by_channel["push"].status == "queued_quiet_hours"
 
     outside_quiet = datetime(2026, 7, 9, 7, 0, tzinfo=IL_TZ)
     released = await release_quiet_hours(db, now=outside_quiet)
-    assert released == 3
+    assert released == 2  # in_app + push only
 
     rows = await deliveries_for(db, alert.id)
     by_channel = {r.channel: r for r in rows}
     assert by_channel["in_app"].status == "pending"
     assert by_channel["push"].status == "pending"
-    assert by_channel["email"].status == "delivered"
-    assert by_channel["email"].delivered_at is not None
+    assert by_channel["email"].status == "digest_pending"  # untouched by release
 
-    outbox = await outbox_for(db, alert.id)
-    assert len(outbox) == 1
-    assert outbox[0].channel == "email"
+    assert (await outbox_for(db, alert.id)) == []
 
 
 @pytest.mark.asyncio
 async def test_release_marks_stale_when_alert_closed_overnight(db):
     """Plan 5 final review F2: a warning queued at 23:00 whose alert
-    hysteresis-closes overnight must NOT deliver at the ~06:30 release —
-    no OutboxMessage, no flip to 'pending', rows terminal-ed 'stale'.
+    hysteresis-closes overnight must NOT flip to 'pending' at the ~06:30
+    release — rows terminal-ed 'stale'. Only in_app/push are affected (the
+    email row was never queued — see Plan 6 Task 5 doc); its digest-time
+    stale handling is covered separately (test_daily_digest_skips_closed_alert).
     """
     branch = await make_branch(db, Region.CENTER)
     equipment = await make_equipment(db, branch)
@@ -321,7 +364,9 @@ async def test_release_marks_stale_when_alert_closed_overnight(db):
     await db.commit()
     await notify_new_alerts(db, now=quiet_now)
     rows = await deliveries_for(db, alert.id)
-    assert all(r.status == "queued_quiet_hours" for r in rows)
+    by_channel = {r.channel: r for r in rows}
+    assert by_channel["in_app"].status == "queued_quiet_hours"
+    assert by_channel["push"].status == "queued_quiet_hours"
 
     # condition hysteresis-closes overnight
     alert.status = AlertStatus.CLOSED
@@ -333,8 +378,12 @@ async def test_release_marks_stale_when_alert_closed_overnight(db):
     assert released == 0
 
     rows = await deliveries_for(db, alert.id)
-    assert all(r.status == "stale" for r in rows)
-    assert all(r.meta.get("reason") == "alert_closed_before_release" for r in rows)
+    by_channel = {r.channel: r for r in rows}
+    assert by_channel["in_app"].status == "stale"
+    assert by_channel["push"].status == "stale"
+    assert by_channel["in_app"].meta.get("reason") == "alert_closed_before_release"
+    assert by_channel["push"].meta.get("reason") == "alert_closed_before_release"
+    assert by_channel["email"].status == "digest_pending"  # release doesn't touch email at all
     assert (await outbox_for(db, alert.id)) == []
 
 
@@ -700,3 +749,182 @@ async def test_narration_update_of_old_alert_does_not_renotify(db):
     outcome = await notify_new_alerts(db, now=BASE_NOW)
     assert outcome.alerts_notified == 0
     assert len(await deliveries_for(db, alert.id)) == first_count
+
+
+# --- digests (Plan 6 Task 5, PRD §6.1 table 7) --------------------------------
+
+
+async def outbox_for_user(db, user_id: int) -> list[OutboxMessage]:
+    stmt = select(OutboxMessage).where(OutboxMessage.user_id == user_id)
+    return list((await db.execute(stmt)).scalars().all())
+
+
+@pytest.mark.asyncio
+async def test_daily_digest_groups_by_branch_sends_one_email_per_user(db):
+    branch1 = await make_branch(db, Region.CENTER)
+    branch2 = await make_branch(db, Region.CENTER)
+    eq1 = await make_equipment(db, branch1)
+    eq2 = await make_equipment(db, branch2)
+    regional = await make_user(db, Role.REGIONAL_MANAGER, "מרכז")
+    await db.commit()
+
+    alert1 = await make_alert(
+        db, branch1, eq1, severity=AlertSeverity.WARNING, opened_at=BASE_NOW
+    )
+    alert2 = await make_alert(
+        db, branch2, eq2, severity=AlertSeverity.WARNING,
+        opened_at=BASE_NOW + timedelta(minutes=5),
+    )
+    await db.commit()
+    await notify_new_alerts(db, now=BASE_NOW)
+
+    rows1 = await deliveries_for(db, alert1.id)
+    rows2 = await deliveries_for(db, alert2.id)
+    assert next(r for r in rows1 if r.channel == "email").status == "digest_pending"
+    assert next(r for r in rows2 if r.channel == "email").status == "digest_pending"
+
+    sent = await render_daily_digest(db, now=BASE_NOW + timedelta(hours=8))
+    assert sent == 1  # one user -> exactly one digest email, however many alerts
+
+    outbox = await outbox_for_user(db, regional.id)
+    assert len(outbox) == 1
+    msg = outbox[0]
+    assert msg.channel == "email"
+    assert "סיכום התראות יומי" in msg.subject
+    assert branch1.name in msg.body
+    assert branch2.name in msg.body
+    assert alert1.title in msg.body
+    assert alert2.title in msg.body
+    assert eq1.label in msg.body
+    assert 'סה"כ 2' in msg.body
+
+    rows1 = await deliveries_for(db, alert1.id)
+    rows2 = await deliveries_for(db, alert2.id)
+    email1 = next(r for r in rows1 if r.channel == "email")
+    email2 = next(r for r in rows2 if r.channel == "email")
+    assert email1.status == "delivered"
+    assert email2.status == "delivered"
+    assert email1.delivered_at is not None
+
+
+@pytest.mark.asyncio
+async def test_daily_digest_skips_closed_alert_marks_stale(db):
+    branch = await make_branch(db, Region.CENTER)
+    eq = await make_equipment(db, branch)
+    regional = await make_user(db, Role.REGIONAL_MANAGER, "מרכז")
+    await db.commit()
+
+    alert = await make_alert(db, branch, eq, severity=AlertSeverity.WARNING)
+    await db.commit()
+    await notify_new_alerts(db, now=BASE_NOW)
+
+    # the underlying condition hysteresis-clears before the digest runs
+    alert.status = AlertStatus.CLOSED
+    alert.closed_at = BASE_NOW + timedelta(hours=1)
+    await db.commit()
+
+    sent = await render_daily_digest(db, now=BASE_NOW + timedelta(hours=8))
+    assert sent == 0  # nothing left to send this user
+
+    rows = await deliveries_for(db, alert.id)
+    email_row = next(r for r in rows if r.channel == "email")
+    assert email_row.status == "stale"
+    assert email_row.meta.get("reason") == "alert_closed_before_digest"
+    assert (await outbox_for_user(db, regional.id)) == []
+
+
+@pytest.mark.asyncio
+async def test_daily_digest_idempotent_rerun_sends_nothing(db):
+    branch = await make_branch(db, Region.CENTER)
+    eq = await make_equipment(db, branch)
+    await make_user(db, Role.REGIONAL_MANAGER, "מרכז")
+    await db.commit()
+
+    alert = await make_alert(db, branch, eq, severity=AlertSeverity.WARNING)
+    await db.commit()
+    await notify_new_alerts(db, now=BASE_NOW)
+
+    first_sent = await render_daily_digest(db, now=BASE_NOW + timedelta(hours=8))
+    assert first_sent == 1
+
+    second_sent = await render_daily_digest(db, now=BASE_NOW + timedelta(hours=32))
+    assert second_sent == 0
+
+    outbox = await outbox_for(db, alert.id)
+    assert len(outbox) == 1  # not doubled by the rerun
+
+
+@pytest.mark.asyncio
+async def test_weekly_digest_handles_info_and_ignores_warning(db):
+    branch = await make_branch(db, Region.CENTER)
+    eq = await make_equipment(db, branch)
+    national = await make_user(db, Role.NATIONAL_MANAGER, None)
+    await make_user(db, Role.REGIONAL_MANAGER, "מרכז")
+    await db.commit()
+
+    info_alert = await make_alert(db, branch, eq, severity=AlertSeverity.INFO)
+    warning_alert = await make_alert(db, branch, eq, severity=AlertSeverity.WARNING)
+    await db.commit()
+    await notify_new_alerts(db, now=BASE_NOW)
+
+    sent = await render_weekly_digest(db, now=BASE_NOW + timedelta(days=6))
+    assert sent == 2  # national + regional both receive the info alert
+
+    national_outbox = await outbox_for_user(db, national.id)
+    assert len(national_outbox) == 1
+    assert "סיכום התראות שבועי" in national_outbox[0].subject
+    assert info_alert.title in national_outbox[0].body
+
+    # the warning alert's email row is untouched by the weekly run — it's
+    # waiting on its own daily digest, not this one.
+    warning_rows = await deliveries_for(db, warning_alert.id)
+    warning_email = next(r for r in warning_rows if r.channel == "email")
+    assert warning_email.status == "digest_pending"
+
+
+@pytest.mark.asyncio
+async def test_critical_alerts_never_produce_digest_pending_rows(db):
+    branch = await make_branch(db, Region.CENTER)
+    eq = await make_equipment(db, branch)
+    await make_user(db, Role.NATIONAL_MANAGER, None)
+    await db.commit()
+
+    alert = await make_alert(db, branch, eq, severity=AlertSeverity.CRITICAL)
+    await db.commit()
+    await notify_new_alerts(db, now=BASE_NOW)
+
+    rows = await deliveries_for(db, alert.id)
+    assert all(r.status != "digest_pending" for r in rows)
+    email_row = next(r for r in rows if r.channel == "email")
+    assert email_row.status == "delivered"  # unchanged: still immediate, PRD table 7
+
+    sent = await render_daily_digest(db, now=BASE_NOW + timedelta(hours=8))
+    assert sent == 0  # critical alerts never feed a digest
+
+
+@pytest.mark.asyncio
+async def test_quiet_hours_released_warning_folds_into_digest_no_individual_email(db):
+    """Plan 6 Task 5 mandate: quiet-hours-released warnings must not render
+    an individual release-time email — they fold into the next daily digest
+    (their email row was 'digest_pending' from creation, untouched by
+    release, unaffected by quiet hours entirely)."""
+    branch = await make_branch(db, Region.CENTER)
+    eq = await make_equipment(db, branch)
+    regional = await make_user(db, Role.REGIONAL_MANAGER, "מרכז")
+    await db.commit()
+
+    quiet_now = datetime(2026, 7, 8, 23, 0, tzinfo=IL_TZ)
+    alert = await make_alert(db, branch, eq, severity=AlertSeverity.WARNING, opened_at=quiet_now)
+    await db.commit()
+    await notify_new_alerts(db, now=quiet_now)
+
+    outside_quiet = datetime(2026, 7, 9, 7, 0, tzinfo=IL_TZ)
+    released = await release_quiet_hours(db, now=outside_quiet)
+    assert released == 2  # in_app + push only
+    assert (await outbox_for(db, alert.id)) == []  # no release-time email rendered
+
+    sent = await render_daily_digest(db, now=outside_quiet)
+    assert sent == 1
+    outbox = await outbox_for_user(db, regional.id)
+    assert len(outbox) == 1
+    assert alert.title in outbox[0].body
