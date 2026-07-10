@@ -32,8 +32,36 @@ test("buildVibrationOption: N series in produces N line series out", () => {
   }
 });
 
-test("buildVibrationOption: includes a dashed markLine at y=4.5 labeled סף אזהרה", () => {
-  const data = [vibrationSeries("מדחס 1", [3, 3.2])];
+test("buildVibrationOption: uses a shared time axis and plots [bucket, value] pairs per series", () => {
+  const data = [vibrationSeries("מדחס 1", [3, 3.2]), vibrationSeries("מדחס 2", [2, 2.1])];
+  const option = buildVibrationOption(data);
+  const xAxis = option.xAxis as Record<string, any>;
+  expect(xAxis.type).toBe("time");
+  const series = option.series as Record<string, any>[];
+  expect(series[0].data).toEqual([
+    ["2026-07-01T00:00:00Z", 3],
+    ["2026-07-02T00:00:00Z", 3.2],
+  ]);
+  expect(series[1].data).toEqual([
+    ["2026-07-01T00:00:00Z", 2],
+    ["2026-07-02T00:00:00Z", 2.1],
+  ]);
+});
+
+test("buildVibrationOption: gapped/offset series are not shifted relative to each other", () => {
+  const dense = vibrationSeries("מדחס צפוף", [3, 3.1, 3.2]);
+  const sparse: VibrationSeries = {
+    equipment_label: "מדחס דליל",
+    points: [{ bucket: "2026-07-03T00:00:00Z", value: 9.9 }],
+  };
+  const option = buildVibrationOption([dense, sparse]);
+  const series = option.series as Record<string, any>[];
+  // The sparse series keeps its own real bucket rather than being reindexed to dense's first bucket.
+  expect(series[1].data).toEqual([["2026-07-03T00:00:00Z", 9.9]]);
+});
+
+test("buildVibrationOption: includes a dashed markLine at y=4.5 labeled סף אזהרה on the first series only", () => {
+  const data = [vibrationSeries("מדחס 1", [3, 3.2]), vibrationSeries("מדחס 2", [2, 2.1])];
   const option = buildVibrationOption(data);
   const series = option.series as Record<string, any>[];
   const markLine = series[0].markLine;
@@ -42,6 +70,8 @@ test("buildVibrationOption: includes a dashed markLine at y=4.5 labeled סף א�
   expect(markLine.data).toHaveLength(1);
   expect(markLine.data[0].yAxis).toBe(4.5);
   expect(markLine.data[0].label.formatter).toBe("סף אזהרה");
+  // Only the first series carries the markLine — otherwise N compressors would stack N lines/labels.
+  expect(series[1].markLine).toBeUndefined();
 });
 
 test("buildVibrationOption: exactly one series is red when its latest value exceeds 4.5", () => {
@@ -53,12 +83,21 @@ test("buildVibrationOption: exactly one series is red when its latest value exce
   expect(redSeries[0].name).toBe("מדחס גבוה");
 });
 
-test("buildVibrationOption: title and yAxis name are set verbatim", () => {
+test("buildVibrationOption: latest value exactly at the 4.5 threshold is NOT red (boundary)", () => {
+  const data = [vibrationSeries("מדחס גבולי", [3, 4.5])];
+  const option = buildVibrationOption(data);
+  const series = option.series as Record<string, any>[];
+  expect(series[0].itemStyle?.color).not.toBe("#dc2626");
+  expect(series[0].lineStyle?.color).not.toBe("#dc2626");
+});
+
+test("buildVibrationOption: title, yAxis name, and RTL yAxis position are set verbatim", () => {
   const option = buildVibrationOption([vibrationSeries("מדחס 1", [3])]);
   const title = option.title as Record<string, any>;
   expect(title.text).toBe("רעידות מדחס — מגמת 14 יום");
   const yAxis = option.yAxis as Record<string, any>;
   expect(yAxis.name).toBe("mm/s");
+  expect(yAxis.position).toBe("right");
 });
 
 test("buildUpsImpedanceOption: markLine equals each series' replace_line", () => {
@@ -70,12 +109,35 @@ test("buildUpsImpedanceOption: markLine equals each series' replace_line", () =>
   expect(series[1].markLine.data[0].yAxis).toBe(10.0);
 });
 
-test("buildUpsImpedanceOption: title and yAxis name are set verbatim", () => {
+test("buildUpsImpedanceOption: title, yAxis name, and RTL yAxis position are set verbatim", () => {
   const option = buildUpsImpedanceOption([upsSeries()]);
   const title = option.title as Record<string, any>;
   expect(title.text).toBe("עכבת סוללות UPS — 6 חודשים");
   const yAxis = option.yAxis as Record<string, any>;
   expect(yAxis.name).toBe("mΩ");
+  expect(yAxis.position).toBe("right");
+});
+
+test("buildUpsImpedanceOption: xAxis is the sorted union of all series' months", () => {
+  const data = [
+    upsSeries({ equipment_label: "UPS-1", points: [{ month: "2026-02", value: 8.1 }, { month: "2026-04", value: 8.4 }] }),
+    upsSeries({ equipment_label: "UPS-2", points: [{ month: "2026-03", value: 7.0 }] }),
+  ];
+  const option = buildUpsImpedanceOption(data);
+  const xAxis = option.xAxis as Record<string, any>;
+  expect(xAxis.data).toEqual(["2026-02", "2026-03", "2026-04"]);
+});
+
+test("buildUpsImpedanceOption: each series is aligned to the union axis by month key, null where missing", () => {
+  const data = [
+    upsSeries({ equipment_label: "UPS-1", points: [{ month: "2026-02", value: 8.1 }, { month: "2026-04", value: 8.4 }] }),
+    upsSeries({ equipment_label: "UPS-2", points: [{ month: "2026-03", value: 7.0 }] }),
+  ];
+  const option = buildUpsImpedanceOption(data);
+  const series = option.series as Record<string, any>[];
+  // union axis: ["2026-02", "2026-03", "2026-04"]
+  expect(series[0].data).toEqual([8.1, null, 8.4]);
+  expect(series[1].data).toEqual([null, 7.0, null]);
 });
 
 test("buildPhaseBalanceOption: bar red rule at >85, markLine at x=85", () => {
@@ -94,11 +156,12 @@ test("buildPhaseBalanceOption: bar red rule at >85, markLine at x=85", () => {
   expect(series.markLine.data[0].label.formatter).toBe("סף 85%");
 });
 
-test("buildPhaseBalanceOption: title is set verbatim and categories are L1/L2/L3", () => {
+test("buildPhaseBalanceOption: title is set verbatim, categories are L1/L2/L3, yAxis reads RTL on the right", () => {
   const pb: PhaseBalance = { l1: 90, l2: 80, l3: 85, ts: "2026-07-08T10:00:00Z" };
   const option = buildPhaseBalanceOption(pb);
   const title = option.title as Record<string, any>;
   expect(title.text).toBe("איזון פאזות — עומס נוכחי");
   const yAxis = option.yAxis as Record<string, any>;
   expect(yAxis.data).toEqual(["L1", "L2", "L3"]);
+  expect(yAxis.position).toBe("right");
 });
