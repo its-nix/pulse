@@ -13,6 +13,7 @@ class Settings(BaseSettings):
     simulator_enabled: bool = True
     tick_seconds: int = 60
     live_tick_seconds: float = 2.0
+    forecast_minutes: int = 10
 
 
 settings = Settings()

@@ -16,6 +16,7 @@ from app.api.live import router as live_router
 from app.api.overview import router as overview_router
 from app.core.config import settings
 from app.core.db import SessionLocal
+from app.engine.forecast import run_forecast
 from app.engine.rules import evaluate_tick
 from app.simulator.tick import run_tick
 
@@ -52,6 +53,28 @@ async def _run_tick_job() -> None:
         logger.exception("fleet tick failed")
 
 
+async def _run_forecast_job() -> None:
+    """Scheduler callback: trend forecast over `readings_hourly`.
+
+    Runs on its own cadence (`settings.forecast_minutes`), independent of
+    the tick job's cadence — the forecaster reads historical aggregates, not
+    "this minute's" readings, so it doesn't need to share the tick's `now`
+    or session. Gated the same way as the tick job. Never raises.
+    """
+    try:
+        now = datetime.now(UTC).replace(second=0, microsecond=0)
+        async with SessionLocal() as db:
+            outcome = await run_forecast(db, now=now)
+        logger.info(
+            "forecast complete: opened=%d refreshed=%d closed=%d",
+            outcome.opened,
+            outcome.refreshed,
+            outcome.closed,
+        )
+    except Exception:
+        logger.exception("trend forecast failed")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     scheduler: AsyncIOScheduler | None = None
@@ -63,6 +86,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             _run_tick_job,
             "interval",
             seconds=settings.tick_seconds,
+            max_instances=1,
+            coalesce=True,
+        )
+        scheduler.add_job(
+            _run_forecast_job,
+            "interval",
+            minutes=settings.forecast_minutes,
             max_instances=1,
             coalesce=True,
         )
