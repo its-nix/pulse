@@ -155,3 +155,35 @@ test("a 404 from the summary endpoint shows the not-found state instead of crash
 
   expect(await screen.findByText("סניף לא נמצא")).toBeInTheDocument();
 });
+
+test("network error shows retry banner and retry refetches", async () => {
+  // First call fails with a network error (non-404), then succeeds
+  let callCount = 0;
+  apiFetchMock.mockImplementation((path: string) => {
+    if (path === "/api/branches") return Promise.resolve(makeBranches());
+    const match = path.match(/^\/api\/branches\/(\d+)\/summary$/);
+    if (match) {
+      callCount++;
+      if (callCount === 1) {
+        return Promise.reject(new Error("network error"));
+      }
+      return Promise.resolve(makeSummary());
+    }
+    return Promise.reject(new Error(`unexpected apiFetch path: ${path}`));
+  });
+  renderPage(["/branch?id=1"]);
+
+  // Error banner should appear
+  expect(await screen.findByText("שגיאה בטעינת הנתונים")).toBeInTheDocument();
+  const retryButton = screen.getByRole("button", { name: "נסה שוב" });
+  expect(retryButton).toBeInTheDocument();
+
+  // Click retry
+  await act(async () => {
+    fireEvent.click(retryButton);
+  });
+
+  // Summary should now render
+  expect(await screen.findByText("סניף חיפה")).toBeInTheDocument();
+  expect(screen.queryByText("שגיאה בטעינת הנתונים")).not.toBeInTheDocument();
+});

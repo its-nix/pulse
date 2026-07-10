@@ -24,18 +24,28 @@ export default function BranchPage() {
   const [branches, setBranches] = useState<BranchListItem[] | null>(null);
   const [summary, setSummary] = useState<BranchSummary | null>(null);
   const [notFound, setNotFound] = useState(false);
+  const [error, setError] = useState(false);
+  const [retryKey, setRetryKey] = useState(0);
 
   // Branches list is needed both for the selector and (when no id is given) to pick a default.
   useEffect(() => {
     let cancelled = false;
-    apiFetch<BranchListItem[]>("/api/branches").then((result) => {
-      if (cancelled) return;
-      setBranches(result);
-    });
+    apiFetch<BranchListItem[]>("/api/branches")
+      .then((result) => {
+        if (cancelled) return;
+        setBranches(result);
+        setError(false);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        if (!(err instanceof ApiError && err.status === 404)) {
+          setError(true);
+        }
+      });
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [retryKey]);
 
   // No id in the URL yet: once the branches list is in, redirect to the first one.
   useEffect(() => {
@@ -46,26 +56,45 @@ export default function BranchPage() {
   useEffect(() => {
     if (!id) return;
     let cancelled = false;
-    setSummary(null);
     setNotFound(false);
     apiFetch<BranchSummary>(`/api/branches/${id}/summary`)
       .then((result) => {
         if (cancelled) return;
         setSummary(result);
+        setError(false);
       })
       .catch((err) => {
         if (cancelled) return;
         if (err instanceof ApiError && err.status === 404) {
+          setSummary(null);
           setNotFound(true);
+        } else {
+          setError(true);
         }
       });
     return () => {
       cancelled = true;
     };
-  }, [id]);
+  }, [id, retryKey]);
 
   if (notFound) {
     return <div className="rounded-xl border border-slate-200 bg-white p-6 text-center">סניף לא נמצא</div>;
+  }
+
+  if (error && !notFound) {
+    return (
+      <div className="rounded-xl border border-red-200 bg-red-50 p-6">
+        <div className="flex items-center justify-between gap-4">
+          <p className="text-red-800">שגיאה בטעינת הנתונים</p>
+          <button
+            onClick={() => setRetryKey((k) => k + 1)}
+            className="rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-700"
+          >
+            נסה שוב
+          </button>
+        </div>
+      </div>
+    );
   }
 
   if (!id || !summary || !branches) return null; // first fetch still in flight
