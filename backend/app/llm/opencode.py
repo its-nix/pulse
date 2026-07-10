@@ -1,0 +1,133 @@
+"""OpenCode LLM provider: OpenAI-compatible chat completions (spec §4.5).
+
+`OpenCodeProvider.narrate()` never raises — every failure mode (malformed
+JSON, HTTP error, timeout) resolves to `None`, and the caller
+(`app.llm.narrate.narrate_new_alerts`) falls back to `TemplateNarrator` in
+that case (never blocks alert creation/visibility, per ADR 0002 and the
+Task 4 hook).
+
+Retry policy (binding, matches the brief's test matrix exactly): a retry is
+only attempted when a response WAS received but its content wasn't valid
+JSON matching the expected shape ("malformed"). A transport-level failure
+(timeout, non-2xx HTTP status, connection error) is NOT retried — it
+returns `None` immediately. So: malformed-then-valid -> exactly 2 calls,
+used; malformed-twice -> exactly 2 calls, `None`; timeout/non-200 -> exactly
+1 call, `None`.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from typing import Any
+
+import httpx
+
+from app.core.config import settings
+from app.llm.provider import LLMProvider, Narration, NarrationContext
+
+logger = logging.getLogger(__name__)
+
+_TIMEOUT_S = 10.0
+_RETRY_NUDGE = "\n\nהחזר JSON תקין בלבד, בפורמט המבוקש, ללא טקסט נוסף ולא markdown."
+
+_SYSTEM_PROMPT = (
+    "אתה עוזר תחזוקה מונעת (PdM) עבור רשת סניפים בישראל. בהינתן פרטי התראה, "
+    "כתוב הסבר בעברית בן 2-3 משפטים: מה נמדד, מהי החריגה מהסף, וההסתברות/טווח "
+    "הזמן הצפוי (אם רלוונטי) — ופעולה מומלצת אחת, קצרה וברורה. "
+    "החזר אך ורק JSON תקין בפורמט הבא, ללא טקסט נוסף ולא markdown: "
+    '{"explanation": "...", "recommended_action": "..."}'
+)
+
+
+def _build_user_prompt(context: NarrationContext) -> str:
+    return (
+        f"כותרת ההתראה: {context.alert_title}\n"
+        f"סניף: {context.branch_name}\n"
+        f"ציוד: {context.equipment_label} ({context.equipment_kind})\n"
+        f"פרמטר: {context.parameter}\n"
+        f"סוג ממצא: {context.finding_kind}\n"
+        f"פרטים: {json.dumps(context.details, ensure_ascii=False)}"
+    )
+
+
+def _strip_markdown_fence(text: str) -> str:
+    text = text.strip()
+    if text.startswith("```"):
+        text = text[3:]
+        if text.lower().startswith("json"):
+            text = text[4:]
+        if text.endswith("```"):
+            text = text[:-3]
+        text = text.strip()
+    return text
+
+
+def _parse_narration(content: str) -> Narration | None:
+    text = _strip_markdown_fence(content)
+    try:
+        data: Any = json.loads(text)
+    except (json.JSONDecodeError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    explanation = data.get("explanation")
+    recommended_action = data.get("recommended_action")
+    if not isinstance(explanation, str) or not explanation.strip():
+        return None
+    if not isinstance(recommended_action, str) or not recommended_action.strip():
+        return None
+    return Narration(explanation=explanation.strip(), recommended_action=recommended_action.strip())
+
+
+class OpenCodeProvider(LLMProvider):
+    """OpenAI-compatible chat-completions provider for OpenCode (OPENCODE_* env)."""
+
+    def __init__(self) -> None:
+        self._base_url = settings.opencode_base_url.rstrip("/")
+        self._model = settings.opencode_model
+        self._api_key = settings.opencode_api_key
+
+    async def _call(self, messages: list[dict[str, str]]) -> str | None:
+        """One HTTP round trip. Returns the raw message content, or None on any failure."""
+        url = f"{self._base_url}/chat/completions"
+        headers = {"Authorization": f"Bearer {self._api_key}"}
+        payload = {"model": self._model, "messages": messages}
+        try:
+            async with httpx.AsyncClient(timeout=_TIMEOUT_S) as client:
+                response = await client.post(url, json=payload, headers=headers)
+            response.raise_for_status()
+            data = response.json()
+            return str(data["choices"][0]["message"]["content"])
+        except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
+            logger.warning("OpenCode call failed: %s", exc)
+            return None
+
+    async def narrate(self, context: NarrationContext) -> Narration | None:
+        """Narrate one alert via OpenCode chat completions. Never raises."""
+        try:
+            user_prompt = _build_user_prompt(context)
+            messages = [
+                {"role": "system", "content": _SYSTEM_PROMPT},
+                {"role": "user", "content": user_prompt},
+            ]
+            content = await self._call(messages)
+            if content is None:
+                return None  # transport-level failure: no retry
+
+            narration = _parse_narration(content)
+            if narration is not None:
+                return narration
+
+            # malformed JSON: exactly one retry with a nudge appended
+            retry_messages = [
+                {"role": "system", "content": _SYSTEM_PROMPT},
+                {"role": "user", "content": user_prompt + _RETRY_NUDGE},
+            ]
+            retry_content = await self._call(retry_messages)
+            if retry_content is None:
+                return None
+            return _parse_narration(retry_content)
+        except Exception:
+            logger.exception("OpenCode narrate() failed unexpectedly")
+            return None

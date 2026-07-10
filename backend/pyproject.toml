@@ -25,6 +25,7 @@ dev = [
     "ruff>=0.5",
     "mypy>=1.10",
     "psycopg[binary]>=3.2",  # sync driver for alembic inside tests
+    "respx>=0.21",  # httpx mocking for OpenCodeProvider tests
 ]
 
 [tool.pytest.ini_options]

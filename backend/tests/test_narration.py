@@ -1,0 +1,644 @@
+"""LLM narration tests (Plan 5 Task 5): TemplateNarrator, OpenCodeProvider, narrate_new_alerts."""
+
+from __future__ import annotations
+
+import json
+import re
+from datetime import UTC, datetime
+from uuid import uuid4
+
+import httpx
+import pytest
+import respx
+from sqlalchemy import select
+
+from app.core.config import settings
+from app.llm.narrate import narrate_new_alerts
+from app.llm.opencode import OpenCodeProvider
+from app.llm.provider import NarrationContext, TemplateNarrator
+from app.models.alert import Alert, AlertSeverity, AlertStatus
+from app.models.finding import Finding, FindingKind, FindingSeverity
+from app.models.fleet import Branch, BranchSize, BuildingSystem, Equipment, MonitoringPoint, Region
+
+BASE_NOW = datetime(2026, 7, 8, 12, 0, tzinfo=UTC)
+_HEBREW_RE = re.compile(r"[֐-׿]")
+
+
+def _is_hebrew(text: str) -> bool:
+    return bool(_HEBREW_RE.search(text))
+
+
+def _context(
+    parameter: str, finding_kind: str = "rule", details: dict | None = None
+) -> NarrationContext:
+    return NarrationContext(
+        alert_title="כותרת בדיקה",
+        parameter=parameter,
+        finding_kind=finding_kind,
+        details=details or {},
+        equipment_label="ציוד 1",
+        equipment_kind="compressor",
+        branch_name="סניף 1",
+    )
+
+
+# --- TemplateNarrator: every §9.2 family, rule case -------------------------
+
+RULE_FAMILY_CASES = [
+    (
+        "vibration_rms",
+        {"rule": "vibration_rms", "parameter": "vibration_rms", "value": 5.2, "threshold": 4.5},
+        "5.2",
+        "4.5",
+    ),
+    (
+        "phase_load_l1",
+        {"rule": "phase_load_l1", "parameter": "phase_load_l1", "value": 90, "threshold": 85},
+        "90",
+        "85",
+    ),
+    (
+        "phase_load_l2",
+        {"rule": "phase_load_l2", "parameter": "phase_load_l2", "value": 90, "threshold": 85},
+        "90",
+        "85",
+    ),
+    (
+        "phase_load_l3",
+        {"rule": "phase_load_l3", "parameter": "phase_load_l3", "value": 90, "threshold": 85},
+        "90",
+        "85",
+    ),
+    (
+        "phase_load_l1",
+        {
+            "rule": "phase_imbalance",
+            "parameter": "phase_load_l1",
+            "value": 90,
+            "threshold": 20,
+            "spread": 25,
+        },
+        "25",  # phase_imbalance's deviation metric is `spread`, not `value`
+        "20",
+    ),
+    ("thd", {"rule": "thd", "parameter": "thd", "value": 6.5, "threshold": 5}, "6.5", "5"),
+    (
+        "panel_temp",
+        {"rule": "panel_temp", "parameter": "panel_temp", "value": 65, "threshold": 60},
+        "65",
+        "60",
+    ),
+    (
+        "ups_impedance",
+        {
+            "rule": "ups_impedance",
+            "parameter": "ups_impedance",
+            "value": 9.5,
+            "threshold": 9.2,
+            "baseline": 8.0,
+        },
+        "9.5",
+        "9.2",
+    ),
+    (
+        "ups_battery_temp",
+        {"rule": "ups_battery_temp", "parameter": "ups_battery_temp", "value": 36, "threshold": 35},
+        "36",
+        "35",
+    ),
+    (
+        "comms_humidity",
+        {"rule": "comms_humidity", "parameter": "comms_humidity", "value": 70, "threshold": 65},
+        "70",
+        "65",
+    ),
+    ("flood", {"rule": "flood", "parameter": "flood", "value": 1, "threshold": 0}, "1", "0"),
+    (
+        "comms_temp",
+        {"rule": "comms_temp", "parameter": "comms_temp", "value": 29, "threshold": 27},
+        "29",
+        "27",
+    ),
+    (
+        "hvac_runtime",
+        {
+            "rule": "off_hours_hvac",
+            "parameter": "hvac_runtime",
+            "value": 1,
+            "threshold": 1,
+            "accumulated_h": 1.5,
+            "day": "2026-07-08",
+        },
+        "1.5",  # hvac_runtime's deviation metric is `accumulated_h`, not `value`
+        "1",
+    ),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "parameter,details,expected_value_str,expected_threshold_str", RULE_FAMILY_CASES
+)
+async def test_template_narrator_rule_family(
+    parameter, details, expected_value_str, expected_threshold_str
+):
+    narrator = TemplateNarrator()
+    result = await narrator.narrate(_context(parameter, "rule", details))
+
+    assert expected_value_str in result["explanation"]
+    assert expected_threshold_str in result["explanation"]
+    assert _is_hebrew(result["explanation"])
+    assert result["recommended_action"]
+    assert _is_hebrew(result["recommended_action"])
+
+
+@pytest.mark.asyncio
+async def test_template_narrator_unknown_parameter_generic_fallback():
+    narrator = TemplateNarrator()
+    details = {"rule": "mystery_param", "parameter": "mystery_param", "value": 3, "threshold": 2}
+    result = await narrator.narrate(_context("mystery_param", "rule", details))
+
+    assert "3" in result["explanation"]
+    assert "2" in result["explanation"]
+    assert _is_hebrew(result["explanation"])
+    assert _is_hebrew(result["recommended_action"])
+
+
+# --- TemplateNarrator: trend case includes ETA + confidence -----------------
+
+TREND_CASES = [
+    (
+        "vibration_rms",
+        {
+            "rule": "trend",
+            "parameter": "vibration_rms",
+            "slope_per_hour": 0.01,
+            "eta_iso": "2026-08-01T00:00:00+00:00",
+            "confidence": 0.87,
+            "threshold": 7.1,
+        },
+    ),
+    (
+        "ups_impedance",
+        {
+            "rule": "trend",
+            "parameter": "ups_impedance",
+            "slope_per_hour": 0.01,
+            "eta_iso": "2026-09-15T06:00:00+00:00",
+            "confidence": 0.72,
+            "threshold": 9.2,
+        },
+    ),
+    (
+        "panel_temp",
+        {
+            "rule": "trend",
+            "parameter": "panel_temp",
+            "slope_per_hour": 0.02,
+            "eta_iso": "2026-12-25T12:00:00+00:00",
+            "confidence": 0.9,
+            "threshold": 75,
+        },
+    ),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("parameter,details", TREND_CASES)
+async def test_template_narrator_trend_includes_eta_and_confidence(parameter, details):
+    narrator = TemplateNarrator()
+    result = await narrator.narrate(_context(parameter, "trend", details))
+
+    expected_pct = round(details["confidence"] * 100)
+    threshold_str = str(details["threshold"])
+    threshold_str_alt = f"{details['threshold']:.1f}"
+    assert f"{expected_pct}%" in result["explanation"]
+    assert threshold_str in result["explanation"] or threshold_str_alt in result["explanation"]
+    assert _is_hebrew(result["explanation"])
+    # ETA rendered as an Israeli DD/MM/YYYY date, not the raw ISO string
+    assert "T" not in result["explanation"].split("בסביבות ")[-1].split(",")[0]
+
+
+# --- OpenCodeProvider: respx-mocked chat completions ------------------------
+
+_BASE_URL = "https://opencode.example/v1"
+_CHAT_URL = f"{_BASE_URL}/chat/completions"
+
+
+@pytest.fixture()
+def opencode_settings(monkeypatch):
+    monkeypatch.setattr(settings, "opencode_base_url", _BASE_URL)
+    monkeypatch.setattr(settings, "opencode_api_key", "test-key")
+    monkeypatch.setattr(settings, "opencode_model", "opencode/test-model")
+
+
+def _chat_response(content: str, status_code: int = 200) -> httpx.Response:
+    return httpx.Response(
+        status_code, json={"choices": [{"message": {"content": content}}]}
+    )
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_opencode_provider_success(opencode_settings):
+    route = respx.post(_CHAT_URL).mock(
+        return_value=_chat_response(
+            json.dumps({"explanation": "הסבר בעברית", "recommended_action": "פעולה מומלצת"})
+        )
+    )
+    provider = OpenCodeProvider()
+    context = _context(
+        "vibration_rms",
+        "rule",
+        {"rule": "vibration_rms", "parameter": "vibration_rms", "value": 5.2, "threshold": 4.5},
+    )
+
+    result = await provider.narrate(context)
+
+    assert result == {"explanation": "הסבר בעברית", "recommended_action": "פעולה מומלצת"}
+    assert route.call_count == 1
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_opencode_provider_strips_markdown_fence(opencode_settings):
+    fenced = "```json\n" + json.dumps({"explanation": "x", "recommended_action": "y"}) + "\n```"
+    route = respx.post(_CHAT_URL).mock(return_value=_chat_response(fenced))
+    provider = OpenCodeProvider()
+
+    result = await provider.narrate(_context("vibration_rms"))
+
+    assert result == {"explanation": "x", "recommended_action": "y"}
+    assert route.call_count == 1
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_opencode_provider_malformed_then_valid_on_retry(opencode_settings):
+    route = respx.post(_CHAT_URL).mock(
+        side_effect=[
+            _chat_response("not json at all"),
+            _chat_response(json.dumps({"explanation": "x", "recommended_action": "y"})),
+        ]
+    )
+    provider = OpenCodeProvider()
+
+    result = await provider.narrate(_context("vibration_rms"))
+
+    assert result == {"explanation": "x", "recommended_action": "y"}
+    assert route.call_count == 2
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_opencode_provider_malformed_twice_returns_none(opencode_settings):
+    route = respx.post(_CHAT_URL).mock(return_value=_chat_response("still not json"))
+    provider = OpenCodeProvider()
+
+    result = await provider.narrate(_context("vibration_rms"))
+
+    assert result is None
+    assert route.call_count == 2
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_opencode_provider_missing_key_returns_none(opencode_settings):
+    # valid JSON but missing/empty required keys -> malformed -> retry -> still malformed
+    route = respx.post(_CHAT_URL).mock(
+        return_value=_chat_response(json.dumps({"explanation": "", "recommended_action": "y"}))
+    )
+    provider = OpenCodeProvider()
+
+    result = await provider.narrate(_context("vibration_rms"))
+
+    assert result is None
+    assert route.call_count == 2
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_opencode_provider_timeout_returns_none_no_retry(opencode_settings):
+    route = respx.post(_CHAT_URL).mock(side_effect=httpx.TimeoutException("boom"))
+    provider = OpenCodeProvider()
+
+    result = await provider.narrate(_context("vibration_rms"))
+
+    assert result is None
+    assert route.call_count == 1
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_opencode_provider_non_200_returns_none_no_retry(opencode_settings):
+    route = respx.post(_CHAT_URL).mock(return_value=httpx.Response(500, json={"error": "boom"}))
+    provider = OpenCodeProvider()
+
+    result = await provider.narrate(_context("vibration_rms"))
+
+    assert result is None
+    assert route.call_count == 1
+
+
+# --- narrate_new_alerts: DB-backed integration -------------------------------
+
+
+async def make_branch(db) -> Branch:
+    branch = Branch(
+        name=f"branch-{uuid4()}", region=Region.CENTER, size=BranchSize.SMALL, address="x"
+    )
+    db.add(branch)
+    await db.flush()
+    return branch
+
+
+async def make_equipment(db, branch: Branch, label: str = "מדחס 1") -> Equipment:
+    eq = Equipment(
+        branch_id=branch.id,
+        system=BuildingSystem.ELECTRICAL,
+        kind="compressor",
+        label=label,
+        baseline={},
+    )
+    db.add(eq)
+    await db.flush()
+    return eq
+
+
+async def make_point(db, equipment: Equipment, parameter: str = "vibration_rms") -> MonitoringPoint:
+    point = MonitoringPoint(equipment_id=equipment.id, parameter=parameter, unit="u", nominal=1.0)
+    db.add(point)
+    await db.flush()
+    return point
+
+
+async def make_finding(
+    db,
+    point: MonitoringPoint,
+    severity: FindingSeverity = FindingSeverity.WARNING,
+    details: dict | None = None,
+    kind: FindingKind = FindingKind.RULE,
+) -> Finding:
+    f = Finding(
+        monitoring_point_id=point.id,
+        kind=kind,
+        severity=severity,
+        details=details
+        or {"rule": "vibration_rms", "parameter": "vibration_rms", "value": 5.2, "threshold": 4.5},
+        opened_at=BASE_NOW,
+    )
+    db.add(f)
+    await db.flush()
+    return f
+
+
+async def make_alert(
+    db,
+    finding: Finding,
+    branch: Branch,
+    equipment: Equipment,
+    *,
+    status: AlertStatus = AlertStatus.OPEN,
+    explanation: str | None = None,
+    opened_at: datetime = BASE_NOW,
+    title: str = "כותרת התראה",
+) -> Alert:
+    alert = Alert(
+        finding_id=finding.id,
+        branch_id=branch.id,
+        equipment_id=equipment.id,
+        severity=AlertSeverity.WARNING,
+        status=status,
+        title=title,
+        explanation=explanation,
+        recommended_action=None,
+        narration_source="template",
+        repeat_count=1,
+        opened_at=opened_at,
+        last_seen_at=opened_at,
+    )
+    db.add(alert)
+    await db.flush()
+    return alert
+
+
+@pytest.mark.asyncio
+async def test_narrate_new_alerts_no_key_uses_template(db, monkeypatch):
+    monkeypatch.setattr(settings, "opencode_api_key", "")
+    branch = await make_branch(db)
+    eq = await make_equipment(db, branch)
+    point = await make_point(db, eq)
+    finding = await make_finding(db, point)
+    alert = await make_alert(db, finding, branch, eq)
+
+    count = await narrate_new_alerts(db)
+
+    assert count == 1
+    await db.refresh(alert)
+    assert alert.explanation is not None
+    assert _is_hebrew(alert.explanation)
+    assert alert.recommended_action is not None
+    assert alert.narration_source == "template"
+
+
+@pytest.mark.asyncio
+async def test_narrate_new_alerts_fills_only_null_explanation_open_alerts(db, monkeypatch):
+    monkeypatch.setattr(settings, "opencode_api_key", "")
+    branch = await make_branch(db)
+    eq = await make_equipment(db, branch)
+
+    point1 = await make_point(db, eq, "vibration_rms")
+    finding1 = await make_finding(db, point1)
+    already_narrated = await make_alert(db, finding1, branch, eq, explanation="כבר נוסף הסבר")
+
+    point2 = await make_point(db, eq, "thd")
+    finding2 = await make_finding(
+        db, point2, details={"rule": "thd", "parameter": "thd", "value": 6, "threshold": 5}
+    )
+    to_narrate = await make_alert(db, finding2, branch, eq, explanation=None)
+
+    point3 = await make_point(db, eq, "panel_temp")
+    panel_details = {"rule": "panel_temp", "parameter": "panel_temp", "value": 65, "threshold": 60}
+    finding3 = await make_finding(db, point3, details=panel_details)
+    closed_null = await make_alert(
+        db, finding3, branch, eq, status=AlertStatus.CLOSED, explanation=None
+    )
+
+    count = await narrate_new_alerts(db)
+
+    assert count == 1
+    await db.refresh(already_narrated)
+    await db.refresh(to_narrate)
+    await db.refresh(closed_null)
+    assert already_narrated.explanation == "כבר נוסף הסבר"  # untouched
+    assert to_narrate.explanation is not None
+    assert closed_null.explanation is None  # status=open filter: never touched
+
+
+@pytest.mark.asyncio
+async def test_narrate_new_alerts_respects_limit_self_healing(db, monkeypatch):
+    monkeypatch.setattr(settings, "opencode_api_key", "")
+    branch = await make_branch(db)
+    eq = await make_equipment(db, branch)
+
+    vibration_details = {
+        "rule": "vibration_rms",
+        "parameter": "vibration_rms",
+        "value": 5.0,
+        "threshold": 4.5,
+    }
+    alerts = []
+    for i in range(3):
+        point = await make_point(db, eq, f"vibration_rms_{i}")
+        finding = await make_finding(db, point, details=dict(vibration_details))
+        alert = await make_alert(
+            db, finding, branch, eq, opened_at=BASE_NOW.replace(minute=i)
+        )
+        alerts.append(alert)
+
+    first_count = await narrate_new_alerts(db, limit=2)
+    assert first_count == 2
+
+    for a in alerts:
+        await db.refresh(a)
+    narrated = [a for a in alerts if a.explanation is not None]
+    untouched = [a for a in alerts if a.explanation is None]
+    assert len(narrated) == 2
+    assert len(untouched) == 1
+    # oldest-first: the two earliest-opened alerts are the ones narrated
+    assert alerts[0].explanation is not None
+    assert alerts[1].explanation is not None
+    assert alerts[2].explanation is None
+
+    # self-healing: a second call with no limit picks up the remainder
+    second_count = await narrate_new_alerts(db)
+    assert second_count == 1
+    await db.refresh(alerts[2])
+    assert alerts[2].explanation is not None
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_narrate_new_alerts_uses_llm_when_key_present_and_provider_succeeds(
+    db, opencode_settings
+):
+    respx.post(_CHAT_URL).mock(
+        return_value=_chat_response(
+            json.dumps({"explanation": "הסבר מה-LLM", "recommended_action": "פעולת LLM"})
+        )
+    )
+    branch = await make_branch(db)
+    eq = await make_equipment(db, branch)
+    point = await make_point(db, eq)
+    finding = await make_finding(db, point)
+    alert = await make_alert(db, finding, branch, eq)
+
+    count = await narrate_new_alerts(db)
+
+    assert count == 1
+    await db.refresh(alert)
+    assert alert.explanation == "הסבר מה-LLM"
+    assert alert.recommended_action == "פעולת LLM"
+    assert alert.narration_source == "llm"
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_narrate_new_alerts_falls_back_to_template_when_provider_returns_none(
+    db, opencode_settings
+):
+    respx.post(_CHAT_URL).mock(return_value=_chat_response("not json, twice"))
+    branch = await make_branch(db)
+    eq = await make_equipment(db, branch)
+    point = await make_point(db, eq)
+    finding = await make_finding(db, point)
+    alert = await make_alert(db, finding, branch, eq)
+
+    count = await narrate_new_alerts(db)
+
+    assert count == 1
+    await db.refresh(alert)
+    assert alert.explanation is not None
+    assert _is_hebrew(alert.explanation)
+    assert alert.narration_source == "template"
+
+
+@pytest.mark.asyncio
+async def test_narrate_new_alerts_provider_raising_still_gets_template_narration(db, monkeypatch):
+    """Documented policy (see app.llm.narrate module docstring): if the primary
+    provider raises instead of returning None, the exception is caught at the
+    call site and the alert still gets TemplateNarrator'd in the same pass —
+    it is not left NULL for the next cycle.
+    """
+    monkeypatch.setattr(settings, "opencode_api_key", "test-key")
+
+    class _RaisingProvider:
+        async def narrate(self, context):
+            raise RuntimeError("provider exploded")
+
+    monkeypatch.setattr("app.llm.narrate.OpenCodeProvider", _RaisingProvider)
+
+    branch = await make_branch(db)
+    eq = await make_equipment(db, branch)
+    point = await make_point(db, eq)
+    finding = await make_finding(db, point)
+    alert = await make_alert(db, finding, branch, eq)
+
+    count = await narrate_new_alerts(db)  # must not raise
+
+    assert count == 1
+    await db.refresh(alert)
+    assert alert.explanation is not None
+    assert _is_hebrew(alert.explanation)
+    assert alert.narration_source == "template"
+
+
+@pytest.mark.asyncio
+async def test_narrate_new_alerts_never_raises_when_wrapped_like_scheduler(db, monkeypatch):
+    """Mirrors main._narrate_safely's guarantee at the unit level."""
+    monkeypatch.setattr(settings, "opencode_api_key", "test-key")
+
+    class _RaisingProvider:
+        async def narrate(self, context):
+            raise RuntimeError("boom")
+
+    monkeypatch.setattr("app.llm.narrate.OpenCodeProvider", _RaisingProvider)
+    branch = await make_branch(db)
+    eq = await make_equipment(db, branch)
+    point = await make_point(db, eq)
+    finding = await make_finding(db, point)
+    await make_alert(db, finding, branch, eq)
+
+    try:
+        count = await narrate_new_alerts(db)
+    except Exception as exc:  # pragma: no cover - the assertion below is the real check
+        pytest.fail(f"narrate_new_alerts raised unexpectedly: {exc}")
+
+    assert count == 1
+
+
+@pytest.mark.asyncio
+async def test_narrate_new_alerts_returns_zero_when_nothing_to_narrate(db, monkeypatch):
+    monkeypatch.setattr(settings, "opencode_api_key", "")
+    count = await narrate_new_alerts(db)
+    assert count == 0
+
+
+@pytest.mark.asyncio
+async def test_narrate_new_alerts_alert_never_deleted_or_status_changed(db, monkeypatch):
+    """ADR 0002 boundary spot-check: narration only touches explanation/
+    recommended_action/narration_source — status, opened_at, etc. untouched."""
+    monkeypatch.setattr(settings, "opencode_api_key", "")
+    branch = await make_branch(db)
+    eq = await make_equipment(db, branch)
+    point = await make_point(db, eq)
+    finding = await make_finding(db, point)
+    alert = await make_alert(db, finding, branch, eq)
+    original_status = alert.status
+    original_opened_at = alert.opened_at
+
+    await narrate_new_alerts(db)
+
+    still_there = (await db.execute(select(Alert).where(Alert.id == alert.id))).scalar_one()
+    assert still_there.status == original_status
+    assert still_there.opened_at == original_opened_at

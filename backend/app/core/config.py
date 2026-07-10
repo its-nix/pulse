@@ -15,5 +15,12 @@ class Settings(BaseSettings):
     live_tick_seconds: float = 2.0
     forecast_minutes: int = 10
 
+    # LLM narration (Plan 5 Task 5, spec §4.5): OpenAI-compatible chat
+    # completions via OpenCode. Empty api key -> narration falls back to
+    # TemplateNarrator silently (demo must not require the key).
+    opencode_api_key: str = ""
+    opencode_base_url: str = "https://opencode.ai/zen/v1"
+    opencode_model: str = "opencode/big-pickle"
+
 
 settings = Settings()

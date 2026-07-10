@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from fastapi import FastAPI
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.auth import router as auth_router
 from app.api.branch_detail import router as branch_detail_router
@@ -19,6 +20,7 @@ from app.core.db import SessionLocal
 from app.engine.alerts import sync_alerts
 from app.engine.forecast import run_forecast
 from app.engine.rules import evaluate_tick
+from app.llm.narrate import narrate_new_alerts
 from app.simulator.tick import run_tick
 
 logger = logging.getLogger(__name__)
@@ -27,6 +29,20 @@ logger = logging.getLogger(__name__)
 def should_start_scheduler() -> bool:
     """Scheduler runs only outside tests and when the simulator is enabled."""
     return settings.simulator_enabled and os.environ.get("ENV", settings.env) != "test"
+
+
+async def _narrate_safely(db: AsyncSession) -> int:
+    """Wraps `narrate_new_alerts` so a slow/failing LLM call can never fail the
+    tick/forecast job (Plan 5 Task 5). Self-healing: any alert this call
+    misses (exception mid-batch, provider hang) still matches
+    `explanation IS NULL` and is picked up on the next tick/forecast cycle —
+    see `app.llm.narrate` module docstring.
+    """
+    try:
+        return await narrate_new_alerts(db)
+    except Exception:
+        logger.exception("alert narration failed")
+        return 0
 
 
 async def _run_tick_job() -> None:
@@ -47,9 +63,10 @@ async def _run_tick_job() -> None:
             rows = await run_tick(db, seed=settings.sim_seed, now=now)
             outcome = await evaluate_tick(db, now=now)
             alert_outcome = await sync_alerts(db, now=now)
+            narrated = await _narrate_safely(db)
         logger.info(
             "tick complete: %d rows written; rules opened=%d upgraded=%d closed=%d; "
-            "alerts opened=%d deduped=%d closed=%d",
+            "alerts opened=%d deduped=%d closed=%d; narrated=%d",
             rows,
             outcome.opened,
             outcome.upgraded,
@@ -57,6 +74,7 @@ async def _run_tick_job() -> None:
             alert_outcome.opened,
             alert_outcome.deduped,
             alert_outcome.closed,
+            narrated,
         )
     except Exception:
         logger.exception("fleet tick failed")
@@ -78,15 +96,17 @@ async def _run_forecast_job() -> None:
         async with SessionLocal() as db:
             outcome = await run_forecast(db, now=now)
             alert_outcome = await sync_alerts(db, now=now)
+            narrated = await _narrate_safely(db)
         logger.info(
             "forecast complete: opened=%d refreshed=%d closed=%d; "
-            "alerts opened=%d deduped=%d closed=%d",
+            "alerts opened=%d deduped=%d closed=%d; narrated=%d",
             outcome.opened,
             outcome.refreshed,
             outcome.closed,
             alert_outcome.opened,
             alert_outcome.deduped,
             alert_outcome.closed,
+            narrated,
         )
     except Exception:
         logger.exception("trend forecast failed")
