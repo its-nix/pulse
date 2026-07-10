@@ -27,21 +27,41 @@ than being left `NULL` for next cycle. Rationale: a raising provider is a
 bug in that provider, not a signal that narration should be deferred, and
 the whole point of the fallback is that alerts are never left unexplained
 longer than necessary when a deterministic, free alternative exists.
+
+Concurrency (bounded batch wall time): the up-to-`limit` primary-provider
+calls are issued concurrently via `asyncio.gather` under a semaphore capped
+at `_CONCURRENCY` (5), instead of sequentially — sequential calls could take
+up to `limit * 2 * 10s` in the worst case (each row up to two 10s-timeout
+HTTP round trips), stalling the scheduler tick for minutes. Bounding
+concurrency to 5 drops the worst case for the default `limit=20` to
+`ceil(20/5) * 2 * 10s = 80s`. `NarrationContext` objects carry no ORM state
+(see docstring above), so building the full list up front and gathering over
+it is safe; only the DB writes (`alert.explanation = ...` etc.) happen
+afterward, sequentially, back on the rows themselves.
 """
 
 from __future__ import annotations
+
+import asyncio
+import logging
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.llm.opencode import OpenCodeProvider
-from app.llm.provider import LLMProvider, NarrationContext, TemplateNarrator
+from app.llm.provider import LLMProvider, Narration, NarrationContext, TemplateNarrator
 from app.models.alert import Alert, AlertStatus
 from app.models.finding import Finding
 from app.models.fleet import Branch, Equipment
 
+logger = logging.getLogger(__name__)
+
 _DEFAULT_LIMIT = 20
+# Bounds worst-case wall time for a narration pass to ~4 sequential provider
+# round trips (20 rows / concurrency 5) instead of up to 20 sequential ones —
+# see module docstring "Concurrency" section below.
+_CONCURRENCY = 5
 
 
 async def narrate_new_alerts(db: AsyncSession, *, limit: int = _DEFAULT_LIMIT) -> int:
@@ -70,25 +90,44 @@ async def narrate_new_alerts(db: AsyncSession, *, limit: int = _DEFAULT_LIMIT) -
     template = TemplateNarrator()
     primary_is_template = isinstance(primary, TemplateNarrator)
 
-    count = 0
-    for alert, finding, equipment, branch in rows:
-        parameter = str((finding.details or {}).get("parameter", ""))
-        context = NarrationContext(
+    contexts = [
+        NarrationContext(
             alert_title=alert.title,
-            parameter=parameter,
+            parameter=str((finding.details or {}).get("parameter", "")),
             finding_kind=finding.kind.value,
             details=finding.details or {},
             equipment_label=equipment.label,
             equipment_kind=equipment.kind,
             branch_name=branch.name,
+            severity=alert.severity.value,
         )
+        for alert, finding, equipment, branch in rows
+    ]
 
+    semaphore = asyncio.Semaphore(_CONCURRENCY)
+
+    async def _call_primary(context: NarrationContext) -> Narration | None:
+        async with semaphore:
+            try:
+                return await primary.narrate(context)
+            except Exception:
+                return None
+
+    # Gather ONLY the provider calls (contexts are ORM-free) — DB writes below
+    # stay sequential, applied back onto the already-materialized rows.
+    primary_results = await asyncio.gather(*(_call_primary(context) for context in contexts))
+
+    count = 0
+    for (alert, _finding, _equipment, _branch), context, narration in zip(
+        rows, contexts, primary_results, strict=True
+    ):
         source = "template" if primary_is_template else "llm"
-        try:
-            narration = await primary.narrate(context)
-        except Exception:
-            narration = None
         if narration is None:
+            if not primary_is_template:
+                logger.warning(
+                    "Narration provider returned no result for alert %s; falling back to template",
+                    alert.id,
+                )
             narration = await template.narrate(context)
             source = "template"
 

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
+import time
 from datetime import UTC, datetime
 from uuid import uuid4
 
@@ -29,7 +31,10 @@ def _is_hebrew(text: str) -> bool:
 
 
 def _context(
-    parameter: str, finding_kind: str = "rule", details: dict | None = None
+    parameter: str,
+    finding_kind: str = "rule",
+    details: dict | None = None,
+    severity: str = "warning",
 ) -> NarrationContext:
     return NarrationContext(
         alert_title="כותרת בדיקה",
@@ -39,6 +44,7 @@ def _context(
         equipment_label="ציוד 1",
         equipment_kind="compressor",
         branch_name="סניף 1",
+        severity=severity,
     )
 
 
@@ -112,7 +118,6 @@ RULE_FAMILY_CASES = [
         "70",
         "65",
     ),
-    ("flood", {"rule": "flood", "parameter": "flood", "value": 1, "threshold": 0}, "1", "0"),
     (
         "comms_temp",
         {"rule": "comms_temp", "parameter": "comms_temp", "value": 29, "threshold": 27},
@@ -162,6 +167,140 @@ async def test_template_narrator_unknown_parameter_generic_fallback():
     assert "2" in result["explanation"]
     assert _is_hebrew(result["explanation"])
     assert _is_hebrew(result["recommended_action"])
+
+
+# --- Severity-aware threshold wording (review Important finding #1) --------
+
+
+@pytest.mark.asyncio
+async def test_template_narrator_critical_severity_uses_critical_wording():
+    narrator = TemplateNarrator()
+    details = {
+        "rule": "vibration_rms",
+        "parameter": "vibration_rms",
+        "value": 8.0,
+        "threshold": 7.1,
+    }
+    result = await narrator.narrate(_context("vibration_rms", "rule", details, severity="critical"))
+
+    assert "הסף הקריטי" in result["explanation"]
+    assert "סף האזהרה" not in result["explanation"]
+
+
+@pytest.mark.asyncio
+async def test_template_narrator_warning_severity_uses_warning_wording():
+    narrator = TemplateNarrator()
+    details = {
+        "rule": "vibration_rms",
+        "parameter": "vibration_rms",
+        "value": 5.2,
+        "threshold": 4.5,
+    }
+    result = await narrator.narrate(_context("vibration_rms", "rule", details, severity="warning"))
+
+    assert "סף האזהרה" in result["explanation"]
+    assert "הסף הקריטי" not in result["explanation"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "parameter,details",
+    [
+        (
+            "phase_load_l1",
+            {"rule": "phase_load_l1", "parameter": "phase_load_l1", "value": 92, "threshold": 90},
+        ),
+        ("thd", {"rule": "thd", "parameter": "thd", "value": 9, "threshold": 8}),
+        (
+            "panel_temp",
+            {"rule": "panel_temp", "parameter": "panel_temp", "value": 80, "threshold": 75},
+        ),
+        (
+            "ups_impedance",
+            {"rule": "ups_impedance", "parameter": "ups_impedance", "value": 10, "threshold": 9.8},
+        ),
+        (
+            "ups_battery_temp",
+            {
+                "rule": "ups_battery_temp",
+                "parameter": "ups_battery_temp",
+                "value": 40,
+                "threshold": 38,
+            },
+        ),
+        (
+            "comms_humidity",
+            {"rule": "comms_humidity", "parameter": "comms_humidity", "value": 80, "threshold": 75},
+        ),
+        (
+            "comms_temp",
+            {"rule": "comms_temp", "parameter": "comms_temp", "value": 32, "threshold": 30},
+        ),
+    ],
+)
+async def test_template_narrator_dual_tier_families_severity_wording(parameter, details):
+    narrator = TemplateNarrator()
+
+    critical = await narrator.narrate(_context(parameter, "rule", details, severity="critical"))
+    warning = await narrator.narrate(_context(parameter, "rule", details, severity="warning"))
+
+    assert "הסף הקריטי" in critical["explanation"]
+    assert "סף האזהרה" not in critical["explanation"]
+    assert "סף האזהרה" in warning["explanation"]
+    assert "הסף הקריטי" not in warning["explanation"]
+
+
+# --- Flood: boolean sensor, no threshold-crossing wording (review finding) --
+
+
+@pytest.mark.asyncio
+async def test_template_narrator_flood_has_no_threshold_wording():
+    narrator = TemplateNarrator()
+    details = {"rule": "flood", "parameter": "flood", "value": 1, "threshold": 0}
+    result = await narrator.narrate(_context("flood", "rule", details, severity="critical"))
+
+    assert "סף" not in result["explanation"]
+    assert _is_hebrew(result["explanation"])
+    assert result["recommended_action"]
+    assert _is_hebrew(result["recommended_action"])
+
+
+# --- hvac_runtime: "שעה אחת" grammar, not "1 שעות" (review Minor finding #2) -
+
+
+@pytest.mark.asyncio
+async def test_template_narrator_hvac_runtime_one_hour_singular_grammar():
+    narrator = TemplateNarrator()
+    details = {
+        "rule": "off_hours_hvac",
+        "parameter": "hvac_runtime",
+        "value": 1,
+        "threshold": 1,
+        "accumulated_h": 1.0,
+        "day": "2026-07-08",
+    }
+    result = await narrator.narrate(_context("hvac_runtime", "rule", details, severity="info"))
+
+    assert "שעה אחת" in result["explanation"]
+    assert "1 שעות" not in result["explanation"]
+
+
+@pytest.mark.asyncio
+async def test_template_narrator_hvac_runtime_plural_hours_grammar():
+    narrator = TemplateNarrator()
+    details = {
+        "rule": "off_hours_hvac",
+        "parameter": "hvac_runtime",
+        "value": 1,
+        "threshold": 1,
+        "accumulated_h": 2.5,
+        "day": "2026-07-08",
+    }
+    result = await narrator.narrate(_context("hvac_runtime", "rule", details, severity="info"))
+
+    assert "2.5 שעות" in result["explanation"]
+    assert "שעה אחת" in result["explanation"]  # the threshold (1) is still singular
+    assert "1 שעות" not in result["explanation"]
 
 
 # --- TemplateNarrator: trend case includes ETA + confidence -----------------
@@ -642,3 +781,61 @@ async def test_narrate_new_alerts_alert_never_deleted_or_status_changed(db, monk
     still_there = (await db.execute(select(Alert).where(Alert.id == alert.id))).scalar_one()
     assert still_there.status == original_status
     assert still_there.opened_at == original_opened_at
+
+
+# --- Bounded batch concurrency (review Minor finding #3) --------------------
+
+
+@pytest.mark.asyncio
+async def test_narrate_new_alerts_bounds_provider_concurrency(db, monkeypatch):
+    """Up to `limit=20` sequential provider calls (each up to ~20s worst-case,
+    10s timeout + one retry) could stall a scheduler tick for minutes. Provider
+    calls now run concurrently under a semaphore capped at 5, so 20 alerts
+    against a provider that sleeps 0.1s per call should finish in roughly
+    ceil(20/5) * 0.1s = 0.4s, never anywhere near 20 * 0.1s = 2.0s, and never
+    more than 5 calls should be in flight at once.
+    """
+    monkeypatch.setattr(settings, "opencode_api_key", "test-key")
+
+    state = {"current": 0, "max_seen": 0}
+
+    class _SlowStubProvider:
+        async def narrate(self, context):
+            state["current"] += 1
+            state["max_seen"] = max(state["max_seen"], state["current"])
+            await asyncio.sleep(0.1)
+            state["current"] -= 1
+            return {"explanation": "הסבר עברי", "recommended_action": "פעולה מומלצת"}
+
+    monkeypatch.setattr("app.llm.narrate.OpenCodeProvider", _SlowStubProvider)
+
+    branch = await make_branch(db)
+    eq = await make_equipment(db, branch)
+    alerts = []
+    for i in range(20):
+        point = await make_point(db, eq, f"vibration_rms_{i}")
+        finding = await make_finding(
+            db,
+            point,
+            details={
+                "rule": "vibration_rms",
+                "parameter": "vibration_rms",
+                "value": 5.0,
+                "threshold": 4.5,
+            },
+        )
+        alert = await make_alert(db, finding, branch, eq, opened_at=BASE_NOW.replace(second=i))
+        alerts.append(alert)
+
+    start = time.monotonic()
+    count = await narrate_new_alerts(db, limit=20)
+    elapsed = time.monotonic() - start
+
+    assert count == 20
+    assert elapsed < 1.5 * (20 / 5) * 0.1 + 0.5
+    assert state["max_seen"] <= 5
+
+    for a in alerts:
+        await db.refresh(a)
+        assert a.explanation == "הסבר עברי"
+        assert a.narration_source == "llm"

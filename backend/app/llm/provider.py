@@ -45,6 +45,12 @@ class NarrationContext:
     optional `"spread"` (phase_imbalance) or `"accumulated_h"`
     (hvac_runtime); trend findings carry
     `{"rule":"trend","parameter","slope_per_hour","eta_iso","confidence","threshold"}`).
+
+    `severity` is the *Alert's* mapped severity (`"critical"|"warning"|
+    "info"`, see `app.engine.alerts._map_severity`) — not the raw Finding
+    severity — so rule templates can pick the correct threshold wording
+    ("הסף הקריטי" vs "סף האזהרה") for dual-tier families without
+    re-deriving the mapping here.
     """
 
     alert_title: str
@@ -54,6 +60,7 @@ class NarrationContext:
     equipment_label: str = ""
     equipment_kind: str = ""
     branch_name: str = ""
+    severity: str = "warning"  # "critical" | "warning" | "info"
 
 
 class LLMProvider(Protocol):
@@ -73,7 +80,7 @@ class _Family:
 _FAMILIES: dict[str, _Family] = {
     "vibration_rms": _Family(
         rule_explanation=(
-            "נמדדו רעידות של {value} מ״מ/שנייה ב{equipment_label}, מעל סף האזהרה של "
+            "נמדדו רעידות של {value} מ״מ/שנייה ב{equipment_label}, מעל {threshold_label} של "
             "{threshold} מ״מ/שנייה. חריגה זו עשויה להצביע על שחיקת מיסבים או חוסר "
             "איזון מכני ומחייבת מעקב."
         ),
@@ -86,7 +93,7 @@ _FAMILIES: dict[str, _Family] = {
     ),
     "phase_load": _Family(
         rule_explanation=(
-            "נמדד עומס פאזה של {value}% ב{equipment_label}, מעל סף האזהרה של "
+            "נמדד עומס פאזה של {value}% ב{equipment_label}, מעל {threshold_label} של "
             "{threshold}%. עומס מתמשך עלול לגרום להתחממות יתר ולנזק לציוד החשמלי."
         ),
         trend_explanation=(
@@ -98,8 +105,8 @@ _FAMILIES: dict[str, _Family] = {
     ),
     "phase_imbalance": _Family(
         rule_explanation=(
-            "זוהה חוסר איזון של {value}% בין הפאזות ב{equipment_label}, מעל סף "
-            "האזהרה של {threshold}%. חוסר איזון ממושך עלול לגרום לעומס לא אחיד "
+            "זוהה חוסר איזון של {value}% בין הפאזות ב{equipment_label}, מעל "
+            "{threshold_label} של {threshold}%. חוסר איזון ממושך עלול לגרום לעומס לא אחיד "
             "ולנזק לציוד."
         ),
         trend_explanation=(
@@ -111,8 +118,8 @@ _FAMILIES: dict[str, _Family] = {
     ),
     "thd": _Family(
         rule_explanation=(
-            "נמדדה עיוות הרמוני (THD) של {value}% ב{equipment_label}, מעל סף "
-            "האזהרה של {threshold}%. עיוות הרמוני גבוה עלול לפגוע בציוד רגיש "
+            "נמדדה עיוות הרמוני (THD) של {value}% ב{equipment_label}, מעל "
+            "{threshold_label} של {threshold}%. עיוות הרמוני גבוה עלול לפגוע בציוד רגיש "
             "ולהעלות צריכת אנרגיה."
         ),
         trend_explanation=(
@@ -124,8 +131,8 @@ _FAMILIES: dict[str, _Family] = {
     ),
     "panel_temp": _Family(
         rule_explanation=(
-            "נמדדה טמפרטורה של {value}°C בלוח החשמל ב{equipment_label}, מעל סף "
-            "האזהרה של {threshold}°C. טמפרטורה גבוהה עלולה להצביע על עומס יתר או "
+            "נמדדה טמפרטורה של {value}°C בלוח החשמל ב{equipment_label}, מעל "
+            "{threshold_label} של {threshold}°C. טמפרטורה גבוהה עלולה להצביע על עומס יתר או "
             "תקלת קירור."
         ),
         trend_explanation=(
@@ -137,7 +144,7 @@ _FAMILIES: dict[str, _Family] = {
     ),
     "ups_impedance": _Family(
         rule_explanation=(
-            "נמדדה עכבת סוללות UPS של {value} ב{equipment_label}, מעל סף האזהרה "
+            "נמדדה עכבת סוללות UPS של {value} ב{equipment_label}, מעל {threshold_label} "
             "של {threshold} (ביחס לבסיס המדידה). עלייה בעכבה מעידה על הידרדרות "
             "סוללות."
         ),
@@ -150,8 +157,8 @@ _FAMILIES: dict[str, _Family] = {
     ),
     "ups_battery_temp": _Family(
         rule_explanation=(
-            "נמדדה טמפרטורת סוללות UPS של {value}°C ב{equipment_label}, מעל סף "
-            "האזהרה של {threshold}°C. חום חריג מקצר את חיי הסוללות ומגביר סיכון "
+            "נמדדה טמפרטורת סוללות UPS של {value}°C ב{equipment_label}, מעל "
+            "{threshold_label} של {threshold}°C. חום חריג מקצר את חיי הסוללות ומגביר סיכון "
             "לתקלה."
         ),
         trend_explanation=(
@@ -163,8 +170,8 @@ _FAMILIES: dict[str, _Family] = {
     ),
     "comms_humidity": _Family(
         rule_explanation=(
-            "נמדדה לחות של {value}% בחדר התקשורת ב{equipment_label}, מעל סף "
-            "האזהרה של {threshold}%. לחות גבוהה מסכנת ציוד תקשורת רגיש."
+            "נמדדה לחות של {value}% בחדר התקשורת ב{equipment_label}, מעל "
+            "{threshold_label} של {threshold}%. לחות גבוהה מסכנת ציוד תקשורת רגיש."
         ),
         trend_explanation=(
             "לפי המגמה שזוהתה ב{equipment_label}, רמת הלחות בחדר התקשורת צפויה "
@@ -174,10 +181,13 @@ _FAMILIES: dict[str, _Family] = {
         recommended_action="מומלץ לבדוק את מערכת המיזוג/הייבוש בחדר התקשורת.",
     ),
     "flood": _Family(
+        # Boolean-style sensor (see app.engine.rules._evaluate_flood): flood
+        # only ever fires CRITICAL, with no warning tier, so the explanation
+        # deliberately avoids threshold-crossing language altogether instead
+        # of naming a "warning threshold" that doesn't exist for this rule.
         rule_explanation=(
-            "זוהתה נוכחות נוזלים בחדר התקשורת ב{equipment_label} (חיישן ההצפה "
-            "נרשם בערך {value}, מעל סף האזהרה של {threshold}). מדובר באירוע חמור "
-            "המסכן ציוד קריטי."
+            "זוהתה נוכחות נוזלים בחיישן ההצפה בחדר התקשורת ב{equipment_label}. "
+            "מדובר באירוע חמור המסכן ציוד קריטי ומחייב טיפול מיידי."
         ),
         trend_explanation=(
             "זוהתה מגמת עלייה בחיישן ההצפה ב{equipment_label}, הצפויה לחצות את "
@@ -188,8 +198,8 @@ _FAMILIES: dict[str, _Family] = {
     ),
     "comms_temp": _Family(
         rule_explanation=(
-            "נמדדה טמפרטורה של {value}°C בחדר התקשורת ב{equipment_label}, מעל סף "
-            "האזהרה של {threshold}°C. חום חריג מסכן ציוד תקשורת רגיש."
+            "נמדדה טמפרטורה של {value}°C בחדר התקשורת ב{equipment_label}, מעל "
+            "{threshold_label} של {threshold}°C. חום חריג מסכן ציוד תקשורת רגיש."
         ),
         trend_explanation=(
             "לפי המגמה שזוהתה ב{equipment_label}, הטמפרטורה בחדר התקשורת צפויה "
@@ -200,13 +210,13 @@ _FAMILIES: dict[str, _Family] = {
     ),
     "hvac_runtime": _Family(
         rule_explanation=(
-            "מיזוג האוויר ב{equipment_label} פעל {value} שעות מחוץ לשעות הפעילות "
-            "הרגילות, מעל הסף של {threshold} שעות ליום. הפעלה ממושכת מחוץ לשעות "
+            "מיזוג האוויר ב{equipment_label} פעל {value_hours} מחוץ לשעות הפעילות "
+            "הרגילות, מעל הסף של {threshold_hours} ליום. הפעלה ממושכת מחוץ לשעות "
             "הפעילות מבזבזת אנרגיה שלא לצורך."
         ),
         trend_explanation=(
             "לפי המגמה שזוהתה ב{equipment_label}, שעות הפעילות החריגות של המיזוג "
-            "צפויות לחצות את הסף של {threshold} שעות ליום בסביבות {eta_date}, "
+            "צפויות לחצות את הסף של {threshold_hours} ליום בסביבות {eta_date}, "
             "ברמת ביטחון של {confidence_pct}%."
         ),
         recommended_action=(
@@ -217,8 +227,8 @@ _FAMILIES: dict[str, _Family] = {
 
 _GENERIC_FAMILY = _Family(
     rule_explanation=(
-        "נמדד ערך של {value} עבור {parameter} ב{equipment_label}, מעל סף האזהרה "
-        "של {threshold}. החריגה מחייבת בדיקה ומעקב."
+        "נמדד ערך של {value} עבור {parameter} ב{equipment_label}, מעל "
+        "{threshold_label} של {threshold}. החריגה מחייבת בדיקה ומעקב."
     ),
     trend_explanation=(
         "לפי המגמה שזוהתה ב{equipment_label} עבור {parameter}, הערך צפוי לחצות "
@@ -273,6 +283,29 @@ def _format_il_date(eta_iso: Any) -> str:
     return dt.astimezone(IL_TZ).strftime("%d/%m/%Y")
 
 
+def _threshold_label(severity: str) -> str:
+    """Dual-tier rule wording: the *crossed* threshold's label, by Alert severity.
+
+    `app.engine.rules`' `make_details` always stores the crossed tier's
+    threshold value (critical when the finding is CRITICAL, warning
+    otherwise — see `_apply_crossing`/`_evaluate_simple`/`_evaluate_ups_impedance`),
+    so the label must agree: "הסף הקריטי" for critical, "סף האזהרה"
+    otherwise (warning/info — info-only families don't reference this label).
+    """
+    return "הסף הקריטי" if severity == "critical" else "סף האזהרה"
+
+
+def _hours_phrase(value: Any) -> str:
+    """Hebrew-correct hour count: "שעה אחת" for exactly 1, else "{n} שעות"."""
+    try:
+        f = float(value)
+    except (TypeError, ValueError):
+        return f"{value} שעות"
+    if f == 1:
+        return "שעה אחת"
+    return f"{_num(f)} שעות"
+
+
 class TemplateNarrator:
     """Deterministic Hebrew narrator: the LLM-independent fallback (spec §4.5)."""
 
@@ -281,8 +314,10 @@ class TemplateNarrator:
         details = context.details
 
         value_key = _VALUE_KEYS.get(_family_key(context), "value")
-        value = _num(details.get(value_key, details.get("value", 0)))
-        threshold = _num(details.get("threshold", 0))
+        value_raw = details.get(value_key, details.get("value", 0))
+        threshold_raw = details.get("threshold", 0)
+        value = _num(value_raw)
+        threshold = _num(threshold_raw)
         eta_date = _format_il_date(details.get("eta_iso"))
         confidence_pct = round(float(details.get("confidence", 0)) * 100)
 
@@ -296,5 +331,8 @@ class TemplateNarrator:
             parameter=context.parameter,
             eta_date=eta_date,
             confidence_pct=confidence_pct,
+            threshold_label=_threshold_label(context.severity),
+            value_hours=_hours_phrase(value_raw),
+            threshold_hours=_hours_phrase(threshold_raw),
         )
         return Narration(explanation=explanation, recommended_action=family.recommended_action)

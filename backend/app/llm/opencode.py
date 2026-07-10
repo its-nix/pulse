@@ -34,10 +34,20 @@ _RETRY_NUDGE = "\n\nהחזר JSON תקין בלבד, בפורמט המבוקש, 
 _SYSTEM_PROMPT = (
     "אתה עוזר תחזוקה מונעת (PdM) עבור רשת סניפים בישראל. בהינתן פרטי התראה, "
     "כתוב הסבר בעברית בן 2-3 משפטים: מה נמדד, מהי החריגה מהסף, וההסתברות/טווח "
-    "הזמן הצפוי (אם רלוונטי) — ופעולה מומלצת אחת, קצרה וברורה. "
+    "הזמן הצפוי (אם רלוונטי) — ופעולה מומלצת אחת, קצרה וברורה. חשוב: התאם את "
+    "ניסוח הסף לחומרת ההתראה בדיוק כפי שצוינה (\"קריטי\" מול \"אזהרה\") — אל "
+    "תכתוב \"סף אזהרה\" עבור התראה קריטית ולהיפך. אם ההתראה מבוססת על חיישן "
+    "בוליאני (כגון חיישן הצפה) אל תשתמש בניסוח של חציית סף מספרי. "
     "החזר אך ורק JSON תקין בפורמט הבא, ללא טקסט נוסף ולא markdown: "
     '{"explanation": "...", "recommended_action": "..."}'
 )
+
+
+_SEVERITY_HE = {"critical": "קריטי", "warning": "אזהרה", "info": "מידע"}
+
+
+def _severity_label(severity: str) -> str:
+    return _SEVERITY_HE.get(severity, severity)
 
 
 def _build_user_prompt(context: NarrationContext) -> str:
@@ -47,6 +57,7 @@ def _build_user_prompt(context: NarrationContext) -> str:
         f"ציוד: {context.equipment_label} ({context.equipment_kind})\n"
         f"פרמטר: {context.parameter}\n"
         f"סוג ממצא: {context.finding_kind}\n"
+        f"חומרת ההתראה: {_severity_label(context.severity)}\n"
         f"פרטים: {json.dumps(context.details, ensure_ascii=False)}"
     )
 
