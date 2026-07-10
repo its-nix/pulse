@@ -6,9 +6,13 @@
 next tick (recorded mandate). It does two independent passes over the same session:
 
   1. **Auto-close**: every OPEN Alert whose Finding has since closed is closed too
-     (status, closed_at) — narration (`explanation`/`recommended_action`) is left
-     untouched. Off-hours INFO findings never close (Task 2 constraint), so their
-     Alerts simply never reach this branch; there is no separate aging-out path.
+     (status, closed_at, closed_reason="auto") — narration
+     (`explanation`/`recommended_action`) is left untouched. Off-hours INFO
+     findings are never closed by hysteresis (Task 2 constraint) — their exit
+     path is `app.engine.rules.close_stale_info_findings` (Plan 6 mandate:
+     Israel-day rollover), called from the maintenance job; once that closes
+     the Finding, this same auto-close branch closes the Alert on the next
+     `sync_alerts` call like any other hysteresis close.
   2. **Materialize new alerts**: every open Finding with no Alert row yet (the
      `finding_id` FK is unique, so "has an Alert" and "already processed" are the
      same fact — this makes the pass naturally idempotent across calls) becomes
@@ -19,7 +23,7 @@ next tick (recorded mandate). It does two independent passes over the same sessi
      see `title_for`/the alert-creation site below for the exact hook.
 
 Dedup materialization strategy (PRD §6.2, binding controller decision — do not
-redesign without discussion): "same equipment + same parameter + same mapped
+redesign without discussion): "same equipment + same rule + same mapped
 severity within 1h -> increment repeat_count, refresh last_seen_at, no new
 alert" is implemented WITHOUT a schema change and WITHOUT mutating the
 producer's Finding row. Every alertable finding still gets exactly one Alert
@@ -27,32 +31,72 @@ row (preserving the `finding_id` unique-FK invariant and making "does this
 finding already have an alert" a single indexed lookup) — but when a
 same-key OPEN alert already exists and is fresh (`last_seen_at` within the
 1h window), the *new* finding's Alert is born already `status=CLOSED`,
-`closed_at=now`, with `repeat_count=1` and the dedup target's title, while the
-dedup *target* alert's `repeat_count` is incremented and `last_seen_at` is set
-to `now` explicitly — the column has no DB-side `onupdate` (Plan 5
-final review F1: an `onupdate=func.now()` used to live here and silently
-bumped `last_seen_at` on ANY update to the row, e.g. an unrelated ack,
-feeding `app.notify.engine`'s re-notify predicate and causing a full
-re-notification storm on ack; removed, so every writer of this column —
-including this one — must set it explicitly, non-magically).
+`closed_at=now`, `closed_reason="dedup"`, with `repeat_count=1` and the
+dedup target's title, while the dedup *target* alert's `repeat_count` is
+incremented and `last_seen_at` is set to `now` explicitly — the column has
+no DB-side `onupdate` (Plan 5 final review F1: an `onupdate=func.now()` used
+to live here and silently bumped `last_seen_at` on ANY update to the row,
+e.g. an unrelated ack, feeding `app.notify.engine`'s re-notify predicate and
+causing a full re-notification storm on ack; removed, so every writer of
+this column — including this one — must set it explicitly, non-magically).
 Every alert-list query elsewhere filters `status=open`, so born-closed
 rows are invisible to end users while remaining audit-visible and idempotent.
+
+**Dedup key is `details["rule"]` (Plan 6 mandate, not `details["parameter"]`)**:
+`phase_imbalance` findings deliberately carry `details["parameter"] =
+"phase_load_l1"` (the l1 point they're attached to — see `app.engine.rules`
+module docstring) while their `details["rule"]` is `"phase_imbalance"`.
+Keying dedup on `parameter` used to fold a phase-imbalance finding and a
+plain l1-overload finding into one alert even though they are two distinct
+electrical conditions that can co-occur (Plan 5 final review Important #3).
+Rekeying on `rule` fixes that: `phase_imbalance` and `phase_load_l1` no
+longer dedup with each other, and — since a trend finding always carries
+`details["rule"] == "trend"` regardless of its `parameter` — a trend finding
+no longer dedups with a plain rule finding on the *same* parameter either
+(e.g. a `vibration_rms` trend and a `vibration_rms` threshold-crossing rule
+finding on the same equipment now coexist as two separate alerts instead of
+folding into one). Both are intentional behavior changes: the colliding
+conditions are real, independent signals and deserve independent alerts.
+
+Ack semantics vs dedup/revival (Plan 5 final review mandate 3): neither the
+dedup-refresh path above nor `_revive_born_closed_sibling` below ever
+touches `acknowledged_at` — only the ack endpoint
+(`app.api.alerts.ack_alert`) writes it. So acknowledging an alert is
+"sticky" across recurrences: a dedup hit on an already-acked alert bumps
+`repeat_count`/`last_seen_at` but leaves `acknowledged_at` (and therefore
+`app.notify.engine.escalate_overdue`'s `acknowledged_at IS NULL` guard)
+untouched — a recurrence never silently re-arms escalation for an alert a
+human already acknowledged. A revived alert similarly keeps whatever
+`acknowledged_at` it already had (`None` in the ordinary case, since
+born-closed rows are invisible to `filter=open`; see `_revive_born_closed_sibling`).
 
 Revival of orphaned dedup siblings: because a born-closed Alert permanently
 owns its Finding's row (unique `finding_id` FK — it can never be
 re-materialized), a dedup *target* closing while a born-closed sibling's
 Finding is still open would otherwise leave that key with zero open alerts
 for an active condition (e.g. a rule finding and a trend finding colliding on
-the same equipment/parameter — an expected steady-state co-occurrence, not a
+the same equipment/rule — an expected steady-state co-occurrence, not a
 rare edge case; see task-4 review). `_auto_close` guards against this: right
 after closing an alert, it looks for the most recent CLOSED sibling alert on
-the same dedup key (equipment, parameter, mapped severity) whose own Finding
-is still open — "CLOSED alert + OPEN finding" is precisely the born-closed
-signature, since a normally-auto-closed alert always has a CLOSED finding —
-and revives it: `status=open`, `closed_at=None`, `last_seen_at=now`, keeping
-its original `opened_at` and `repeat_count`. This is audited as `alert_opened`
-with `revived=True` and counted in `AlertSyncOutcome.revived` (kept separate
-from `opened` so `opened` stays "freshly materialized from a Finding").
+the same dedup key (equipment, rule, mapped severity) **whose `closed_reason`
+is `"dedup"`** and whose own Finding is still open, and revives it:
+`status=open`, `closed_at=None`, `closed_reason=None`, `last_seen_at=now`,
+keeping its original `opened_at`, `repeat_count` and `acknowledged_at`. Prior
+to Plan 6 the revival signature was "CLOSED alert + OPEN finding" — which a
+manually-closed alert (Plan 6 Task 3's `closed_reason="work_order"`) could
+also match, wrongly reviving a work-order closure the moment its finding
+happened to still be open; keying on the explicit `closed_reason="dedup"`
+flag instead makes the signature unambiguous (Plan 5 final review mandate 1
+/ Plan 6 mandate 2). Revival also recomputes `title`/`severity` from the
+revived alert's **own** Finding (`title_for` / `_map_severity`) rather than
+leaving the dedup target's leftover values — the born-closed row is created
+with the target's title (harmless while invisible to `filter=open`), but a
+revived alert is user-visible again and must describe its own condition, not
+the alert that happened to absorb it (Plan 5 final review Important #3 "title
+corruption"; a revived trend sibling must keep its "תחזית: " prefix). This is
+audited as `alert_opened` with `revived=True` and counted in
+`AlertSyncOutcome.revived` (kept separate from `opened` so `opened` stays
+"freshly materialized from a Finding").
 """
 
 from __future__ import annotations
@@ -142,37 +186,46 @@ async def _revive_born_closed_sibling(
     *,
     equipment_id: int,
     severity: AlertSeverity,
-    parameter: str,
+    rule: str,
     now: datetime,
     outcome: AlertSyncOutcome,
 ) -> None:
     """Revive the most recent born-closed dedup sibling on this key, if one exists.
 
-    "Born-closed dedup artifact" == CLOSED alert whose own Finding is still
-    OPEN — a normally-auto-closed alert always has a CLOSED finding, so this
-    is an unambiguous signature. See module docstring "Revival" section.
+    Signature is `closed_reason == "dedup"` + own Finding still OPEN (Plan 6
+    mandate — replaces the old "CLOSED alert + OPEN finding" signature, which
+    a manually-closed alert, e.g. Task 3's `closed_reason="work_order"`,
+    could also match). Recomputes `title`/`severity` from the sibling's own
+    Finding rather than leaving the dedup target's leftover values (Plan 5
+    final review Important #3 "title corruption" — see module docstring).
     """
-    if not parameter:
+    if not rule:
         return
     stmt = (
-        select(Alert)
+        select(Alert, Finding)
         .join(Finding, Alert.finding_id == Finding.id)
         .where(
             Alert.equipment_id == equipment_id,
             Alert.severity == severity,
             Alert.status == AlertStatus.CLOSED,
+            Alert.closed_reason == "dedup",
             Finding.closed_at.is_(None),
-            Finding.details["parameter"].astext == parameter,
+            Finding.details["rule"].astext == rule,
         )
         .order_by(Alert.last_seen_at.desc())
         .limit(1)
     )
-    sibling = (await db.execute(stmt)).scalars().first()
-    if sibling is None:
+    row = (await db.execute(stmt)).first()
+    if row is None:
         return
+    sibling, sibling_finding = row
+    sibling_parameter = str((sibling_finding.details or {}).get("parameter", ""))
     sibling.status = AlertStatus.OPEN
     sibling.closed_at = None
+    sibling.closed_reason = None
     sibling.last_seen_at = now
+    sibling.title = title_for(sibling_finding, sibling_parameter)
+    sibling.severity = _map_severity(sibling_finding.severity)
     outcome.revived += 1
     _audit(db, "alert_opened", alert_id=sibling.id, finding_id=sibling.finding_id, revived=True)
 
@@ -181,7 +234,7 @@ async def _auto_close(db: AsyncSession, now: datetime, outcome: AlertSyncOutcome
     """Close every OPEN Alert whose Finding has since closed; narration untouched.
 
     After closing, check for an orphaned born-closed dedup sibling on the same
-    key (equipment, parameter, mapped severity) whose Finding is still open,
+    key (equipment, rule, mapped severity) whose Finding is still open,
     and revive it — otherwise an active condition could end up with zero open
     alerts (see module docstring "Revival" section).
     """
@@ -194,15 +247,16 @@ async def _auto_close(db: AsyncSession, now: datetime, outcome: AlertSyncOutcome
     for alert, finding in rows:
         alert.status = AlertStatus.CLOSED
         alert.closed_at = now
+        alert.closed_reason = "auto"
         outcome.closed += 1
         _audit(db, "alert_closed", alert_id=alert.id, finding_id=alert.finding_id)
 
-        parameter = str((finding.details or {}).get("parameter", ""))
+        rule = str((finding.details or {}).get("rule", ""))
         await _revive_born_closed_sibling(
             db,
             equipment_id=alert.equipment_id,
             severity=alert.severity,
-            parameter=parameter,
+            rule=rule,
             now=now,
             outcome=outcome,
         )
@@ -212,16 +266,18 @@ async def _find_dedup_target(
     db: AsyncSession,
     *,
     equipment_id: int,
-    parameter: str,
+    rule: str,
     severity: AlertSeverity,
     now: datetime,
 ) -> Alert | None:
-    """Most-recent OPEN alert on the same (equipment, parameter, mapped severity) key.
+    """Most-recent OPEN alert on the same (equipment, rule, mapped severity) key.
 
-    `parameter` is matched via the *target* alert's own Finding.details, so the
-    generic `Alert` table need not carry a `parameter` column.
+    `rule` is matched via the *target* alert's own Finding.details, so the
+    generic `Alert` table need not carry a `rule`/`parameter` column. Keyed
+    on `details["rule"]`, not `details["parameter"]` (Plan 6 mandate — see
+    module docstring "Dedup key is details[rule]").
     """
-    if not parameter:
+    if not rule:
         return None
     window_start = now - _DEDUP_WINDOW
     stmt = (
@@ -232,7 +288,7 @@ async def _find_dedup_target(
             Alert.severity == severity,
             Alert.status == AlertStatus.OPEN,
             Alert.last_seen_at >= window_start,
-            Finding.details["parameter"].astext == parameter,
+            Finding.details["rule"].astext == rule,
         )
         .order_by(Alert.last_seen_at.desc())
         .limit(1)
@@ -256,10 +312,12 @@ async def _materialize_new_alerts(
 
     for finding, equipment_id, branch_id in rows:
         severity = _map_severity(finding.severity)
-        parameter = str((finding.details or {}).get("parameter", ""))
+        details = finding.details or {}
+        parameter = str(details.get("parameter", ""))
+        rule = str(details.get("rule", ""))
 
         dedup_target = await _find_dedup_target(
-            db, equipment_id=equipment_id, parameter=parameter, severity=severity, now=now
+            db, equipment_id=equipment_id, rule=rule, severity=severity, now=now
         )
         if dedup_target is not None:
             dedup_target.repeat_count += 1
@@ -278,6 +336,7 @@ async def _materialize_new_alerts(
                 opened_at=now,
                 last_seen_at=now,
                 closed_at=now,
+                closed_reason="dedup",
             )
             db.add(born_closed)
             await db.flush()

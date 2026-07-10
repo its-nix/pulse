@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from sqlalchemy import select
 
-from app.engine.rules import IL_TZ, evaluate_tick
+from app.engine.rules import IL_TZ, close_stale_info_findings, evaluate_tick
 from app.models.finding import Finding, FindingKind, FindingSeverity
 from app.models.fleet import Branch, BranchSize, BuildingSystem, Equipment, MonitoringPoint, Region
 from app.models.reading import Reading
@@ -467,3 +467,137 @@ async def test_hvac_in_hours_no_finding(db):
 
 def test_il_tz_is_asia_jerusalem():
     assert str(IL_TZ) == "Asia/Jerusalem"
+
+
+# --- INFO-finding aging (Plan 6 mandate 4) -----------------------------------
+
+
+@pytest.mark.asyncio
+async def test_close_stale_info_findings_closes_past_day_leaves_today_open(db):
+    eq = await make_equipment(db, BuildingSystem.HVAC)
+    point = await make_point(db, eq, "hvac_runtime", "fraction", 0.1)
+
+    stale = Finding(
+        monitoring_point_id=point.id,
+        kind=FindingKind.RULE,
+        severity=FindingSeverity.INFO,
+        details={
+            "rule": "off_hours_hvac",
+            "parameter": "hvac_runtime",
+            "value": 0.6,
+            "threshold": 1,
+            "accumulated_h": 1.2,
+            "day": "2026-01-04",
+        },
+        opened_at=_il(2026, 1, 4, 21, 0).astimezone(UTC),
+    )
+    today_open = Finding(
+        monitoring_point_id=point.id,
+        kind=FindingKind.RULE,
+        severity=FindingSeverity.INFO,
+        details={
+            "rule": "off_hours_hvac",
+            "parameter": "hvac_runtime",
+            "value": 0.6,
+            "threshold": 1,
+            "accumulated_h": 1.5,
+            "day": "2026-01-05",
+        },
+        opened_at=_il(2026, 1, 5, 21, 0).astimezone(UTC),
+    )
+    db.add_all([stale, today_open])
+    await db.commit()
+
+    now = _il(2026, 1, 5, 22, 0).astimezone(UTC)  # still "2026-01-05" in Israel
+    closed = await close_stale_info_findings(db, now=now)
+    assert closed == 1
+
+    await db.refresh(stale)
+    await db.refresh(today_open)
+    assert stale.closed_at is not None
+    assert today_open.closed_at is None
+
+    # idempotent: a second call the same day is a no-op
+    closed_again = await close_stale_info_findings(db, now=now)
+    assert closed_again == 0
+
+
+@pytest.mark.asyncio
+async def test_close_stale_info_findings_ignores_non_info_and_already_closed(db):
+    eq = await make_equipment(db, BuildingSystem.ELECTRICAL)
+    point = await make_point(db, eq, "vibration_rms")
+
+    # a WARNING (non-INFO) finding with a "day"-shaped key must be untouched
+    warning = Finding(
+        monitoring_point_id=point.id,
+        kind=FindingKind.RULE,
+        severity=FindingSeverity.WARNING,
+        details={"rule": "vibration_rms", "parameter": "vibration_rms", "day": "2026-01-01"},
+        opened_at=_il(2026, 1, 1, 12, 0).astimezone(UTC),
+    )
+    # an already-closed INFO finding must stay untouched (closed_at preserved)
+    already_closed_at = _il(2026, 1, 2, 12, 0).astimezone(UTC)
+    already_closed = Finding(
+        monitoring_point_id=point.id,
+        kind=FindingKind.RULE,
+        severity=FindingSeverity.INFO,
+        details={"rule": "off_hours_hvac", "parameter": "hvac_runtime", "day": "2026-01-01"},
+        opened_at=_il(2026, 1, 1, 21, 0).astimezone(UTC),
+        closed_at=already_closed_at,
+    )
+    db.add_all([warning, already_closed])
+    await db.commit()
+
+    now = _il(2026, 1, 5, 12, 0).astimezone(UTC)
+    closed = await close_stale_info_findings(db, now=now)
+    assert closed == 0
+
+    await db.refresh(warning)
+    await db.refresh(already_closed)
+    assert warning.closed_at is None
+    assert already_closed.closed_at == already_closed_at
+
+
+@pytest.mark.asyncio
+async def test_close_stale_info_findings_then_alert_auto_closes(db):
+    """End-to-end with app.engine.alerts.sync_alerts: aging the Finding must
+    flow through to `closed_reason="auto"` on the linked Alert, exactly like
+    any other hysteresis close (Plan 6 mandate 4).
+    """
+    from app.engine.alerts import sync_alerts
+    from app.models.alert import Alert, AlertStatus
+
+    eq = await make_equipment(db, BuildingSystem.HVAC)
+    point = await make_point(db, eq, "hvac_runtime", "fraction", 0.1)
+    finding = Finding(
+        monitoring_point_id=point.id,
+        kind=FindingKind.RULE,
+        severity=FindingSeverity.INFO,
+        details={
+            "rule": "off_hours_hvac",
+            "parameter": "hvac_runtime",
+            "value": 0.6,
+            "threshold": 1,
+            "accumulated_h": 1.2,
+            "day": "2026-01-04",
+        },
+        opened_at=_il(2026, 1, 4, 21, 0).astimezone(UTC),
+    )
+    db.add(finding)
+    await db.commit()
+
+    opened_now = _il(2026, 1, 4, 22, 0).astimezone(UTC)
+    await sync_alerts(db, now=opened_now)
+    alert = (
+        await db.execute(select(Alert).where(Alert.finding_id == finding.id))
+    ).scalar_one()
+    assert alert.status == AlertStatus.OPEN
+
+    next_day = _il(2026, 1, 5, 8, 0).astimezone(UTC)
+    closed = await close_stale_info_findings(db, now=next_day)
+    assert closed == 1
+
+    await sync_alerts(db, now=next_day)
+    await db.refresh(alert)
+    assert alert.status == AlertStatus.CLOSED
+    assert alert.closed_reason == "auto"

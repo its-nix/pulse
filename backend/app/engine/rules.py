@@ -518,6 +518,41 @@ async def _evaluate_hvac_offhours(
     outcome.opened += 1
 
 
+async def close_stale_info_findings(db: AsyncSession, *, now: datetime) -> int:
+    """Close open INFO findings whose `details["day"]` is before today (Israel).
+
+    Off-hours HVAC accumulation (`_evaluate_hvac_offhours`, currently the
+    only INFO-severity rule) is a same-day accumulation record, not a
+    threshold crossing with a hysteresis exit — `_apply_crossing` is never
+    involved, so nothing in `evaluate_tick` ever closes these findings (Task
+    2 constraint, restated in the module docstring). Left unchecked, every
+    affected equipment accumulates one permanently-open info alert per day
+    (Plan 5 final review Important #6). This is their exit path: called from
+    the 5-minute notify-maintenance job (`app.main._run_notify_maintenance_job`,
+    same cadence as `release_quiet_hours`/`escalate_overdue`), it closes
+    every open INFO finding whose recorded Jerusalem calendar day is
+    strictly before today's — `app.engine.alerts._auto_close` then closes
+    the linked Alert on the next `sync_alerts` call (`closed_reason="auto"`),
+    exactly like any other hysteresis close; this function itself only ever
+    touches `Finding.closed_at`. ISO `YYYY-MM-DD` day strings compare
+    lexically the same as chronologically, so the string comparison is
+    correct without parsing. Idempotent: findings are only ever selected
+    while `closed_at IS NULL`, so a second call the same day is a no-op.
+    """
+    today_str = now.astimezone(IL_TZ).date().isoformat()
+    stmt = select(Finding).where(
+        Finding.kind == FindingKind.RULE,
+        Finding.severity == FindingSeverity.INFO,
+        Finding.closed_at.is_(None),
+        Finding.details["day"].astext < today_str,
+    )
+    rows = (await db.execute(stmt)).scalars().all()
+    for finding in rows:
+        finding.closed_at = now
+    await db.commit()
+    return len(rows)
+
+
 async def evaluate_tick(db: AsyncSession, *, now: datetime) -> RuleOutcome:
     """Evaluate the minute's readings against effective thresholds; mutate Findings.
 

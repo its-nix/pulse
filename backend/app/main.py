@@ -22,7 +22,7 @@ from app.core.config import settings
 from app.core.db import SessionLocal
 from app.engine.alerts import sync_alerts
 from app.engine.forecast import run_forecast
-from app.engine.rules import evaluate_tick
+from app.engine.rules import close_stale_info_findings, evaluate_tick
 from app.engine.seed_thresholds import seed_if_empty
 from app.llm.narrate import narrate_new_alerts
 from app.notify.engine import escalate_overdue, notify_new_alerts, release_quiet_hours
@@ -175,14 +175,19 @@ async def _run_forecast_job() -> None:
 
 
 async def _run_notify_maintenance_job() -> None:
-    """Scheduler callback (Plan 5 Task 6/7): quiet-hours release + escalation
-    + transport dispatch.
+    """Scheduler callback (Plan 5 Task 6/7, Plan 6 Task 1): INFO-finding aging
+    + quiet-hours release + escalation + transport dispatch.
 
     Own cadence (`settings.notify_maintenance_minutes`), independent of
-    tick/forecast — both `release_quiet_hours` and `escalate_overdue` are
-    clock-driven (a fixed quiet-hours boundary; a 2h-unacknowledged deadline)
-    rather than tied to a specific tick's data. `dispatch_pending` runs right
-    after: both of the above can flip/create `status='pending'`
+    tick/forecast — `close_stale_info_findings`, `release_quiet_hours`, and
+    `escalate_overdue` are all clock-driven (Israel-day rollover; a fixed
+    quiet-hours boundary; a 2h-unacknowledged deadline) rather than tied to a
+    specific tick's data. Aging runs first so a same-cycle `sync_alerts` (on
+    the next tick/forecast job) can auto-close the newly-stale findings'
+    Alerts without waiting an extra cycle; it does not itself call
+    `sync_alerts` (that stays owned by the tick/forecast jobs, mirroring
+    every other cross-job handoff in this module). `dispatch_pending` runs
+    right after release/escalation: both can flip/create `status='pending'`
     `in_app`/`push` rows (a released warning, a fresh critical escalation)
     that would otherwise sit undelivered until the next tick/forecast cycle
     — per Task 7 brief ("critical push -> immediate each engine/maintenance
@@ -191,11 +196,13 @@ async def _run_notify_maintenance_job() -> None:
     try:
         now = datetime.now(UTC)
         async with SessionLocal() as db:
+            aged = await close_stale_info_findings(db, now=now)
             released = await release_quiet_hours(db, now=now)
             escalated = await escalate_overdue(db, now=now)
             dispatched = await _dispatch_safely(db, now=now)
         logger.info(
-            "notify maintenance: released=%d escalated=%d dispatched=%d",
+            "notify maintenance: aged_info=%d released=%d escalated=%d dispatched=%d",
+            aged,
             released,
             escalated,
             dispatched,

@@ -164,6 +164,9 @@ async def test_critical_routing_matrix(db):
     sms_msgs = [m for m in outbox if m.channel == "sms"]
     assert all(m.subject is None for m in sms_msgs)
     assert all("לוח 1" in m.body for m in outbox)
+    # Plan 5 final review M6 / Plan 6 mandate 10: the rendered body must
+    # carry the Hebrew severity word, not the raw English enum value.
+    assert all("חומרה: קריטי" in m.body for m in outbox)
 
 
 @pytest.mark.asyncio
@@ -504,6 +507,37 @@ async def test_escalation_skips_acknowledged_and_recent(db):
     assert count == 0
     assert (await deliveries_for(db, acked.id)) == []
     assert (await deliveries_for(db, recent.id)) == []
+
+
+@pytest.mark.asyncio
+async def test_escalation_never_fires_for_acked_alert_even_after_dedup_bump(db):
+    """Plan 5 final review mandate 3: `app.engine.alerts` dedup refresh never
+    touches `acknowledged_at` (only `repeat_count`/`last_seen_at`), so a
+    recurrence folding into an already-acked, long-open critical alert must
+    never re-arm `escalate_overdue` — its guard keys on `acknowledged_at`
+    only, independent of how far `last_seen_at` has since advanced.
+    """
+    branch = await make_branch(db, Region.CENTER)
+    equipment = await make_equipment(db, branch)
+    await make_user(db, Role.NATIONAL_MANAGER, None)
+    await db.commit()
+
+    opened_at = BASE_NOW - timedelta(hours=3)
+    alert = await make_alert(
+        db, branch, equipment, severity=AlertSeverity.CRITICAL,
+        opened_at=opened_at, acknowledged_at=opened_at + timedelta(minutes=1),
+    )
+    await db.commit()
+
+    # simulate a dedup recurrence bumping last_seen_at well past the
+    # escalation cutoff, exactly as app.engine.alerts._materialize_new_alerts
+    # does for a dedup target — acknowledged_at is left untouched by that path.
+    alert.last_seen_at = BASE_NOW
+    await db.commit()
+
+    count = await escalate_overdue(db, now=BASE_NOW)
+    assert count == 0
+    assert (await deliveries_for(db, alert.id)) == []
 
 
 # --- dedup / idempotency / revival --------------------------------------------
