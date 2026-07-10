@@ -16,6 +16,7 @@ from app.api.live import router as live_router
 from app.api.overview import router as overview_router
 from app.core.config import settings
 from app.core.db import SessionLocal
+from app.engine.alerts import sync_alerts
 from app.engine.forecast import run_forecast
 from app.engine.rules import evaluate_tick
 from app.simulator.tick import run_tick
@@ -29,47 +30,63 @@ def should_start_scheduler() -> bool:
 
 
 async def _run_tick_job() -> None:
-    """Scheduler callback: one fleet tick + rule evaluation, same session/loop.
+    """Scheduler callback: one fleet tick + rule evaluation + alert sync, same session/loop.
 
     The rule evaluator runs as a post-tick hook right after `run_tick`
     completes, sharing the session and the tick's `now` so it evaluates
-    exactly the readings this tick just wrote. Gated the same way the tick
-    itself is: both only run when `should_start_scheduler()` registered this
-    job in the first place. Never raises.
+    exactly the readings this tick just wrote. `sync_alerts` runs right after
+    that, in the same session/loop, so alerts materialize on the same tick
+    their findings did (UAT §11.2: threshold crossing -> toast within 10s).
+    Gated the same way the tick itself is: all three only run when
+    `should_start_scheduler()` registered this job in the first place. Never
+    raises.
     """
     try:
         now = datetime.now(UTC).replace(second=0, microsecond=0)
         async with SessionLocal() as db:
             rows = await run_tick(db, seed=settings.sim_seed, now=now)
             outcome = await evaluate_tick(db, now=now)
+            alert_outcome = await sync_alerts(db, now=now)
         logger.info(
-            "tick complete: %d rows written; rules opened=%d upgraded=%d closed=%d",
+            "tick complete: %d rows written; rules opened=%d upgraded=%d closed=%d; "
+            "alerts opened=%d deduped=%d closed=%d",
             rows,
             outcome.opened,
             outcome.upgraded,
             outcome.closed,
+            alert_outcome.opened,
+            alert_outcome.deduped,
+            alert_outcome.closed,
         )
     except Exception:
         logger.exception("fleet tick failed")
 
 
 async def _run_forecast_job() -> None:
-    """Scheduler callback: trend forecast over `readings_hourly`.
+    """Scheduler callback: trend forecast over `readings_hourly`, then alert sync.
 
     Runs on its own cadence (`settings.forecast_minutes`), independent of
     the tick job's cadence — the forecaster reads historical aggregates, not
     "this minute's" readings, so it doesn't need to share the tick's `now`
-    or session. Gated the same way as the tick job. Never raises.
+    or session. `sync_alerts` runs right after, in the same session/loop, so
+    a newly-opened trend finding alerts immediately rather than waiting for
+    the next tick (recorded mandate). Gated the same way as the tick job.
+    Never raises.
     """
     try:
         now = datetime.now(UTC).replace(second=0, microsecond=0)
         async with SessionLocal() as db:
             outcome = await run_forecast(db, now=now)
+            alert_outcome = await sync_alerts(db, now=now)
         logger.info(
-            "forecast complete: opened=%d refreshed=%d closed=%d",
+            "forecast complete: opened=%d refreshed=%d closed=%d; "
+            "alerts opened=%d deduped=%d closed=%d",
             outcome.opened,
             outcome.refreshed,
             outcome.closed,
+            alert_outcome.opened,
+            alert_outcome.deduped,
+            alert_outcome.closed,
         )
     except Exception:
         logger.exception("trend forecast failed")

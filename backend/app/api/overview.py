@@ -1,6 +1,7 @@
-"""National overview aggregate API (Plan 3 Task 3, PRD §3.3)."""
+"""National overview aggregate API (Plan 3 Task 3, PRD §3.3; Plan 5 Task 4 alert feed)."""
 
-from typing import Annotated, Any
+from datetime import datetime
+from typing import Annotated
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
@@ -10,10 +11,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import CurrentUser
 from app.api.rbac import region_filter
 from app.core.db import get_db
+from app.models.alert import Alert, AlertStatus
 from app.models.fleet import Branch, Region
 from app.scoring.health import band, branch_scores, national_score
 
 router = APIRouter(prefix="/api")
+
+# Latest N open alerts shown on the overview's alert feed (Task 4 brief).
+_RECENT_ALERTS_LIMIT = 4
 
 # Display order for regions (PRD §3.3); only regions visible to the caller are emitted.
 _REGION_ORDER = [Region.NORTH, Region.CENTER, Region.SOUTH, Region.JERUSALEM]
@@ -52,12 +57,19 @@ class PriorityBranchOut(BaseModel):
     band: str
 
 
+class RecentAlertOut(BaseModel):
+    id: int
+    branch_name: str
+    title: str
+    severity: str
+    opened_at: datetime
+
+
 class OverviewOut(BaseModel):
     kpis: KPIsOut
     regions: list[RegionOut]
     priority_branches: list[PriorityBranchOut]
-    # Shape reserved for Plan 5's alert feed; always [] until that plan lands.
-    recent_alerts: list[Any]
+    recent_alerts: list[RecentAlertOut]
 
 
 @router.get("/overview", response_model=OverviewOut)
@@ -137,9 +149,29 @@ async def get_overview(
         for bid in priority_ids
     ]
 
+    recent_stmt = (
+        select(Alert, Branch.name)
+        .join(Branch, Alert.branch_id == Branch.id)
+        .where(Alert.status == AlertStatus.OPEN)
+    )
+    if scope is not None:
+        recent_stmt = recent_stmt.where(Branch.region == scope)
+    recent_stmt = recent_stmt.order_by(Alert.opened_at.desc()).limit(_RECENT_ALERTS_LIMIT)
+    recent_rows = (await db.execute(recent_stmt)).all()
+    recent_alerts = [
+        RecentAlertOut(
+            id=alert.id,
+            branch_name=branch_name,
+            title=alert.title,
+            severity=alert.severity.value,
+            opened_at=alert.opened_at,
+        )
+        for alert, branch_name in recent_rows
+    ]
+
     return OverviewOut(
         kpis=kpis,
         regions=regions,
         priority_branches=priority_branches,
-        recent_alerts=[],  # reserved shape for Plan 5's alert feed
+        recent_alerts=recent_alerts,
     )
