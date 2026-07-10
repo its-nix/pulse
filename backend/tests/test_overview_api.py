@@ -1,18 +1,32 @@
-"""National overview aggregate API tests (Plan 3 Task 3, PRD §3.3; Plan 5 Task 4 alert feed)."""
+"""National overview aggregate API tests (Plan 3 Task 3, PRD §3.3; Plan 5 Task 4 alert feed;
+Plan 6 Task 4 realized-savings KPI).
+"""
 
 from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import pytest
 from sqlalchemy import select
 
+from app.core.security import hash_password, new_totp_secret
 from app.models.alert import Alert, AlertSeverity, AlertStatus
 from app.models.finding import Finding, FindingKind, FindingSeverity
 from app.models.fleet import Branch, BuildingSystem, Equipment, MonitoringPoint
-from app.models.user import Role
+from app.models.user import Role, User
+from app.models.workorder import (
+    Assignee,
+    AssigneeKind,
+    Discipline,
+    WorkOrder,
+    WorkOrderStatus,
+    WorkOrderType,
+)
+from app.scoring.savings import order_savings
 from app.simulator.build import persist_fleet
 from tests.helpers import login_as
 
 BASE_NOW = datetime(2026, 7, 8, 12, 0, tzinfo=UTC)
+IL_TZ = ZoneInfo("Asia/Jerusalem")
 
 
 @pytest.mark.asyncio
@@ -231,3 +245,137 @@ async def test_recent_alerts_scoped_to_region(client, db):
 
     assert len(body["recent_alerts"]) == 1
     assert body["recent_alerts"][0]["branch_name"] == north_row.Branch.name
+
+
+# --- realized_savings_ils KPI (Plan 6 Task 4) ----------------------------------
+
+
+async def _make_user_id(db) -> int:
+    user = User(
+        username="creator-savings", password_hash=hash_password("x"),
+        totp_secret=new_totp_secret(), role=Role.NATIONAL_MANAGER, region=None,
+        display_name="יוצר",
+    )
+    db.add(user)
+    await db.flush()
+    return user.id
+
+
+async def _make_assignee(db, region) -> Assignee:
+    a = Assignee(
+        name="קבלן", kind=AssigneeKind.CONTRACTOR,
+        disciplines=[Discipline.HVAC.value], regions=[region.value],
+    )
+    db.add(a)
+    await db.flush()
+    return a
+
+
+async def _make_closed_ai_work_order(
+    db, branch: Branch, point: MonitoringPoint, assignee: Assignee, user_id: int, *,
+    severity: AlertSeverity, closed_at: datetime,
+) -> WorkOrder:
+    alert = await _make_alert(
+        db, branch, point, opened_at=closed_at - timedelta(hours=1), severity=severity
+    )
+    wo = WorkOrder(
+        branch_id=branch.id, day=closed_at.date(), discipline=Discipline.HVAC,
+        type=WorkOrderType.AI, status=WorkOrderStatus.DONE,
+        window_start=closed_at.time(), window_end=closed_at.time(), duration_est_min=120,
+        assignee_id=assignee.id, alert_id=alert.id, created_by=user_id, closed_at=closed_at,
+    )
+    db.add(wo)
+    await db.flush()
+    return wo
+
+
+@pytest.mark.asyncio
+async def test_overview_realized_savings_sums_closed_ai_orders_this_month(client, db):
+    await persist_fleet(db, seed=1)
+    stmt = (
+        select(Branch, MonitoringPoint)
+        .join(Equipment, Equipment.branch_id == Branch.id)
+        .join(MonitoringPoint, MonitoringPoint.equipment_id == Equipment.id)
+        .where(Equipment.system == BuildingSystem.HVAC)
+        .order_by(Branch.id, MonitoringPoint.id)
+        .limit(1)
+    )
+    branch, point = (await db.execute(stmt)).first()
+    assignee = await _make_assignee(db, branch.region)
+    user_id = await _make_user_id(db)
+
+    now = datetime.now(UTC)
+    await _make_closed_ai_work_order(
+        db, branch, point, assignee, user_id, severity=AlertSeverity.CRITICAL, closed_at=now
+    )
+    await db.commit()
+
+    await login_as(client, db, Role.NATIONAL_MANAGER)
+    body = (await client.get("/api/overview")).json()
+
+    assert body["kpis"]["realized_savings_ils"] == order_savings(AlertSeverity.CRITICAL)
+
+
+@pytest.mark.asyncio
+async def test_overview_realized_savings_excludes_last_month_closure(client, db):
+    await persist_fleet(db, seed=1)
+    stmt = (
+        select(Branch, MonitoringPoint)
+        .join(Equipment, Equipment.branch_id == Branch.id)
+        .join(MonitoringPoint, MonitoringPoint.equipment_id == Equipment.id)
+        .where(Equipment.system == BuildingSystem.HVAC)
+        .order_by(Branch.id, MonitoringPoint.id)
+        .limit(1)
+    )
+    branch, point = (await db.execute(stmt)).first()
+    assignee = await _make_assignee(db, branch.region)
+    user_id = await _make_user_id(db)
+
+    now_il = datetime.now(UTC).astimezone(IL_TZ)
+    month_start_il = datetime(now_il.year, now_il.month, 1, tzinfo=IL_TZ)
+    last_month_closed_at = (month_start_il - timedelta(days=1)).astimezone(UTC)
+    await _make_closed_ai_work_order(
+        db, branch, point, assignee, user_id, severity=AlertSeverity.CRITICAL,
+        closed_at=last_month_closed_at,
+    )
+    await db.commit()
+
+    await login_as(client, db, Role.NATIONAL_MANAGER)
+    body = (await client.get("/api/overview")).json()
+
+    assert body["kpis"]["realized_savings_ils"] == 0
+
+
+@pytest.mark.asyncio
+async def test_overview_realized_savings_scoped_to_region(client, db):
+    await persist_fleet(db, seed=1)
+    stmt = (
+        select(Branch, MonitoringPoint)
+        .join(Equipment, Equipment.branch_id == Branch.id)
+        .join(MonitoringPoint, MonitoringPoint.equipment_id == Equipment.id)
+        .where(Equipment.system == BuildingSystem.HVAC)
+        .order_by(Branch.id, MonitoringPoint.id)
+    )
+    rows = (await db.execute(stmt)).all()
+    north_row = next(r for r in rows if r.Branch.region.value == "צפון")
+    other_row = next(r for r in rows if r.Branch.region.value != "צפון")
+
+    north_assignee = await _make_assignee(db, north_row.Branch.region)
+    other_assignee = await _make_assignee(db, other_row.Branch.region)
+    user_id = await _make_user_id(db)
+
+    now = datetime.now(UTC)
+    await _make_closed_ai_work_order(
+        db, north_row.Branch, north_row.MonitoringPoint, north_assignee, user_id,
+        severity=AlertSeverity.WARNING, closed_at=now,
+    )
+    await _make_closed_ai_work_order(
+        db, other_row.Branch, other_row.MonitoringPoint, other_assignee, user_id,
+        severity=AlertSeverity.CRITICAL, closed_at=now,
+    )
+    await db.commit()
+
+    await login_as(client, db, Role.REGIONAL_MANAGER, region="צפון")
+    body = (await client.get("/api/overview")).json()
+
+    assert body["kpis"]["realized_savings_ils"] == order_savings(AlertSeverity.WARNING)

@@ -1,6 +1,8 @@
-"""National overview aggregate API (Plan 3 Task 3, PRD §3.3; Plan 5 Task 4 alert feed)."""
+"""National overview aggregate API (Plan 3 Task 3, PRD §3.3; Plan 5 Task 4 alert feed;
+Plan 6 Task 4 realized-savings KPI).
+"""
 
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends
@@ -14,6 +16,7 @@ from app.core.db import get_db
 from app.models.alert import Alert, AlertStatus
 from app.models.fleet import Branch, Region
 from app.scoring.health import band, branch_scores, national_score
+from app.scoring.savings import monthly_savings
 
 router = APIRouter(prefix="/api")
 
@@ -100,6 +103,15 @@ async def get_overview(
     gateways_online = sum(1 for b in branches if b.gateway_online)
     gateways_total = len(branches)
 
+    # Month-to-date, scoped to the same `branch_ids` list every other KPI
+    # above already computed from `region_filter` (national/executive get
+    # every branch's id here, not a `None` shortcut -- functionally
+    # equivalent to `monthly_savings`'s `branch_ids=None` "unrestricted"
+    # case at this fleet's scale, just expressed as an explicit `IN (...)`).
+    realized_savings_ils = await monthly_savings(
+        db, branch_ids=branch_ids, now=datetime.now(UTC)
+    )
+
     kpis = KPIsOut(
         national_score=nat_score,
         national_band=band(nat_score),
@@ -107,7 +119,7 @@ async def get_overview(
         open_warning=open_warning,
         gateways_online=gateways_online,
         gateways_total=gateways_total,
-        realized_savings_ils=0,  # placeholder until cost-savings tracking lands (Plan 6/8)
+        realized_savings_ils=realized_savings_ils,
     )
 
     by_region: dict[Region, list[Branch]] = {}

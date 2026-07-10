@@ -33,7 +33,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import CurrentUser
 from app.api.rbac import region_filter, require_roles
 from app.core.db import get_db
-from app.models.alert import Alert, AlertStatus
+from app.models.alert import Alert, AlertSeverity, AlertStatus
 from app.models.audit import AuditLog
 from app.models.fleet import Branch, Equipment
 from app.models.user import Role, User
@@ -46,6 +46,7 @@ from app.models.workorder import (
     WorkOrderStatus,
     WorkOrderType,
 )
+from app.scoring.savings import order_savings
 
 router = APIRouter(prefix="/api")
 
@@ -95,6 +96,7 @@ class WorkOrderOut(BaseModel):
     created_by: int
     created_at: datetime
     closed_at: datetime | None
+    savings_ils: int | None
 
 
 class WorkPlanOrderOut(BaseModel):
@@ -110,6 +112,7 @@ class WorkPlanOrderOut(BaseModel):
     alert_id: int | None
     alert_title: str | None
     can_update: bool
+    savings_ils: int | None
 
 
 class DisciplineGroupOut(BaseModel):
@@ -188,7 +191,25 @@ async def _scoped_open_alert(
     return row[0], row[1], row[2]
 
 
-def _work_order_out(work_order: WorkOrder, assignee_name: str) -> WorkOrderOut:
+def _savings_for(work_order: WorkOrder, alert_severity: AlertSeverity | None) -> int | None:
+    """The realized-savings estimate for this order (spec §4.3), or `None`
+    when there isn't one yet: non-ai orders never carry a savings figure
+    (only an alert-triggered service call has an avoided-cost story), and an
+    ai order not yet `done` hasn't realized anything -- only a closed order
+    contributes (`app.scoring.savings.monthly_savings` sums exactly this
+    same `type=ai, status=done` set). `None` (not `0`) distinguishes
+    "not applicable/not yet realized" from a genuine `info`-severity zero.
+    """
+    if work_order.type != WorkOrderType.AI or work_order.status != WorkOrderStatus.DONE:
+        return None
+    if alert_severity is None:
+        return None
+    return order_savings(alert_severity)
+
+
+def _work_order_out(
+    work_order: WorkOrder, assignee_name: str, alert_severity: AlertSeverity | None = None
+) -> WorkOrderOut:
     return WorkOrderOut(
         id=work_order.id,
         branch_id=work_order.branch_id,
@@ -207,6 +228,7 @@ def _work_order_out(work_order: WorkOrder, assignee_name: str) -> WorkOrderOut:
         created_by=work_order.created_by,
         created_at=work_order.created_at,
         closed_at=work_order.closed_at,
+        savings_ils=_savings_for(work_order, alert_severity),
     )
 
 
@@ -319,7 +341,7 @@ async def create_service_call(
     )
     await db.commit()
 
-    return _work_order_out(work_order, assignee.name)
+    return _work_order_out(work_order, assignee.name, alert.severity)
 
 
 # --- GET /api/branches/{branch_id}/work-plan --------------------------------
@@ -387,7 +409,7 @@ async def get_work_plan(
     ]
 
     orders_stmt = (
-        select(WorkOrder, Assignee.name, Alert.title)
+        select(WorkOrder, Assignee.name, Alert.title, Alert.severity)
         .join(Assignee, WorkOrder.assignee_id == Assignee.id)
         .outerjoin(Alert, WorkOrder.alert_id == Alert.id)
         .where(WorkOrder.branch_id == branch.id, WorkOrder.day == target_day)
@@ -400,7 +422,7 @@ async def get_work_plan(
     can_update = _can_update_for(user)
     chips = ChipsOut(done=0, in_progress=0, planned=0)
     by_discipline: dict[Discipline, list[WorkPlanOrderOut]] = {}
-    for wo, assignee_name, alert_title in rows:
+    for wo, assignee_name, alert_title, alert_severity in rows:
         if wo.status == WorkOrderStatus.DONE:
             chips.done += 1
         elif wo.status == WorkOrderStatus.IN_PROGRESS:
@@ -421,6 +443,7 @@ async def get_work_plan(
                 alert_id=wo.alert_id,
                 alert_title=alert_title,
                 can_update=can_update,
+                savings_ils=_savings_for(wo, alert_severity),
             )
         )
 
@@ -561,6 +584,7 @@ async def update_work_order(
         )
     )
 
+    alert_severity: AlertSeverity | None = None
     if target_status == WorkOrderStatus.DONE:
         work_order.closed_at = now
         # ai orders close their linked alert here (the only *manual* alert
@@ -570,9 +594,13 @@ async def update_work_order(
         # closure; see `app.models.alert.Alert.closed_reason` docstring and
         # `app.engine.alerts._revive_born_closed_sibling` (which only ever
         # revives `closed_reason == "dedup"` rows, never `"work_order"`).
+        # `alert.severity` (captured here regardless of branch below) is also
+        # exactly what `_savings_for` needs to price this now-closed order
+        # for the response (spec §4.3 realized-savings, Plan 6 Task 4).
         if work_order.type == WorkOrderType.AI and work_order.alert_id is not None:
             alert = await db.get(Alert, work_order.alert_id)
             if alert is not None:
+                alert_severity = alert.severity
                 alert.status = AlertStatus.CLOSED
                 alert.closed_at = now
                 alert.closed_reason = "work_order"
@@ -590,4 +618,4 @@ async def update_work_order(
                 )
 
     await db.commit()
-    return _work_order_out(work_order, assignee.name)
+    return _work_order_out(work_order, assignee.name, alert_severity)

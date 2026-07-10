@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 import app.api.workplan as workplan_module
 from app.core.security import hash_password, new_totp_secret
 from app.engine.alerts import sync_alerts
-from app.models.alert import Alert, AlertStatus
+from app.models.alert import Alert, AlertSeverity, AlertStatus
 from app.models.audit import AuditLog
 from app.models.finding import Finding, FindingKind, FindingSeverity
 from app.models.fleet import Branch, BranchSize, BuildingSystem, Equipment, MonitoringPoint, Region
@@ -26,6 +26,7 @@ from app.models.workorder import (
     WorkOrderStatus,
     WorkOrderType,
 )
+from app.scoring.savings import order_savings
 from tests.helpers import login_as
 
 BASE_NOW = datetime(2026, 7, 8, 12, 0, tzinfo=UTC)
@@ -489,9 +490,12 @@ async def test_work_plan_shape_grouping_and_order(client, db):
     assert set(order.keys()) == {
         "id", "type", "status", "window_start", "window_end", "duration_est_min",
         "assignee_name", "supervisor", "execution_notes", "alert_id", "alert_title", "can_update",
+        "savings_ils",
     }
     assert order["assignee_name"] == hvac_assignee.name
     assert order["can_update"] is True
+    # preventive, not-done order: no savings figure yet.
+    assert order["savings_ils"] is None
 
 
 @pytest.mark.asyncio
@@ -1036,3 +1040,84 @@ async def test_work_order_closed_via_work_order_never_revives(client, db):
     await db.refresh(alert_a)
     assert alert_a.status == AlertStatus.CLOSED
     assert alert_a.closed_reason == "work_order"
+
+
+# --- savings_ils exposure (Plan 6 Task 4) --------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_service_call_response_savings_ils_null_before_done(client, db):
+    branch = await make_branch(db, Region.CENTER)
+    eq = await make_equipment(db, branch, BuildingSystem.HVAC)
+    alert = await make_alert(db, branch, eq)
+    await make_assignee(
+        db, "קבלן מיזוג ארצי", disciplines=[Discipline.HVAC], regions=[Region.CENTER]
+    )
+    await db.commit()
+
+    await login_as(client, db, Role.NATIONAL_MANAGER, username="national")
+    resp = await client.post(f"/api/alerts/{alert.id}/service-call")
+    assert resp.status_code == 200
+    # freshly created -> status=planned, not yet realized.
+    assert resp.json()["savings_ils"] is None
+
+
+@pytest.mark.asyncio
+async def test_patch_done_on_ai_order_exposes_savings_ils(client, db):
+    branch = await make_branch(db, Region.CENTER)
+    eq = await make_equipment(db, branch, BuildingSystem.HVAC)
+    alert = await make_alert(db, branch, eq)  # make_alert always uses severity=warning
+    await make_assignee(db, "קבלן", disciplines=[Discipline.HVAC], regions=[Region.CENTER])
+    await db.commit()
+
+    await login_as(client, db, Role.NATIONAL_MANAGER, username="national")
+    sc = await client.post(f"/api/alerts/{alert.id}/service-call")
+    wo_id = sc.json()["id"]
+    assert sc.json()["savings_ils"] is None
+
+    await client.patch(f"/api/work-orders/{wo_id}", json={"status": "in_progress"})
+    done = await client.patch(
+        f"/api/work-orders/{wo_id}", json={"status": "done", "execution_notes": "תוקן"}
+    )
+    assert done.status_code == 200
+    assert done.json()["savings_ils"] == order_savings(AlertSeverity.WARNING)
+
+
+@pytest.mark.asyncio
+async def test_patch_done_on_preventive_order_savings_ils_null(client, db):
+    branch = await make_branch(db, Region.CENTER)
+    assignee = await make_assignee(
+        db, "קבלן", disciplines=[Discipline.HVAC], regions=[Region.CENTER]
+    )
+    wo = await make_work_order(db, branch, assignee, type=WorkOrderType.PREVENTIVE,
+                                status=WorkOrderStatus.IN_PROGRESS)
+    await db.commit()
+
+    await login_as(client, db, Role.NATIONAL_MANAGER)
+    resp = await client.patch(
+        f"/api/work-orders/{wo.id}", json={"status": "done", "execution_notes": "בוצע"}
+    )
+    assert resp.status_code == 200
+    assert resp.json()["savings_ils"] is None
+
+
+@pytest.mark.asyncio
+async def test_work_plan_shows_savings_ils_for_done_ai_order(client, db):
+    branch = await make_branch(db, Region.CENTER)
+    eq = await make_equipment(db, branch, BuildingSystem.HVAC)
+    alert = await make_alert(db, branch, eq)
+    await make_assignee(db, "קבלן", disciplines=[Discipline.HVAC], regions=[Region.CENTER])
+    await db.commit()
+
+    await login_as(client, db, Role.NATIONAL_MANAGER, username="national")
+    sc = await client.post(f"/api/alerts/{alert.id}/service-call")
+    wo_id = sc.json()["id"]
+    await client.patch(f"/api/work-orders/{wo_id}", json={"status": "in_progress"})
+    await client.patch(
+        f"/api/work-orders/{wo_id}", json={"status": "done", "execution_notes": "תוקן"}
+    )
+
+    day_param = today_il().isoformat()
+    body = (await client.get(f"/api/branches/{branch.id}/work-plan?day={day_param}")).json()
+    order = next(o for g in body["groups"] for o in g["orders"] if o["id"] == wo_id)
+    assert order["savings_ils"] == order_savings(AlertSeverity.WARNING)
