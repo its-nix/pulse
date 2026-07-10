@@ -65,12 +65,12 @@ _SLOPE_EPSILON = 1e-6
 
 _HOURLY_SQL = text(
     """
-    SELECT bucket, avg_value
+    SELECT point_id, bucket, avg_value
     FROM readings_hourly
-    WHERE point_id = :point_id
+    WHERE point_id = ANY(:point_ids)
       AND bucket > :window_start
       AND bucket <= :now
-    ORDER BY bucket
+    ORDER BY point_id, bucket
     """
 )
 
@@ -121,14 +121,24 @@ async def _load_open_trend_findings(db: AsyncSession, point_ids: list[int]) -> d
 
 
 async def _fetch_hourly_buckets(
-    db: AsyncSession, point_id: int, window_start: datetime, now: datetime
-) -> list[tuple[datetime, float]]:
+    db: AsyncSession, point_ids: list[int], window_start: datetime, now: datetime
+) -> dict[int, list[tuple[datetime, float]]]:
+    """Trailing-window hourly buckets for ALL `point_ids` in one round trip.
+
+    Batched the same way `_degradation_points`/`_load_open_trend_findings`
+    already are, instead of one query per point (N+1 at fleet scale).
+    """
+    if not point_ids:
+        return {}
     rows = (
         await db.execute(
-            _HOURLY_SQL, {"point_id": point_id, "window_start": window_start, "now": now}
+            _HOURLY_SQL, {"point_ids": point_ids, "window_start": window_start, "now": now}
         )
     ).all()
-    return [(r.bucket, r.avg_value) for r in rows]
+    buckets_by_point: dict[int, list[tuple[datetime, float]]] = {}
+    for r in rows:
+        buckets_by_point.setdefault(r.point_id, []).append((r.bucket, r.avg_value))
+    return buckets_by_point
 
 
 def _critical_threshold(
@@ -203,10 +213,11 @@ async def run_forecast(db: AsyncSession, *, now: datetime) -> ForecastOutcome:
 
     point_ids = [p.id for p in points]
     open_findings = await _load_open_trend_findings(db, point_ids)
+    buckets_by_point = await _fetch_hourly_buckets(db, point_ids, window_start, now)
 
     for p in points:
         existing = open_findings.get(p.id)
-        buckets = await _fetch_hourly_buckets(db, p.id, window_start, now)
+        buckets = buckets_by_point.get(p.id, [])
 
         if len(buckets) < _MIN_BUCKETS:
             if existing is not None:
