@@ -130,6 +130,16 @@ _CHANNELS: dict[AlertSeverity, tuple[str, ...]] = {
 }
 _OUTBOX_CHANNELS = frozenset({"sms", "email"})
 
+# Hebrew severity wording for the outbox body prose (matches
+# app.llm.opencode's _SEVERITY_HE convention) — the rest of the rendered
+# sms/email body is Hebrew, so the severity word must be too rather than
+# leaking the raw English enum value into an otherwise-Hebrew sentence.
+_SEVERITY_HE: dict[AlertSeverity, str] = {
+    AlertSeverity.CRITICAL: "קריטי",
+    AlertSeverity.WARNING: "אזהרה",
+    AlertSeverity.INFO: "מידע",
+}
+
 
 @dataclass
 class NotifyOutcome:
@@ -203,7 +213,7 @@ def _render_outbox(
     the deterministic title + equipment/branch context is always available
     and always Hebrew.
     """
-    body = f"{branch.name} — {equipment.label}: {alert.title} (חומרה: {alert.severity.value})"
+    body = f"{branch.name} — {equipment.label}: {alert.title} (חומרה: {_SEVERITY_HE[alert.severity]})"
     if alert.explanation:
         body += f". {alert.explanation}"
     if channel == "email":
