@@ -8,7 +8,9 @@ from zoneinfo import ZoneInfo
 
 import pytest
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+import app.api.workplan as workplan_module
 from app.core.security import hash_password, new_totp_secret
 from app.engine.alerts import sync_alerts
 from app.models.alert import Alert, AlertStatus
@@ -318,6 +320,98 @@ async def test_service_call_409_duplicate_work_order_defensive_backstop(client, 
     resp = await client.post(f"/api/alerts/{alert.id}/service-call")
     assert resp.status_code == 409
     assert resp.json()["detail"] == "alert_already_has_work_order"
+
+
+@pytest.mark.asyncio
+async def test_service_call_concurrent_race_returns_409_not_500(client, db, db_url, monkeypatch):
+    """Regression for the task-3 review's "concurrent service-call race":
+    two requests can both pass the pre-insert `WorkOrder.alert_id` guard
+    before either commits (a real TOCTOU window under real per-request
+    pooled sessions -- see `app/core/db.py`), so the loser's own `flush()`
+    hits the DB's unique `work_orders_alert_id_key` constraint. That must
+    translate to the same clean 409 the fast pre-check returns, not an
+    unhandled 500.
+
+    True concurrency (two independent live requests both genuinely in
+    flight) isn't reproducible through this repo's `client` fixture: every
+    request is pinned to one shared `AsyncSession` (see `conftest.py`),
+    which serializes logical requests well before the critical section --
+    confirmed by the review, which had to reach for two independent raw
+    sessions to reproduce this at all. This test does the same: it
+    monkeypatches `_pick_assignee` (the call `create_service_call` makes
+    immediately *after* its pre-check, immediately *before* its own insert)
+    to, from a second independent session/connection against the same
+    database, insert-and-commit the "other" concurrent request's WorkOrder
+    for this exact alert right there -- so this request's own `db.flush()`
+    then hits a *real* Postgres `UniqueViolationError`, not a mocked one,
+    at the exact call site the fix wraps.
+    """
+    branch = await make_branch(db, Region.CENTER)
+    eq = await make_equipment(db, branch, BuildingSystem.HVAC)
+    alert = await make_alert(db, branch, eq)
+    assignee = await make_assignee(
+        db, "קבלן מיזוג ארצי", disciplines=[Discipline.HVAC], regions=[Region.CENTER]
+    )
+    creator_id = await make_creator(db)
+    await db.commit()
+
+    # Capture plain ids up front: the endpoint's own `db.rollback()` (inside
+    # the except branch under test) expires every object tracked by the
+    # shared `db` session's identity map, including these -- and a raw
+    # attribute access on an expired instance outside the session's own
+    # async API raises `MissingGreenlet`. Ids are immutable, so grabbing them
+    # now sidesteps that entirely.
+    branch_id, alert_id, assignee_id = branch.id, alert.id, assignee.id
+
+    engine = create_async_engine(db_url, poolclass=None)
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    real_pick_assignee = workplan_module._pick_assignee
+
+    async def racing_pick_assignee(db_arg, discipline, region_value):
+        # Runs at the exact point in `create_service_call` where our own
+        # request has already passed the pre-check SELECT but hasn't yet
+        # inserted its own WorkOrder -- simulate the concurrent winner
+        # committing its WorkOrder for this alert right in that window.
+        async with maker() as other:
+            other.add(
+                WorkOrder(
+                    branch_id=branch_id, day=today_il(), discipline=Discipline.HVAC,
+                    type=WorkOrderType.AI, status=WorkOrderStatus.PLANNED,
+                    window_start=time(9, 0), window_end=time(11, 0), duration_est_min=120,
+                    assignee_id=assignee_id, alert_id=alert_id, created_by=creator_id,
+                )
+            )
+            await other.commit()
+        return await real_pick_assignee(db_arg, discipline, region_value)
+
+    monkeypatch.setattr(workplan_module, "_pick_assignee", racing_pick_assignee)
+
+    await login_as(client, db, Role.NATIONAL_MANAGER, username="national")
+    resp = await client.post(f"/api/alerts/{alert_id}/service-call")
+
+    assert resp.status_code == 409
+    assert resp.json()["detail"] == "alert_already_has_work_order"
+
+    # Nothing from the losing request survives: exactly the winner's single
+    # WorkOrder exists, `alert.status` is untouched by the loser (still
+    # OPEN -- the winner in this test only inserted a WorkOrder, it never
+    # ran the full endpoint), and no audit row was written for the loser.
+    work_orders = (
+        await db.execute(select(WorkOrder.id).where(WorkOrder.alert_id == alert_id))
+    ).scalars().all()
+    assert len(work_orders) == 1
+
+    refreshed_alert = (
+        await db.execute(select(Alert).where(Alert.id == alert_id))
+    ).scalar_one()
+    assert refreshed_alert.status == AlertStatus.OPEN
+
+    audit_rows = (
+        await db.execute(select(AuditLog).where(AuditLog.action == "service_call_created"))
+    ).scalars().all()
+    assert audit_rows == []
+
+    await engine.dispose()
 
 
 @pytest.mark.asyncio

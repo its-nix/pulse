@@ -27,6 +27,7 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import CurrentUser
@@ -255,6 +256,9 @@ async def create_service_call(
     if alert.status != AlertStatus.OPEN:
         raise HTTPException(status_code=409, detail="alert_not_open")
 
+    # Fast-path guard: catches the overwhelming majority of duplicate calls
+    # (including the "natural" second click after `alert.status` has already
+    # flipped) with a friendly, pre-insert check.
     existing = (
         await db.execute(select(WorkOrder.id).where(WorkOrder.alert_id == alert.id))
     ).scalar_one_or_none()
@@ -283,8 +287,25 @@ async def create_service_call(
         alert_id=alert.id,
         created_by=user.id,
     )
+    # Slow-path guard: the pre-check above is a classic TOCTOU window under
+    # real per-request pooled sessions (two concurrent requests can both pass
+    # it before either commits — see task-3 review, "concurrent service-call
+    # race"). The DB's unique `work_orders_alert_id_key` constraint on
+    # `WorkOrder.alert_id` is the actual backstop; translate the loser's
+    # `IntegrityError` into the same clean 409 the fast path returns instead
+    # of letting it surface as an unhandled 500. `alert.status` and the audit
+    # row are only ever set *after* this flush succeeds, so a caught
+    # violation here leaves nothing user-visible to roll back beyond the
+    # failed insert itself — the explicit `rollback()` just returns the
+    # session to a clean state for any error-handling middleware/logging.
     db.add(work_order)
-    await db.flush()
+    try:
+        await db.flush()
+    except IntegrityError as exc:
+        await db.rollback()
+        if "work_orders_alert_id_key" not in str(exc.orig):
+            raise
+        raise HTTPException(status_code=409, detail="alert_already_has_work_order") from None
 
     alert.status = AlertStatus.SERVICE_CALL_CREATED
 
