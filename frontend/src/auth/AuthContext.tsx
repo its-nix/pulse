@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useState } from "react";
-import { apiFetch } from "../api/client";
+import { apiFetch, setUnauthorizedHandler } from "../api/client";
 
 export interface UserInfo {
   username: string;
@@ -26,6 +26,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       .then(setUser)
       .catch(() => setUser(null))
       .finally(() => setLoading(false));
+  }, []);
+
+  // A 401 from any authenticated call means the session expired mid-use; drop back to login
+  // rather than leaving the page stuck on a stale error state.
+  useEffect(() => {
+    setUnauthorizedHandler(() => setUser(null));
+    return () => setUnauthorizedHandler(null);
   }, []);
 
   const login = useCallback(async (username: string, password: string, totpCode: string) => {

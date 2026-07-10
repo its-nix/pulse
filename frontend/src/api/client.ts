@@ -7,6 +7,13 @@ export class ApiError extends Error {
   }
 }
 
+let onUnauthorized: (() => void) | null = null;
+
+/** Registers a global 401 handler (e.g. drop the session so the app falls back to the login screen). */
+export function setUnauthorizedHandler(handler: (() => void) | null) {
+  onUnauthorized = handler;
+}
+
 export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const resp = await fetch(path, {
     credentials: "include",
@@ -19,6 +26,9 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
       detail = (await resp.json()).detail ?? detail;
     } catch {
       /* non-JSON error body */
+    }
+    if (resp.status === 401 && !path.startsWith("/api/auth/") && path !== "/api/me") {
+      onUnauthorized?.();
     }
     throw new ApiError(resp.status, detail);
   }
