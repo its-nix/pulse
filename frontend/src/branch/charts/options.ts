@@ -28,7 +28,13 @@ export function buildVibrationOption(series: VibrationSeries[]): EChartsCoreOpti
     grid: { top: 84, containLabel: true },
     xAxis: { type: "time" },
     // RTL layout: value axis reads right-to-left alongside the Hebrew labels.
-    yAxis: { type: "value", name: "mm/s", position: "right" },
+    // Ensure the 4.5 mm/s warning markLine is always visible (scales to at least 5 with 20% headroom).
+    yAxis: {
+      type: "value",
+      name: "mm/s",
+      position: "right",
+      max: (value: { max: number }) => Math.max(5, Math.ceil(value.max * 1.2)),
+    },
     series: series.map((s, i) => {
       const latest = s.points.at(-1)?.value;
       const isRed = latest !== undefined && latest > VIBRATION_WARN_THRESHOLD;
@@ -70,7 +76,13 @@ export function buildUpsImpedanceOption(series: UpsImpedanceSeries[]): EChartsCo
     grid: { top: 84, containLabel: true },
     xAxis: { type: "category", data: months },
     // RTL layout: value axis reads right-to-left alongside the Hebrew labels.
-    yAxis: { type: "value", name: "mΩ", position: "right" },
+    // Ensure each per-series replace_line markLine is visible (typically baseline×1.15); scale to 1.25× with 25% headroom.
+    yAxis: {
+      type: "value",
+      name: "mΩ",
+      position: "right",
+      max: (value: { max: number }) => Math.ceil(value.max * 1.25),
+    },
     series: series.map((s) => {
       const byMonth = new Map(s.points.map((p) => [p.month, p.value]));
       return {
@@ -124,7 +136,8 @@ export function buildPhaseBalanceOption(pb: PhaseBalance): EChartsCoreOption {
     title: { text: "איזון פאזות — עומס נוכחי" },
     tooltip: { trigger: "axis" },
     grid: { containLabel: true },
-    xAxis: { type: "value", name: "%" },
+    // Percentage axis is always 0–100; ensures the 85% warning markLine and 95% critical zone are visible.
+    xAxis: { type: "value", name: "%", max: 100 },
     // RTL layout: category labels on the right read naturally alongside the horizontal bars.
     yAxis: { type: "category", data: ["L1", "L2", "L3"], position: "right" },
     series: [

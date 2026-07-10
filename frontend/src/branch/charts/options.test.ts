@@ -101,6 +101,18 @@ test("buildVibrationOption: title, yAxis name, and RTL yAxis position are set ve
   expect(yAxis.position).toBe("right");
 });
 
+test("buildVibrationOption: yAxis.max is a function ensuring ≥5 for small data (threshold visibility)", () => {
+  const option = buildVibrationOption([vibrationSeries("מדחס 1", [1.5, 2.0, 2.5])]);
+  const yAxis = option.yAxis as Record<string, any>;
+  expect(typeof yAxis.max).toBe("function");
+  // Test with small max (2.5): should ensure at least 5
+  const resultSmall = yAxis.max({ max: 2.5 });
+  expect(resultSmall).toBeGreaterThanOrEqual(5);
+  // Test with larger max (4): should scale up
+  const resultLarge = yAxis.max({ max: 4 });
+  expect(resultLarge).toBeGreaterThan(4);
+});
+
 test("buildUpsImpedanceOption: markLine equals each series' replace_line", () => {
   const data = [upsSeries({ equipment_label: "UPS-1", replace_line: 9.2 }), upsSeries({ equipment_label: "UPS-2", replace_line: 10.0 })];
   const option = buildUpsImpedanceOption(data);
@@ -205,4 +217,11 @@ test("buildPhaseBalanceOption: title is set verbatim, categories are L1/L2/L3, y
   const yAxis = option.yAxis as Record<string, any>;
   expect(yAxis.data).toEqual(["L1", "L2", "L3"]);
   expect(yAxis.position).toBe("right");
+});
+
+test("buildPhaseBalanceOption: xAxis.max is 100 to contain the 85% warning threshold", () => {
+  const pb: PhaseBalance = { l1: 60, l2: 50, l3: 55, ts: "2026-07-08T10:00:00Z" };
+  const option = buildPhaseBalanceOption(pb);
+  const xAxis = option.xAxis as Record<string, any>;
+  expect(xAxis.max).toBe(100);
 });
