@@ -107,8 +107,8 @@ async def branch_live(websocket: WebSocket, branch_id: int) -> None:
             await asyncio.sleep(settings.live_tick_seconds)
     except WebSocketDisconnect:
         pass  # normal client-initiated disconnect — not an error
-    except Exception:
+    except Exception as exc:
         # A send after the peer went away can surface as something other than
         # WebSocketDisconnect depending on transport; treat it the same way
-        # (quiet exit) but keep a debug breadcrumb for anything unexpected.
-        logger.debug("branch %s live stream ended unexpectedly", branch_id, exc_info=True)
+        # (quiet exit) but surface unexpected errors at warning level.
+        logger.warning("live stream aborted: %s", exc, exc_info=True)

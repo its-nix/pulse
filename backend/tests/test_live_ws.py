@@ -33,14 +33,17 @@ from app.simulator.build import persist_fleet
 
 
 @pytest.fixture()
-def session_factory(db_url):
+async def session_factory(db_url):
     """A NullPool session factory bound to the same test container as `db_url`.
 
     Separate engine object from the `db` fixture's own so it never shares a
     pooled asyncpg connection across event loops.
     """
     engine = create_async_engine(db_url, poolclass=NullPool)
-    yield async_sessionmaker(engine, expire_on_commit=False)
+    try:
+        yield async_sessionmaker(engine, expire_on_commit=False)
+    finally:
+        await engine.dispose()
 
 
 @pytest.fixture(autouse=True)
@@ -96,7 +99,7 @@ async def _branch_point_ids(db, branch_id: int) -> set[str]:
 
 
 @pytest.mark.asyncio
-async def test_national_receives_frames_with_branch_point_ids(client, db):
+async def test_national_receives_frames_with_branch_point_ids(db):
     await persist_fleet(db, seed=1)
     branch_id = (await db.execute(select(Branch.id).order_by(Branch.id).limit(1))).scalar_one()
     expected_ids = await _branch_point_ids(db, branch_id)
@@ -118,7 +121,7 @@ async def test_national_receives_frames_with_branch_point_ids(client, db):
 
 
 @pytest.mark.asyncio
-async def test_no_cookie_closes_4401(client, db):
+async def test_no_cookie_closes_4401(db):
     await persist_fleet(db, seed=1)
     branch_id = (await db.execute(select(Branch.id).order_by(Branch.id).limit(1))).scalar_one()
 
@@ -131,7 +134,7 @@ async def test_no_cookie_closes_4401(client, db):
 
 
 @pytest.mark.asyncio
-async def test_regional_out_of_region_closes_4404(client, db):
+async def test_regional_out_of_region_closes_4404(db):
     await persist_fleet(db, seed=1)
     other = (
         await db.execute(
@@ -149,7 +152,7 @@ async def test_regional_out_of_region_closes_4404(client, db):
 
 
 @pytest.mark.asyncio
-async def test_nonexistent_branch_closes_4404(client, db):
+async def test_nonexistent_branch_closes_4404(db):
     await persist_fleet(db, seed=1)
     token = await _create_session(db, Role.NATIONAL_MANAGER)
 
@@ -162,7 +165,7 @@ async def test_nonexistent_branch_closes_4404(client, db):
 
 
 @pytest.mark.asyncio
-async def test_regional_in_region_ok(client, db):
+async def test_regional_in_region_ok(db):
     await persist_fleet(db, seed=1)
     branch_id = (
         await db.execute(
