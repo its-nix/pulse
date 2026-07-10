@@ -20,6 +20,8 @@ from app.api.live import router as live_router
 from app.api.notify_ws import router as notify_ws_router
 from app.api.overview import router as overview_router
 from app.api.push import router as push_router
+from app.api.thresholds import router as thresholds_router
+from app.api.workplan import router as workplan_router
 from app.core.config import settings
 from app.core.db import SessionLocal
 from app.engine.alerts import sync_alerts
@@ -349,6 +351,8 @@ app.include_router(live_router)
 app.include_router(notify_ws_router)
 app.include_router(alerts_router)
 app.include_router(push_router)
+app.include_router(workplan_router)
+app.include_router(thresholds_router)
 
 
 @app.get("/healthz")
