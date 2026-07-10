@@ -9,6 +9,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from fastapi import FastAPI
 
 from app.api.auth import router as auth_router
+from app.api.branch_detail import router as branch_detail_router
 from app.api.branches import router as branches_router
 from app.api.overview import router as overview_router
 from app.core.config import settings
@@ -63,6 +64,7 @@ app = FastAPI(
 )
 app.include_router(auth_router)
 app.include_router(branches_router)
+app.include_router(branch_detail_router)
 app.include_router(overview_router)
 
 
