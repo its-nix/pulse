@@ -24,8 +24,8 @@ export function buildVibrationOption(series: VibrationSeries[]): EChartsCoreOpti
   return {
     title: { text: "רעידות מדחס — מגמת 14 יום" },
     tooltip: { trigger: "axis" },
-    legend: { top: 24 },
-    grid: { top: 64, containLabel: true },
+    legend: { top: 44 },
+    grid: { top: 84, containLabel: true },
     xAxis: { type: "time" },
     // RTL layout: value axis reads right-to-left alongside the Hebrew labels.
     yAxis: { type: "value", name: "mm/s", position: "right" },
@@ -66,8 +66,8 @@ export function buildUpsImpedanceOption(series: UpsImpedanceSeries[]): EChartsCo
   return {
     title: { text: "עכבת סוללות UPS — 6 חודשים" },
     tooltip: { trigger: "axis" },
-    legend: { top: 24 },
-    grid: { top: 64, containLabel: true },
+    legend: { top: 44 },
+    grid: { top: 84, containLabel: true },
     xAxis: { type: "category", data: months },
     // RTL layout: value axis reads right-to-left alongside the Hebrew labels.
     yAxis: { type: "value", name: "mΩ", position: "right" },
