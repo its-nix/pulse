@@ -24,6 +24,7 @@ from app.api.thresholds import router as thresholds_router
 from app.api.workplan import router as workplan_router
 from app.core.config import settings
 from app.core.db import SessionLocal
+from app.demo import service as demo_service
 from app.engine.alerts import sync_alerts
 from app.engine.forecast import run_forecast
 from app.engine.rules import close_stale_info_findings, evaluate_tick
@@ -38,6 +39,7 @@ from app.notify.engine import (
 )
 from app.notify.transport import dispatch_pending, push_warning_batch
 from app.scoring.snapshot import write_daily_snapshots
+from app.simulator.overlay import load_active_runs
 from app.simulator.tick import run_tick
 
 IL_TZ = ZoneInfo("Asia/Jerusalem")
@@ -105,6 +107,23 @@ async def _dispatch_safely(db: AsyncSession, *, now: datetime) -> int:
         return 0
 
 
+async def _scenario_recovery_safely(db: AsyncSession, *, now: datetime) -> tuple[int, int]:
+    """Wraps the two P6 mandate (d) post-tick hooks (Plan 7 Task 2) so a bug
+    here can never fail the tick job, mirroring `_narrate_safely`/etc.
+    Self-healing for the same reason: both hooks re-derive their target rows
+    from committed state each call (an ACTIVE run + a work-order-closed
+    alert; a RECOVERING run's own decayed delta), so a missed pass is picked
+    up on the next tick.
+    """
+    try:
+        recovered = await demo_service.auto_recover_from_work_orders(db, now=now)
+        completed = await demo_service.complete_recovered_runs(db, now=now)
+        return recovered, completed
+    except Exception:
+        logger.exception("scenario auto-recovery failed")
+        return 0, 0
+
+
 async def _run_tick_job() -> None:
     """Scheduler callback: one fleet tick + rule evaluation + alert sync, same session/loop.
 
@@ -121,19 +140,40 @@ async def _run_tick_job() -> None:
     alert. Gated the same way the tick itself is: all five only run when
     `should_start_scheduler()` registered this job in the first place. Never
     raises.
+
+    Plan 7 Task 2 additions:
+      - PRE-tick: `load_active_runs` (one query) loads every ACTIVE/RECOVERING
+        `ScenarioRun`, split into `runs_by_equipment` (passed straight into
+        `run_tick` so it can overlay elevated values onto this tick's
+        readings) and `outage_branch_ids`. If any outage branches exist,
+        `ensure_outage_offline` flips their `gateway_online` flag to False
+        *before* `run_tick` runs — `run_tick`'s own `gateway_online=True`
+        filter is what actually excludes the branch's points from this
+        tick's generation, so the flag write has to land first (see
+        `app.simulator.tick`'s module docstring for the full reasoning).
+      - POST-tick, after `sync_alerts` (not before): the P6 mandate (d)
+        auto-recovery pair (`_scenario_recovery_safely` — see its own
+        docstring for why post-`sync_alerts` specifically).
     """
     try:
         now = datetime.now(UTC).replace(second=0, microsecond=0)
         async with SessionLocal() as db:
-            rows = await run_tick(db, seed=settings.sim_seed, now=now)
+            runs_by_equipment, outage_branch_ids = await load_active_runs(db)
+            if outage_branch_ids:
+                await demo_service.ensure_outage_offline(db, outage_branch_ids, now=now)
+            rows = await run_tick(
+                db, seed=settings.sim_seed, now=now, runs_by_equipment=runs_by_equipment
+            )
             outcome = await evaluate_tick(db, now=now)
             alert_outcome = await sync_alerts(db, now=now)
             notified = await _notify_safely(db, now=now)
             dispatched = await _dispatch_safely(db, now=now)
             narrated = await _narrate_safely(db)
+            recovered, completed = await _scenario_recovery_safely(db, now=now)
         logger.info(
             "tick complete: %d rows written; rules opened=%d upgraded=%d closed=%d; "
-            "alerts opened=%d deduped=%d closed=%d; notified=%d; dispatched=%d; narrated=%d",
+            "alerts opened=%d deduped=%d closed=%d; notified=%d; dispatched=%d; narrated=%d; "
+            "scenario auto-recovered=%d completed=%d",
             rows,
             outcome.opened,
             outcome.upgraded,
@@ -144,6 +184,8 @@ async def _run_tick_job() -> None:
             notified,
             dispatched,
             narrated,
+            recovered,
+            completed,
         )
     except Exception:
         logger.exception("fleet tick failed")

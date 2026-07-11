@@ -165,6 +165,51 @@ async def test_nonexistent_branch_closes_4404(db):
 
 
 @pytest.mark.asyncio
+async def test_ws_frame_shows_elevated_value_under_active_run(db):
+    """End-to-end (through the real WS route): a triggered scenario elevates
+    the live frame's value for its equipment's point, same as the tick tier."""
+    from app.demo import service
+    from app.models.fleet import BuildingSystem
+
+    await persist_fleet(db, seed=1)
+    equipment_row = (
+        await db.execute(
+            select(Equipment.id, Equipment.branch_id).where(
+                Equipment.system == BuildingSystem.HVAC, Equipment.kind == "compressor"
+            ).limit(1)
+        )
+    ).one()
+    equipment_id, branch_id = equipment_row
+    point_id = (
+        await db.execute(
+            select(MonitoringPoint.id).where(
+                MonitoringPoint.equipment_id == equipment_id,
+                MonitoringPoint.parameter == "vibration_rms",
+            )
+        )
+    ).scalar_one()
+    user = User(
+        username="demo-op", password_hash=hash_password("pass123!"),
+        totp_secret=new_totp_secret(), role=Role.NATIONAL_MANAGER, display_name="בדיקה",
+    )
+    db.add(user)
+    await db.flush()
+
+    started_at = datetime.now(UTC) - timedelta(hours=1)
+    await service.trigger(
+        db, storyline_key="bearing_wear", branch_id=branch_id,
+        equipment_id=equipment_id, warp_factor=2016.0, created_by=user.id, now=started_at,
+    )
+    token = await _create_session(db, Role.NATIONAL_MANAGER, username="demo-viewer")
+
+    with TestClient(app, cookies={"pdm_session": token}) as tc:
+        with tc.websocket_connect(f"/api/ws/branch/{branch_id}") as ws:
+            frame = ws.receive_json()
+
+    assert frame["values"][str(point_id)] > 7.5  # nominal 2.2 + plateaued delta ~6.0
+
+
+@pytest.mark.asyncio
 async def test_regional_in_region_ok(db):
     await persist_fleet(db, seed=1)
     branch_id = (
@@ -185,7 +230,7 @@ async def test_regional_in_region_ok(db):
 
 
 def test_build_frame_keys_and_types():
-    points = [(1, "vibration_rms", 1.0), (2, "supply_temp", 22.0)]
+    points = [(1, "vibration_rms", 1.0, 10, {}), (2, "supply_temp", 22.0, 11, {})]
     now = datetime(2026, 7, 8, 12, 0, tzinfo=UTC)
     frame = build_frame(points, now, seed=42)
     assert frame["ts"] == now.isoformat()
@@ -195,9 +240,44 @@ def test_build_frame_keys_and_types():
 
 
 def test_build_frame_deterministic_for_same_ts_and_seed():
-    points = [(1, "vibration_rms", 1.0)]
+    points = [(1, "vibration_rms", 1.0, 10, {})]
     now = datetime(2026, 7, 8, 12, 0, tzinfo=UTC)
     assert build_frame(points, now, seed=42) == build_frame(points, now, seed=42)
+
+
+def test_build_frame_no_overlay_matches_no_runs_by_equipment_arg():
+    """Passing an empty dict is equivalent to omitting the argument entirely."""
+    points = [(1, "vibration_rms", 1.0, 10, {})]
+    now = datetime(2026, 7, 8, 12, 0, tzinfo=UTC)
+    with_empty = build_frame(points, now, seed=42, runs_by_equipment={})
+    without_arg = build_frame(points, now, seed=42)
+    assert with_empty == without_arg
+
+
+def test_build_frame_applies_scenario_overlay_matching_tick_composition():
+    """Live-tier consistency: build_frame's overlaid value for an ACTIVE run must
+    equal what app.simulator.overlay.scenario_value itself would compute — the
+    same function both tiers call."""
+    from app.models.scenario import ScenarioRun, ScenarioStatus
+    from app.simulator import overlay as overlay_module
+
+    started_at = datetime(2026, 7, 8, 12, 0, tzinfo=UTC)
+    now = started_at + timedelta(hours=1)
+    run = ScenarioRun(
+        id=1, storyline="bearing_wear", branch_id=1, equipment_id=10,
+        warp_factor=2016.0, params={}, status=ScenarioStatus.ACTIVE,
+        started_at=started_at, created_by=1,
+    )
+    points = [(1, "vibration_rms", 2.2, 10, {})]
+
+    frame = build_frame(points, now, seed=42, runs_by_equipment={10: run})
+    plain_frame = build_frame(points, now, seed=42)
+
+    expected = overlay_module.scenario_value(
+        10, "vibration_rms", plain_frame["values"]["1"], 2.2, now, {10: run}
+    )
+    assert frame["values"]["1"] == pytest.approx(expected)
+    assert frame["values"]["1"] > plain_frame["values"]["1"]  # actually elevated
 
 
 @pytest.mark.asyncio
