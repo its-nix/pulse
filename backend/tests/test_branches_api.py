@@ -3,7 +3,7 @@
 import pytest
 from sqlalchemy import select
 
-from app.models.fleet import Branch
+from app.models.fleet import Branch, Equipment, MonitoringPoint
 from app.models.user import Role
 from app.simulator.build import persist_fleet
 from tests.helpers import login_as
@@ -41,8 +41,22 @@ async def test_regional_cannot_read_other_region_points(client, db):
     points = ok.json()
     assert len(points) > 0
     assert set(points[0].keys()) == {
-        "id", "parameter", "unit", "nominal", "equipment_label", "system",
+        "id", "parameter", "unit", "nominal", "equipment_id", "equipment_label", "system",
     }
+
+    equipment_by_point = dict(
+        (
+            await db.execute(
+                select(MonitoringPoint.id, MonitoringPoint.equipment_id).where(
+                    MonitoringPoint.equipment_id.in_(
+                        select(Equipment.id).where(Equipment.branch_id == branches[0]["id"])
+                    )
+                )
+            )
+        ).all()
+    )
+    for point in points:
+        assert point["equipment_id"] == equipment_by_point[point["id"]]
 
 
 @pytest.mark.asyncio

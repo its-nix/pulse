@@ -29,6 +29,7 @@ class BranchPointOut(BaseModel):
     parameter: str
     unit: str
     nominal: float
+    equipment_id: int
     equipment_label: str
     system: str
 
@@ -79,7 +80,7 @@ async def list_branch_points(
         raise HTTPException(status_code=404, detail="not_found")
 
     stmt = (
-        select(MonitoringPoint, Equipment.label, Equipment.system)
+        select(MonitoringPoint, Equipment.id, Equipment.label, Equipment.system)
         .join(Equipment, MonitoringPoint.equipment_id == Equipment.id)
         .where(Equipment.branch_id == branch_id)
         .order_by(MonitoringPoint.id)
@@ -91,8 +92,9 @@ async def list_branch_points(
             parameter=point.parameter,
             unit=point.unit,
             nominal=point.nominal,
+            equipment_id=equipment_id,
             equipment_label=label,
             system=system.value,
         )
-        for point, label, system in rows
+        for point, equipment_id, label, system in rows
     ]
