@@ -80,6 +80,30 @@ _NATIONAL_ONLY = require_roles(Role.NATIONAL_MANAGER)
 # recently) — see `perform_reset`'s step 2 for the exact precedence.
 _RESET_FALLBACK_WINDOW = timedelta(hours=24)
 
+# Hard floor on how far back `since` (whether caller-provided or derived) is
+# ever allowed to reach — see the "since floor" note in `perform_reset`'s
+# docstring (Task 4 review Critical 1): a stale/typo'd/copy-pasted `since`
+# (e.g. an old demo's timestamp, or epoch) must not be able to delete a full
+# year of real backfilled history for equipment that merely once hosted a
+# scenario run. 7 days comfortably covers any plausible single demo session
+# while structurally bounding the blast radius regardless of caller input.
+_RESET_SINCE_FLOOR = timedelta(days=7)
+
+
+class ResetPhaseError(RuntimeError):
+    """Raised by `perform_reset` when one of its numbered phases (see its
+    docstring) throws — carries the phase name so both callers (the API
+    route and the CLI) can tell the operator exactly how far the reset got
+    and that re-running it is the correct recovery action (see the
+    docstring's "partial failure & retry" section for which phases are
+    strictly idempotent vs. merely safe-to-repeat).
+    """
+
+    def __init__(self, phase: str, original: Exception) -> None:
+        self.phase = phase
+        self.original = original
+        super().__init__(f"reset failed during phase {phase!r}: {original}")
+
 _WEEKDAY_HE_EN: dict[str, str] = {
     "mon": "Monday", "tue": "Tuesday", "wed": "Wednesday", "thu": "Thursday",
     "fri": "Friday", "sat": "Saturday", "sun": "Sunday",
@@ -144,6 +168,7 @@ class ResetIn(BaseModel):
 
 class ResetOut(BaseModel):
     since: datetime
+    since_clamped: bool
     runs_completed: int
     branches_affected: list[int]
     readings_deleted: int
@@ -190,23 +215,80 @@ def _progress_pct(run: ScenarioRun, storyline: Storyline, now: datetime) -> floa
     return None
 
 
-async def _run_out(db: AsyncSession, run: ScenarioRun, *, now: datetime) -> RunOut:
-    branch = await db.get(Branch, run.branch_id)
-    equipment = await db.get(Equipment, run.equipment_id) if run.equipment_id is not None else None
+def _build_run_out(
+    run: ScenarioRun, *, branch_name: str, equipment_label: str | None, now: datetime
+) -> RunOut:
     storyline = STORYLINES[run.storyline]
     return RunOut(
         id=run.id,
         storyline=run.storyline,
         name_he=storyline.name_he,
         branch_id=run.branch_id,
-        branch_name=branch.name if branch is not None else "",
+        branch_name=branch_name,
         equipment_id=run.equipment_id,
-        equipment_label=equipment.label if equipment is not None else None,
+        equipment_label=equipment_label,
         warp_factor=run.warp_factor,
         status=run.status.value,
         started_at=run.started_at,
         progress_pct=_progress_pct(run, storyline, now),
     )
+
+
+async def _run_out(db: AsyncSession, run: ScenarioRun, *, now: datetime) -> RunOut:
+    """Single-run `RunOut` builder for routes that only ever build exactly one
+    (trigger/abort/outage/restore) — a `db.get` pair here is not an N+1 since
+    there's only ever one row in play. `GET /api/demo/state`'s (potentially
+    multi-row) list uses `_run_outs_batch` instead, which resolves every
+    run's branch/equipment names via two batched queries total regardless of
+    how many runs are in the list (see that function's docstring)."""
+    branch = await db.get(Branch, run.branch_id)
+    equipment = await db.get(Equipment, run.equipment_id) if run.equipment_id is not None else None
+    return _build_run_out(
+        run,
+        branch_name=branch.name if branch is not None else "",
+        equipment_label=equipment.label if equipment is not None else None,
+        now=now,
+    )
+
+
+async def _run_outs_batch(
+    db: AsyncSession, runs: list[ScenarioRun], *, now: datetime
+) -> list[RunOut]:
+    """Same output as calling `_run_out` once per run, but resolves every
+    run's branch name / equipment label via two batched `IN (...)` queries
+    (keyed on the distinct ids actually present across `runs`) instead of
+    `_run_out`'s per-run `db.get(Branch, ...)` + `db.get(Equipment, ...)`
+    pair — avoids the N+1 `GET /api/demo/state` previously had (Task 4
+    review Important I4). A live demo's run list is normally small, but
+    there's no contractual bound on it, so this scales flat regardless."""
+    branch_ids = {r.branch_id for r in runs}
+    equipment_ids = {r.equipment_id for r in runs if r.equipment_id is not None}
+
+    branch_names: dict[int, str] = {}
+    if branch_ids:
+        branch_rows = await db.execute(
+            select(Branch.id, Branch.name).where(Branch.id.in_(branch_ids))
+        )
+        branch_names = {bid: name for bid, name in branch_rows.all()}
+
+    equipment_labels: dict[int, str] = {}
+    if equipment_ids:
+        equipment_rows = await db.execute(
+            select(Equipment.id, Equipment.label).where(Equipment.id.in_(equipment_ids))
+        )
+        equipment_labels = {eid: label for eid, label in equipment_rows.all()}
+
+    return [
+        _build_run_out(
+            r,
+            branch_name=branch_names.get(r.branch_id, ""),
+            equipment_label=(
+                equipment_labels.get(r.equipment_id) if r.equipment_id is not None else None
+            ),
+            now=now,
+        )
+        for r in runs
+    ]
 
 
 # --- GET /api/demo/state --------------------------------------------------------
@@ -216,7 +298,7 @@ async def _run_out(db: AsyncSession, run: ScenarioRun, *, now: datetime) -> RunO
 async def get_state(db: Annotated[AsyncSession, Depends(get_db)]) -> StateOut:
     now = _now()
     runs = await service.active_runs(db)
-    run_outs = [await _run_out(db, r, now=now) for r in runs]
+    run_outs = await _run_outs_batch(db, runs, now=now)
 
     outage_stmt = select(Branch).where(Branch.gateway_online.is_(False)).order_by(Branch.name)
     outage_branches = [
@@ -477,7 +559,11 @@ async def perform_reset(
           `now - 24h`. This last fallback is a deliberately conservative
           "clean up anything from about today" default, documented here since
           the brief only pins the *number* (24h), not the derivation when
-          both prior signals are empty.
+          both prior signals are empty. Whatever value comes out of this
+          derivation (INCLUDING a caller-supplied explicit `since`) is then
+          floored at `now - _RESET_SINCE_FLOOR` (7 days) — see "since floor"
+          below; `since_clamped` in the return value/audit row records
+          whether that floor actually bit.
       (3) affected branches/equipment = the union of every branch/equipment
           touched in (1) AND every `ScenarioRun` (any status) whose
           `started_at` falls in `[since, now]` — this second half matters
@@ -504,172 +590,234 @@ async def perform_reset(
           branch, not just the affected ones) is deleted and
           `seed_thresholds.seed_defaults` re-run — a deliberate GLOBAL
           restore (P6 mandate f), not scoped to affected equipment; the brief
-          calls this out explicitly as "the demo-safe semantic."
+          calls this out explicitly as "the demo-safe semantic." Delete and
+          reseed commit together, ONCE, as a single transaction (`seed_defaults(
+          db, commit=False)` — see that function's docstring) — there is no
+          window where `threshold_configs` is observably empty to another
+          session, so a crash here can never leave the fleet's rule evaluator
+          silently comparing readings against zero thresholds.
       (7) one `AuditLog(action="demo_reset")` row carrying every count below.
           Audit rows themselves (this one included, and everything the demo
           session itself wrote) are never deleted — `AuditLog` has no delete
           code path anywhere in this codebase (append-only, spec §7.5).
+
+    Since floor (Task 4 review Critical 1): a caller-provided `since` (API
+    body or `--since`) is clamped to `max(since, now - _RESET_SINCE_FLOOR)`
+    — a stale/typo'd/old-demo `since` (e.g. epoch) can therefore never reach
+    further back than 7 days, no matter what the caller passes. This lives
+    HERE (not in `reset_demo`'s route-level validation) specifically so the
+    CLI's `_cmd_reset` — which calls this function directly and has no
+    validation of its own — gets the same protection for free, per the
+    review's explicit instruction not to duplicate the guard per-caller.
+
+    Partial-failure behavior & retry (Task 4 review Important I1): this is a
+    chain of separately-committed phases, not one transaction — phase (1)'s
+    per-run loop commits once per `service.abort`/`complete_recovery`/
+    `abort_outage` call, phase (4)'s readings delete commits before the CAgg
+    refresh runs (which itself needs autocommit and cannot be part of any
+    SQLAlchemy transaction), phase (5)'s six deletes share one commit, phase
+    (6)'s delete+reseed now share one commit (see above), and phase (7)'s
+    audit row is its own commit. If an exception is raised partway through,
+    every phase that already committed STAYS committed — this function does
+    not swallow or roll anything back — and it re-raises as
+    `ResetPhaseError(phase, original_exception)` naming the last phase that
+    had started, so a caller can tell the operator exactly how far the reset
+    got. Re-running `perform_reset` (same `since` or omitted) is the correct
+    recovery action and is SAFE:
+      - phase (1) is strictly idempotent by construction — a re-run finds no
+        active/recovering runs left (they're already terminal), so it's a
+        no-op the second time.
+      - phase (6) is strictly idempotent — delete-all + insert-missing always
+        converges to exactly `DEFAULT_THRESHOLDS`, however many times it runs.
+      - phases (3)-(5) are safe-to-repeat but NOT strictly idempotent against
+        a second call with a *different* `now` (which every retry has, since
+        `now` is real wall-clock time): a retry recomputes its own window and
+        may sweep a slightly wider (monotonically growing) set of rows than
+        the failed attempt would have — it never leaves stale reset-eligible
+        data behind, but two retries are not guaranteed to report identical
+        counts.
+      - phase (7) intentionally is NOT idempotent — every successful attempt
+        appends its own `AuditLog` row (append-only, by design), so a crash
+        before phase (7) means no audit row records that attempt; the
+        eventual successful retry's row is the first evidence a reset ran.
     """
-    # --- (1) drive every active/recovering run to a terminal state now -----
-    touched_runs = await service.active_runs(db)
-    touched_branch_ids: set[int] = set()
-    touched_equipment_ids: set[int] = set()
-    touched_started_ats: list[datetime] = []
+    phase = "1_terminate_active_runs"
+    try:
+        # --- (1) drive every active/recovering run to a terminal state now -
+        touched_runs = await service.active_runs(db)
+        touched_branch_ids: set[int] = set()
+        touched_equipment_ids: set[int] = set()
+        touched_started_ats: list[datetime] = []
 
-    for run in touched_runs:
-        touched_branch_ids.add(run.branch_id)
-        if run.equipment_id is not None:
-            touched_equipment_ids.add(run.equipment_id)
-        touched_started_ats.append(run.started_at)
+        for run in touched_runs:
+            touched_branch_ids.add(run.branch_id)
+            if run.equipment_id is not None:
+                touched_equipment_ids.add(run.equipment_id)
+            touched_started_ats.append(run.started_at)
 
-        if run.status == ScenarioStatus.ACTIVE:
-            if run.equipment_id is None:
-                await service.abort_outage(db, run, now=now)
-            else:
-                await service.abort(db, run, now=now)
+            if run.status == ScenarioStatus.ACTIVE:
+                if run.equipment_id is None:
+                    await service.abort_outage(db, run, now=now)
+                else:
+                    await service.abort(db, run, now=now)
+                    await service.complete_recovery(db, run, now=now)
+            elif run.status == ScenarioStatus.RECOVERING:
+                if run.equipment_id is None:
+                    branch = await db.get(Branch, run.branch_id)
+                    if branch is not None:
+                        branch.gateway_online = True
+                        await db.commit()
                 await service.complete_recovery(db, run, now=now)
-        elif run.status == ScenarioStatus.RECOVERING:
-            if run.equipment_id is None:
-                branch = await db.get(Branch, run.branch_id)
-                if branch is not None:
-                    branch.gateway_online = True
-                    await db.commit()
-            await service.complete_recovery(db, run, now=now)
 
-    # --- (2) determine `since` ----------------------------------------------
-    if since is None:
-        if touched_started_ats:
-            since = min(touched_started_ats)
-        else:
-            recent_stmt = select(func.min(ScenarioRun.started_at)).where(
-                ScenarioRun.ended_at.is_not(None),
-                ScenarioRun.ended_at >= now - _RESET_FALLBACK_WINDOW,
-            )
-            recent_min = (await db.execute(recent_stmt)).scalar_one_or_none()
-            since = recent_min if recent_min is not None else now - _RESET_FALLBACK_WINDOW
-
-    # --- (3) affected branches/equipment ------------------------------------
-    window_stmt = select(ScenarioRun.branch_id, ScenarioRun.equipment_id).where(
-        ScenarioRun.started_at >= since, ScenarioRun.started_at <= now
-    )
-    for branch_id, equipment_id in (await db.execute(window_stmt)).all():
-        touched_branch_ids.add(branch_id)
-        if equipment_id is not None:
-            touched_equipment_ids.add(equipment_id)
-
-    # --- (4) scenario-window readings for affected equipment + CAgg refresh -
-    readings_deleted = 0
-    if touched_equipment_ids:
-        point_ids = [
-            row[0]
-            for row in (
-                await db.execute(
-                    select(MonitoringPoint.id).where(
-                        MonitoringPoint.equipment_id.in_(touched_equipment_ids)
-                    )
+        # --- (2) determine `since`, then floor it ---------------------------
+        phase = "2_determine_since"
+        if since is None:
+            if touched_started_ats:
+                since = min(touched_started_ats)
+            else:
+                recent_stmt = select(func.min(ScenarioRun.started_at)).where(
+                    ScenarioRun.ended_at.is_not(None),
+                    ScenarioRun.ended_at >= now - _RESET_FALLBACK_WINDOW,
                 )
-            ).all()
-        ]
-        if point_ids:
-            readings_deleted = await _exec_delete(
+                recent_min = (await db.execute(recent_stmt)).scalar_one_or_none()
+                since = recent_min if recent_min is not None else now - _RESET_FALLBACK_WINDOW
+
+        since_floor = now - _RESET_SINCE_FLOOR
+        since_clamped = since < since_floor
+        if since_clamped:
+            since = since_floor
+
+        # --- (3) affected branches/equipment --------------------------------
+        phase = "3_affected_scope"
+        window_stmt = select(ScenarioRun.branch_id, ScenarioRun.equipment_id).where(
+            ScenarioRun.started_at >= since, ScenarioRun.started_at <= now
+        )
+        for branch_id, equipment_id in (await db.execute(window_stmt)).all():
+            touched_branch_ids.add(branch_id)
+            if equipment_id is not None:
+                touched_equipment_ids.add(equipment_id)
+
+        # --- (4) scenario-window readings for affected equipment + CAgg -----
+        phase = "4_readings_delete_and_cagg_refresh"
+        readings_deleted = 0
+        if touched_equipment_ids:
+            point_ids = [
+                row[0]
+                for row in (
+                    await db.execute(
+                        select(MonitoringPoint.id).where(
+                            MonitoringPoint.equipment_id.in_(touched_equipment_ids)
+                        )
+                    )
+                ).all()
+            ]
+            if point_ids:
+                readings_deleted = await _exec_delete(
+                    db,
+                    delete(Reading).where(
+                        Reading.point_id.in_(point_ids), Reading.ts >= since, Reading.ts <= now
+                    ),
+                )
+                await db.commit()
+                await _refresh_readings_caggs(db, start=since, end=now)
+
+        # --- (5) derived artifacts, branch-wide, time-windowed --------------
+        phase = "5_branch_wide_artifact_delete"
+        deliveries_deleted = outbox_deleted = work_orders_deleted = 0
+        alerts_deleted = findings_deleted = mute_rules_deleted = 0
+
+        if touched_branch_ids:
+            branch_ids = list(touched_branch_ids)
+            branch_alert_ids = select(Alert.id).where(Alert.branch_id.in_(branch_ids))
+
+            deliveries_deleted = await _exec_delete(
                 db,
-                delete(Reading).where(
-                    Reading.point_id.in_(point_ids), Reading.ts >= since, Reading.ts <= now
+                delete(NotificationDelivery).where(
+                    NotificationDelivery.alert_id.in_(branch_alert_ids),
+                    NotificationDelivery.created_at >= since,
                 ),
             )
+
+            outbox_deleted = await _exec_delete(
+                db,
+                delete(OutboxMessage).where(
+                    OutboxMessage.alert_id.in_(branch_alert_ids),
+                    OutboxMessage.created_at >= since,
+                ),
+            )
+
+            work_orders_deleted = await _exec_delete(
+                db,
+                delete(WorkOrder).where(
+                    WorkOrder.branch_id.in_(branch_ids), WorkOrder.created_at >= since
+                ),
+            )
+
+            alerts_deleted = await _exec_delete(
+                db,
+                delete(Alert).where(Alert.branch_id.in_(branch_ids), Alert.opened_at >= since),
+            )
+
+            branch_point_ids = (
+                select(MonitoringPoint.id)
+                .join(Equipment, MonitoringPoint.equipment_id == Equipment.id)
+                .where(Equipment.branch_id.in_(branch_ids))
+            )
+            findings_deleted = await _exec_delete(
+                db,
+                delete(Finding).where(
+                    Finding.monitoring_point_id.in_(branch_point_ids),
+                    Finding.opened_at >= since,
+                ),
+            )
+
+            branch_equipment_ids = select(Equipment.id).where(Equipment.branch_id.in_(branch_ids))
+            mute_rules_deleted = await _exec_delete(
+                db,
+                delete(MuteRule).where(
+                    MuteRule.equipment_id.in_(branch_equipment_ids),
+                    MuteRule.created_at >= since,
+                ),
+            )
+
             await db.commit()
-            await _refresh_readings_caggs(db, start=since, end=now)
 
-    # --- (5) derived artifacts, branch-wide, time-windowed ------------------
-    deliveries_deleted = outbox_deleted = work_orders_deleted = 0
-    alerts_deleted = findings_deleted = mute_rules_deleted = 0
-
-    if touched_branch_ids:
-        branch_ids = list(touched_branch_ids)
-        branch_alert_ids = select(Alert.id).where(Alert.branch_id.in_(branch_ids))
-
-        deliveries_deleted = await _exec_delete(
-            db,
-            delete(NotificationDelivery).where(
-                NotificationDelivery.alert_id.in_(branch_alert_ids),
-                NotificationDelivery.created_at >= since,
-            ),
-        )
-
-        outbox_deleted = await _exec_delete(
-            db,
-            delete(OutboxMessage).where(
-                OutboxMessage.alert_id.in_(branch_alert_ids),
-                OutboxMessage.created_at >= since,
-            ),
-        )
-
-        work_orders_deleted = await _exec_delete(
-            db,
-            delete(WorkOrder).where(
-                WorkOrder.branch_id.in_(branch_ids), WorkOrder.created_at >= since
-            ),
-        )
-
-        alerts_deleted = await _exec_delete(
-            db,
-            delete(Alert).where(Alert.branch_id.in_(branch_ids), Alert.opened_at >= since),
-        )
-
-        branch_point_ids = (
-            select(MonitoringPoint.id)
-            .join(Equipment, MonitoringPoint.equipment_id == Equipment.id)
-            .where(Equipment.branch_id.in_(branch_ids))
-        )
-        findings_deleted = await _exec_delete(
-            db,
-            delete(Finding).where(
-                Finding.monitoring_point_id.in_(branch_point_ids),
-                Finding.opened_at >= since,
-            ),
-        )
-
-        branch_equipment_ids = select(Equipment.id).where(Equipment.branch_id.in_(branch_ids))
-        mute_rules_deleted = await _exec_delete(
-            db,
-            delete(MuteRule).where(
-                MuteRule.equipment_id.in_(branch_equipment_ids),
-                MuteRule.created_at >= since,
-            ),
-        )
-
+        # --- (6) global §9.2 threshold restore (P6 mandate f), ATOMIC -------
+        phase = "6_threshold_restore"
+        threshold_overrides_deleted = await _exec_delete(db, delete(ThresholdConfig))
+        threshold_defaults_reset = await seed_thresholds.seed_defaults(db, commit=False)
         await db.commit()
 
-    # --- (6) global §9.2 threshold restore (P6 mandate f) --------------------
-    threshold_overrides_deleted = await _exec_delete(db, delete(ThresholdConfig))
-    await db.commit()
-    threshold_defaults_reset = await seed_thresholds.seed_defaults(db)
+        counts: dict[str, Any] = {
+            "since": since,
+            "since_clamped": since_clamped,
+            "runs_completed": len(touched_runs),
+            "branches_affected": sorted(touched_branch_ids),
+            "readings_deleted": readings_deleted,
+            "findings_deleted": findings_deleted,
+            "alerts_deleted": alerts_deleted,
+            "work_orders_deleted": work_orders_deleted,
+            "deliveries_deleted": deliveries_deleted,
+            "outbox_deleted": outbox_deleted,
+            "mute_rules_deleted": mute_rules_deleted,
+            "threshold_overrides_deleted": threshold_overrides_deleted,
+            "threshold_defaults_reset": threshold_defaults_reset,
+        }
 
-    counts: dict[str, Any] = {
-        "since": since,
-        "runs_completed": len(touched_runs),
-        "branches_affected": sorted(touched_branch_ids),
-        "readings_deleted": readings_deleted,
-        "findings_deleted": findings_deleted,
-        "alerts_deleted": alerts_deleted,
-        "work_orders_deleted": work_orders_deleted,
-        "deliveries_deleted": deliveries_deleted,
-        "outbox_deleted": outbox_deleted,
-        "mute_rules_deleted": mute_rules_deleted,
-        "threshold_overrides_deleted": threshold_overrides_deleted,
-        "threshold_defaults_reset": threshold_defaults_reset,
-    }
-
-    # --- (7) audit (this row, and every prior demo-session row, is KEPT) ----
-    db.add(
-        AuditLog(
-            actor=actor, action="demo_reset", entity="demo",
-            details={
-                k: (v.isoformat() if isinstance(v, datetime) else v) for k, v in counts.items()
-            },
+        # --- (7) audit (this row, and every prior demo-session row, is KEPT)
+        phase = "7_audit_row"
+        db.add(
+            AuditLog(
+                actor=actor, action="demo_reset", entity="demo",
+                details={
+                    k: (v.isoformat() if isinstance(v, datetime) else v)
+                    for k, v in counts.items()
+                },
+            )
         )
-    )
-    await db.commit()
+        await db.commit()
+    except Exception as exc:
+        raise ResetPhaseError(phase, exc) from exc
 
     return counts
 
@@ -680,8 +828,37 @@ async def reset_demo(
     user: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> ResetOut:
+    """The logical demo reset — DESTRUCTIVE. Deletes all Findings/Alerts/Work
+    Orders/NotificationDeliveries/OutboxMessages/MuteRules created/opened
+    since `since` (default: derived from the current/recent scenario
+    session — see `perform_reset`'s docstring) for every branch that scenario
+    activity touched, plus that window's simulated Readings for the affected
+    equipment. ALSO restores EVERY `ThresholdConfig` row, fleet-wide, to the
+    §9.2 defaults — including branches this reset otherwise never touches,
+    permanently discarding any manager's client-tuned override anywhere in
+    the system. `since` is floored at 7 days before `now` regardless of what
+    is supplied (`since_clamped` in the response says whether that floor was
+    applied). Intended for demo/staging resets between sessions — do not
+    call against a deployment carrying real client data.
+
+    On a mid-reset failure this returns 500 with the failed phase named in
+    the detail; re-running this same request is the correct recovery step
+    (see `perform_reset`'s "Partial-failure behavior & retry" docstring
+    section for exactly what a retry repeats vs. skips).
+    """
     now = _now()
     if body.since is not None and body.since > now:
         raise HTTPException(status_code=422, detail="since_must_not_be_in_future")
-    counts = await perform_reset(db, since=body.since, actor=user.username, now=now)
+    try:
+        counts = await perform_reset(db, since=body.since, actor=user.username, now=now)
+    except ResetPhaseError as exc:
+        raise HTTPException(
+            status_code=500,
+            detail=(
+                f"demo reset failed during phase '{exc.phase}': {exc.original}. "
+                "Re-running POST /api/demo/reset (same body) is safe -- see "
+                "perform_reset's docstring for which phases repeat idempotently "
+                "vs. merely safely on retry."
+            ),
+        ) from exc
     return ResetOut(**counts)

@@ -53,8 +53,19 @@ DEFAULT_THRESHOLDS: list[ThresholdSeed] = [
 ]
 
 
-async def seed_defaults(db: AsyncSession) -> int:
-    """Insert missing default (equipment_id NULL) threshold rows. Returns rows inserted."""
+async def seed_defaults(db: AsyncSession, *, commit: bool = True) -> int:
+    """Insert missing default (equipment_id NULL) threshold rows. Returns rows inserted.
+
+    `commit=False` lets a caller fold this insert into a larger transaction
+    it already controls, so a delete-then-reseed pair (e.g.
+    `app.api.demo.perform_reset`'s global threshold restore) commits ONCE,
+    atomically -- the insert-if-missing `existing_stmt` query below still
+    sees the caller's just-executed-but-uncommitted delete within the same
+    transaction/session (ordinary read-your-own-writes), so the "insert
+    missing" logic is correct either way. Every other caller (`seed_if_empty`,
+    this module's own `python -m` entrypoint) wants the default,
+    self-committing behavior and should not pass this.
+    """
     existing_stmt = select(ThresholdConfig.parameter).where(ThresholdConfig.equipment_id.is_(None))
     existing = (await db.execute(existing_stmt)).scalars().all()
     existing_params = set(existing)
@@ -75,7 +86,8 @@ async def seed_defaults(db: AsyncSession) -> int:
         )
         inserted += 1
 
-    await db.commit()
+    if commit:
+        await db.commit()
     return inserted
 
 

@@ -129,11 +129,27 @@ async def _cmd_abort(args: argparse.Namespace, session_factory: SessionFactory) 
 
 
 async def _cmd_reset(args: argparse.Namespace, session_factory: SessionFactory) -> int:
-    from app.api.demo import perform_reset
+    from app.api.demo import ResetPhaseError, perform_reset
 
+    # No extra validation here on purpose: `perform_reset` itself floors
+    # `since` at `now - 7d` (see its "since floor" docstring section) and
+    # handles/reports mid-run failures, so both callers (this CLI and the
+    # API route) get identical protection without duplicating the guard.
     since = datetime.fromisoformat(args.since) if args.since else None
     async with session_factory() as db:
-        counts = await perform_reset(db, since=since, actor=None, now=_now())
+        try:
+            counts = await perform_reset(db, since=since, actor=None, now=_now())
+        except ResetPhaseError as exc:
+            print(
+                f"error: reset failed during phase '{exc.phase}': {exc.original}",
+                file=sys.stderr,
+            )
+            print(
+                "Re-running `reset` (same --since) is safe -- see "
+                "perform_reset's docstring for what a retry repeats.",
+                file=sys.stderr,
+            )
+            return 1
         print("Reset complete:")
         for key, value in counts.items():
             printed = value.isoformat() if isinstance(value, datetime) else value

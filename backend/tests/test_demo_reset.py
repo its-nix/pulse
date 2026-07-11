@@ -280,8 +280,14 @@ async def test_full_reset_deletion_scope(client, db):
 
 @pytest.mark.asyncio
 async def test_reset_then_immediate_retrigger_alerts_again(client, db):
-    """P6 mandate e: reset must leave no dedup window / open work order that
-    blocks re-running the exact same storyline immediately."""
+    """P6 mandate e -- but read closely (Task 4 review I3): this proves reset
+    clears a still-OPEN *Finding* that would otherwise block a retrigger
+    (`build_scenario_mess`'s Alert is CLOSED via work order before reset
+    runs, but its Finding is never closed), NOT that reset clears a
+    dedup-eligible *Alert*/dedup window -- a CLOSED alert was never
+    dedup-eligible in the first place (`_find_dedup_target` only matches
+    `Alert.status == OPEN`). See `test_reset_clears_open_alert_dedup_window`
+    below for the actual dedup-window case mandate e describes."""
     await login_as(client, db, Role.NATIONAL_MANAGER, username="national")
     user_id = await user_id_for(db, "national")
     mess = await build_scenario_mess(db, user_id=user_id)
@@ -315,6 +321,84 @@ async def test_reset_then_immediate_retrigger_alerts_again(client, db):
         )
     ).scalar_one()
     assert new_alert.severity == "critical"
+
+
+@pytest.mark.asyncio
+async def test_reset_clears_open_alert_dedup_window(client, db):
+    """P6 mandate e, the actual claim (Task 4 review I3): leave the Alert
+    genuinely OPEN (dedup-eligible: same equipment + rule + mapped severity)
+    going into reset, then retrigger and force an immediate crossing --
+    skipping the storyline's simulated ramp so the retrigger's timing is
+    fully controlled here, landing well inside the 1h dedup window relative
+    to the pre-reset alert's `last_seen_at` -- and assert a brand-new OPEN
+    alert is created, not folded into a ghost of the deleted one.
+    """
+    await login_as(client, db, Role.NATIONAL_MANAGER, username="national")
+    user_id = await user_id_for(db, "national")
+    await seed_if_empty(db)
+
+    branch = await make_branch(db, name="branch-open-dedup")
+    equipment = await make_equipment(db, branch, system=BuildingSystem.HVAC)
+    point = await make_point(db, equipment, "vibration_rms", 2.2)
+    await db.commit()
+
+    await service.trigger(
+        db, storyline_key="bearing_wear", branch_id=branch.id,
+        equipment_id=equipment.id, warp_factor=2016.0, created_by=user_id, now=NOW,
+    )
+
+    # Force values: write a Reading directly instead of waiting out the
+    # storyline's simulated ramp, so this test controls exactly when the
+    # pre-reset alert's `last_seen_at` lands.
+    crossing_now = NOW + timedelta(minutes=5)
+    db.add(Reading(ts=crossing_now, point_id=point.id, value=9.0, quality=0))
+    await db.commit()
+    await evaluate_tick(db, now=crossing_now)
+    outcome1 = await sync_alerts(db, now=crossing_now)
+    assert outcome1.opened == 1
+
+    open_alert = (
+        await db.execute(
+            select(Alert).where(
+                Alert.equipment_id == equipment.id, Alert.status == AlertStatus.OPEN
+            )
+        )
+    ).scalar_one()
+    assert open_alert.severity == "critical"  # same key a retrigger below will produce
+
+    resp = await client.post("/api/demo/reset", json={})
+    assert resp.status_code == 200
+
+    # The dedup-eligible OPEN alert is actually gone, not merely closed.
+    assert (await db.get(Alert, open_alert.id)) is None
+
+    await service.trigger(
+        db, storyline_key="bearing_wear", branch_id=branch.id,
+        equipment_id=equipment.id, warp_factor=2016.0, created_by=user_id,
+        now=crossing_now + timedelta(minutes=1),
+    )
+    retrigger_crossing = crossing_now + timedelta(minutes=30)  # inside the 1h dedup window
+    db.add(Reading(ts=retrigger_crossing, point_id=point.id, value=9.0, quality=0))
+    await db.commit()
+    outcome2 = await evaluate_tick(db, now=retrigger_crossing)
+    assert outcome2.opened == 1  # brand-new Finding, nothing pre-blocks it
+
+    alert_outcome2 = await sync_alerts(db, now=retrigger_crossing)
+    assert alert_outcome2.opened == 1
+    assert alert_outcome2.deduped == 0  # NOT folded into a ghost of the deleted OPEN alert
+
+    open_alerts = (
+        await db.execute(
+            select(Alert).where(
+                Alert.equipment_id == equipment.id, Alert.status == AlertStatus.OPEN
+            )
+        )
+    ).scalars().all()
+    assert len(open_alerts) == 1
+    new_alert = open_alerts[0]
+    assert new_alert.id != open_alert.id
+    assert new_alert.severity == "critical"
+    assert new_alert.repeat_count == 1  # not incremented via dedup
 
 
 @pytest.mark.asyncio
@@ -356,5 +440,51 @@ async def test_reset_respects_explicit_since(client, db):
     assert resp.status_code == 200
     body = resp.json()
     assert datetime.fromisoformat(body["since"]) == explicit_since
+    assert body["since_clamped"] is False
 
     assert (await db.get(Alert, mess["alert"].id)) is None
+
+
+@pytest.mark.asyncio
+async def test_reset_since_floor_clamps_stale_value(client, db):
+    """Task 4 review Critical 1: an old/typo'd `since` (e.g. epoch, or a
+    prior demo session's leftover timestamp) must not be able to reach
+    further back than 7 days no matter what the caller passes --
+    `perform_reset` clamps it and reports the clamp so the caller/audit trail
+    both know the supplied value was overridden."""
+    await login_as(client, db, Role.NATIONAL_MANAGER, username="national")
+
+    ancient_since = datetime(1970, 1, 1, tzinfo=UTC)
+    resp = await client.post("/api/demo/reset", json={"since": ancient_since.isoformat()})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["since_clamped"] is True
+    clamped_since = datetime.fromisoformat(body["since"])
+    assert clamped_since > ancient_since
+    assert (datetime.now(UTC) - clamped_since) <= timedelta(days=7, minutes=5)
+
+    audit = (
+        await db.execute(select(AuditLog).where(AuditLog.action == "demo_reset"))
+    ).scalar_one()
+    assert audit.details["since_clamped"] is True
+
+
+@pytest.mark.asyncio
+async def test_reset_mid_failure_returns_500_with_failed_phase(client, db, monkeypatch):
+    """Task 4 review Important I1: a mid-reset exception must surface as a
+    500 naming the phase that failed and telling the caller re-running is
+    the correct recovery step, not a bare/opaque error."""
+    await login_as(client, db, Role.NATIONAL_MANAGER, username="national")
+
+    import app.engine.seed_thresholds as seed_thresholds
+
+    async def _boom(db, *, commit=True):
+        raise RuntimeError("simulated threshold-seed failure")
+
+    monkeypatch.setattr(seed_thresholds, "seed_defaults", _boom)
+
+    resp = await client.post("/api/demo/reset", json={})
+    assert resp.status_code == 500
+    detail = resp.json()["detail"]
+    assert "6_threshold_restore" in detail
+    assert "Re-running" in detail

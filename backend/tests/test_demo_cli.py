@@ -5,7 +5,7 @@ factory pointed at the test DB (mirrors the pattern every other module's
 """
 
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
@@ -154,10 +154,33 @@ async def test_cli_reset_smoke(db, capsys):
 
 @pytest.mark.asyncio
 async def test_cli_reset_with_explicit_since(db, capsys):
+    # Within the 7-day floor (see `test_cli_reset_clamps_since_older_than_floor`
+    # below for the clamp itself), so this proves plain --since is honored
+    # verbatim, not that the floor was hit.
+    recent_since = (datetime.now(UTC) - timedelta(days=1)).replace(microsecond=0)
     await db.commit()
     code = await main(
-        ["reset", "--since", "2026-07-01T00:00:00+00:00"],
+        ["reset", "--since", recent_since.isoformat()],
         session_factory=session_factory_for(db),
     )
     assert code == 0
-    assert "2026-07-01" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert recent_since.isoformat() in out
+    assert "since_clamped: False" in out
+
+
+@pytest.mark.asyncio
+async def test_cli_reset_clamps_since_older_than_floor(db, capsys):
+    """Task 4 review Critical 1: the CLI shares `perform_reset`'s floor, so a
+    stale/typo'd `--since` (e.g. an old demo's timestamp) can't reach further
+    back than 7 days even though the CLI itself validates nothing."""
+    old_since = (datetime.now(UTC) - timedelta(days=365)).replace(microsecond=0)
+    await db.commit()
+    code = await main(
+        ["reset", "--since", old_since.isoformat()],
+        session_factory=session_factory_for(db),
+    )
+    assert code == 0
+    out = capsys.readouterr().out
+    assert old_since.isoformat() not in out
+    assert "since_clamped: True" in out
