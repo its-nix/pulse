@@ -13,6 +13,7 @@ from app.models.fleet import (
 )
 from app.models.notification import MuteRule, NotificationDelivery, OutboxMessage
 from app.models.reading import Reading
+from app.models.scenario import ScenarioRun, ScenarioStatus
 from app.models.score_snapshot import ScoreSnapshot
 from app.models.threshold import ThresholdConfig
 from app.models.user import AuthSession, Role, User
@@ -48,6 +49,8 @@ __all__ = [
     "Reading",
     "Region",
     "Role",
+    "ScenarioRun",
+    "ScenarioStatus",
     "ScoreSnapshot",
     "ThresholdConfig",
     "User",
