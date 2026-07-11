@@ -4,6 +4,7 @@ import { BarChart, LineChart } from "echarts/charts";
 import {
   GridComponent,
   LegendComponent,
+  MarkAreaComponent,
   MarkLineComponent,
   TitleComponent,
   TooltipComponent,
@@ -17,6 +18,7 @@ echarts.use([
   GridComponent,
   TooltipComponent,
   MarkLineComponent,
+  MarkAreaComponent,
   LegendComponent,
   TitleComponent,
   CanvasRenderer,

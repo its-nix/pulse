@@ -358,6 +358,46 @@ export interface SlaGroup {
 }
 
 /**
+ * Energy screen (Plan 8 Task 5, PRD §8). Shapes mirror `backend/app/api/energy.py`'s Pydantic
+ * models verbatim — see `task-3-report.md`'s "Response shapes for Task 5" section.
+ */
+export interface EnergyOverview {
+  today_kwh: number;
+  vs_yesterday_pct: number;
+  ytd_savings_ils: number;
+  pct_vs_baseline: number;
+  waste_branch_count: number;
+  correction_potential_ils_year: number;
+}
+
+export interface EnergyProfileHour {
+  hour: number;
+  kw: number;
+}
+
+/**
+ * `GET /api/branches/{id}/energy?day=`. NOTE per task-3-report.md: `off_hours_excess_kw` is
+ * actually a kWh quantity (accumulated excess over the day's off-hours window, not an
+ * instantaneous rate) — the field name matches the backend's literal spelling verbatim.
+ */
+export interface EnergyProfile {
+  day: string;
+  profile: EnergyProfileHour[];
+  off_hours_excess_kw: number;
+  explanation: string | null;
+}
+
+/** `GET /api/energy/comparison` item (bare list, not wrapped). Sorted desc by `kwh_per_point`. */
+export interface EnergyComparisonRow {
+  branch_id: number;
+  branch_name: string;
+  region: string;
+  size: BranchSize;
+  kwh_per_point: number;
+  is_outlier: boolean;
+}
+
+/**
  * Demo panel (Plan 7 Task 4/5, spec §4.7, `/demo` — national-manager-only). Shapes mirror
  * `backend/app/api/demo.py`'s Pydantic models verbatim (see `task-4-report.md`'s "Response
  * shapes for Task 5" section and this task's own reading of `demo.py`, which post-dates that
