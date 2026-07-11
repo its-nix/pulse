@@ -239,6 +239,40 @@ async def test_branch_profile_anonymous_401(client):
     assert (await client.get("/api/branches/1/energy")).status_code == 401
 
 
+@pytest.mark.asyncio
+async def test_branch_profile_day_omitted_defaults_to_today_israel(client, db):
+    await persist_fleet(db, seed=1)
+    branch = await _branch_row(db)
+
+    await login_as(client, db, Role.NATIONAL_MANAGER)
+    resp = await client.get(f"/api/branches/{branch.id}/energy")
+    assert resp.status_code == 200
+
+    today_il = datetime.now(UTC).astimezone(IL_TZ).date()
+    assert resp.json()["day"] == today_il.isoformat()
+
+
+@pytest.mark.asyncio
+async def test_branch_profile_garbage_day_422(client, db):
+    await persist_fleet(db, seed=1)
+    branch = await _branch_row(db)
+
+    await login_as(client, db, Role.NATIONAL_MANAGER)
+    resp = await client.get(f"/api/branches/{branch.id}/energy?day=not-a-date")
+    assert resp.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_branch_profile_explicit_valid_day_is_echoed(client, db):
+    await persist_fleet(db, seed=1)
+    branch = await _branch_row(db)
+
+    await login_as(client, db, Role.NATIONAL_MANAGER)
+    resp = await client.get(f"/api/branches/{branch.id}/energy?day=2026-05-01")
+    assert resp.status_code == 200
+    assert resp.json()["day"] == "2026-05-01"
+
+
 # --- comparison -----------------------------------------------------------
 
 

@@ -130,9 +130,11 @@ async def get_energy_overview(
     # last completed hour boundary.
     today_end_utc = _floor_hour(now)
 
-    # nominals fetched once, reused for both the YTD baseline (below) and
-    # the off-hours baseline (further below) -- avoids a second whole-fleet
-    # round trip for the same, window-independent, per-branch data.
+    # nominals fetched here for the YTD baseline (below) and reused for the
+    # off-hours baseline computed further below -- but `off_hours_excess_by_branch`
+    # (also further below) does its own internal `branch_nominals_bulk` call to
+    # compute `recent_excess`, so nominals are actually fetched twice per request,
+    # not once; the second fetch is a known redundant whole-fleet round trip.
     nominals = await branch_nominals_bulk(db, branch_ids)
 
     if today_end_utc <= today_start_utc:
