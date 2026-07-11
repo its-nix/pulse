@@ -188,6 +188,33 @@ test("trigger form posts the correct body (default warp) and equipment is filter
   );
 });
 
+test("trigger is blocked with a Hebrew error (no POST) when the selected equipment lacks equipment_id", async () => {
+  // A branch-points response that omits equipment_id (the pre-1058d8a shape, or any future
+  // response that drops it) must never let the form guess an id — it blocks the POST entirely.
+  const pointsMissingId: BranchPoint[] = [
+    { id: 101, parameter: "vibration_rms", unit: "mm/s", nominal: 2.2, equipment_label: "מדחס 1", system: "hvac" },
+  ];
+  mockApi({ points: { 1: pointsMissingId } });
+  renderPage();
+  await screen.findByRole("heading", { name: "הפעלת תרחיש" });
+  await flush();
+
+  const equipmentSelect = screen.getByLabelText("ציוד") as HTMLSelectElement;
+  await act(async () => {
+    fireEvent.change(equipmentSelect, { target: { value: "מדחס 1" } });
+  });
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "הפעל תרחיש" }));
+  });
+  await flush();
+
+  expect(screen.getByText(/מזהה הציוד חסרים/)).toBeInTheDocument();
+  expect(apiFetchMock).not.toHaveBeenCalledWith(
+    "/api/demo/scenarios",
+    expect.objectContaining({ method: "POST" }),
+  );
+});
+
 test("trigger form posts a custom warp factor when 'מותאם' is selected", async () => {
   mockApi({
     points: { 1: makePoints() },
