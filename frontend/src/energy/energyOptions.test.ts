@@ -56,6 +56,20 @@ test("buildEnergyProfileOption: red markArea covering both off-hours windows whe
   expect(series.markArea.itemStyle.color).toMatch(/rgba\(220, 38, 38/);
 });
 
+test("buildEnergyProfileOption: markArea segments fit fully within the xAxis's own [min, max] bounds", () => {
+  const option = buildEnergyProfileOption(profile(24), 12.4);
+  const xAxis = option.xAxis as Record<string, any>;
+  const series = (option.series as Record<string, any>[])[0];
+  const segments = series.markArea.data as [{ xAxis: number }, { xAxis: number }][];
+  for (const [start, end] of segments) {
+    expect(start.xAxis).toBeGreaterThanOrEqual(xAxis.min);
+    expect(end.xAxis).toBeLessThanOrEqual(xAxis.max);
+  }
+  // The evening off-hours segment specifically must not be clipped by xAxis.max.
+  expect(segments[1]).toEqual([{ xAxis: 22 }, { xAxis: 24 }]);
+  expect(xAxis.max).toBeGreaterThanOrEqual(24);
+});
+
 test("buildEnergyProfileOption: empty profile renders zero points without throwing", () => {
   const option = buildEnergyProfileOption([], 0);
   const series = (option.series as Record<string, any>[])[0];

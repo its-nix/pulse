@@ -32,7 +32,9 @@ export function buildEnergyProfileOption(
     title: { text: "פרופיל צריכה יומי" },
     tooltip: { trigger: "axis" },
     grid: { containLabel: true },
-    xAxis: { type: "value", name: "שעה", min: 0, max: 23 },
+    // max: 24 (not 23) so the evening off-hours markArea's right edge ([22, 24]) renders fully
+    // inside the plot instead of being clipped — same bug class as `7e6a827`.
+    xAxis: { type: "value", name: "שעה", min: 0, max: 24 },
     // RTL layout: value axis reads right-to-left alongside the Hebrew labels.
     yAxis: { type: "value", name: "kW", position: "right" },
     series: [
