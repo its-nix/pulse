@@ -50,6 +50,15 @@ class Settings(BaseSettings):
     opencode_api_key: str = ""
     opencode_base_url: str = "https://opencode.ai/zen/v1"
     opencode_model: str = "opencode/big-pickle"
+    # Live VPS deploy finding (2026-07-10): the resolved production narration
+    # model (qwen3.7-plus, an "opencode go" reasoning model) took ~33-40s per
+    # call (measured 33.5/37.9/39.4s), but the old hardcoded 10s httpx timeout
+    # meant EVERY live call hit httpx.ReadTimeout and silently fell back to
+    # TemplateNarrator -- the "live LLM narration" feature was effectively off
+    # in production despite tests passing. 60s gives comfortable headroom over
+    # the measured ~40s worst case; override via OPENCODE_TIMEOUT_S if a
+    # different provider/model needs more (or less).
+    opencode_timeout_s: float = 60.0
 
     # Notification transports (Plan 5 Task 7, Global Constraints "Notification
     # WS"): re-auth cadence for /api/ws/notifications (P4 mandate — this

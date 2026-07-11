@@ -531,6 +531,72 @@ async def test_opencode_provider_non_200_returns_none_no_retry(opencode_settings
     assert route.call_count == 1
 
 
+# --- Live VPS deploy finding: timeout must come from settings, not a --------
+# hardcoded constant (`_TIMEOUT_S = 10.0` used to live in app.llm.opencode).
+# The resolved production narration model (qwen3.7-plus, a reasoning model)
+# measured ~33-40s per call on the VPS, so the old hardcoded 10s timeout meant
+# EVERY live call hit httpx.ReadTimeout and silently fell back to
+# TemplateNarrator. `settings.opencode_timeout_s` (env OPENCODE_TIMEOUT_S,
+# default 60.0) must drive the httpx client's timeout instead, so ops can
+# raise it without a code change/redeploy.
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_opencode_provider_reads_timeout_from_settings(opencode_settings, monkeypatch):
+    monkeypatch.setattr(settings, "opencode_timeout_s", 0.2)
+
+    async def _slow_response(request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(0.05)
+        return _chat_response(json.dumps({"explanation": "x", "recommended_action": "y"}))
+
+    route = respx.post(_CHAT_URL).mock(side_effect=_slow_response)
+    provider = OpenCodeProvider()
+
+    assert provider._timeout_s == 0.2  # constructed from settings, not a hardcoded 10.0
+
+    # A 0.05s delay would succeed under both the old 10s constant and the new
+    # 0.2s setting, so this alone wouldn't distinguish the two -- the
+    # assertion above (and the test below) do the real proving.
+    result = await provider.narrate(_context("vibration_rms"))
+
+    assert result == {"explanation": "x", "recommended_action": "y"}
+    assert route.call_count == 1
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_opencode_provider_timeout_value_actually_applied(opencode_settings, monkeypatch):
+    """respx's MockTransport doesn't route through httpcore, so a real
+    asyncio.sleep() delay in a side_effect doesn't exercise httpx's own
+    timeout enforcement the way a real network stall would. Instead, capture
+    the `timeout=` kwarg httpx.AsyncClient is actually constructed with and
+    assert it equals the configured (non-default) settings value -- proving
+    the client is wired to `settings.opencode_timeout_s` rather than a
+    hardcoded `10.0`.
+    """
+    monkeypatch.setattr(settings, "opencode_timeout_s", 12.5)
+    respx.post(_CHAT_URL).mock(
+        return_value=_chat_response(json.dumps({"explanation": "x", "recommended_action": "y"}))
+    )
+
+    captured_timeouts: list[object] = []
+    real_async_client = httpx.AsyncClient
+
+    class _CapturingAsyncClient(real_async_client):  # type: ignore[misc, valid-type]
+        def __init__(self, *args, **kwargs):
+            captured_timeouts.append(kwargs.get("timeout"))
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", _CapturingAsyncClient)
+
+    provider = OpenCodeProvider()
+    result = await provider.narrate(_context("vibration_rms"))
+
+    assert result == {"explanation": "x", "recommended_action": "y"}
+    assert captured_timeouts == [12.5]
+
+
 # --- OpenCodeProvider: warp fields sanitized before the LLM prompt ----------
 # (Plan 7 Task 3 review, "opencode ruling": the LLM is EXTERNAL-facing, spec
 # §4.1 "internally honest, externally natural" — it must never see the real

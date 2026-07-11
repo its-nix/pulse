@@ -28,7 +28,6 @@ from app.llm.provider import LLMProvider, Narration, NarrationContext
 
 logger = logging.getLogger(__name__)
 
-_TIMEOUT_S = 10.0
 _RETRY_NUDGE = "\n\nהחזר JSON תקין בלבד, בפורמט המבוקש, ללא טקסט נוסף ולא markdown."
 
 _SYSTEM_PROMPT = (
@@ -121,6 +120,7 @@ class OpenCodeProvider(LLMProvider):
         self._base_url = settings.opencode_base_url.rstrip("/")
         self._model = settings.opencode_model
         self._api_key = settings.opencode_api_key
+        self._timeout_s = settings.opencode_timeout_s
 
     async def _call(self, messages: list[dict[str, str]]) -> str | None:
         """One HTTP round trip. Returns the raw message content, or None on any failure."""
@@ -128,7 +128,7 @@ class OpenCodeProvider(LLMProvider):
         headers = {"Authorization": f"Bearer {self._api_key}"}
         payload = {"model": self._model, "messages": messages}
         try:
-            async with httpx.AsyncClient(timeout=_TIMEOUT_S) as client:
+            async with httpx.AsyncClient(timeout=self._timeout_s) as client:
                 response = await client.post(url, json=payload, headers=headers)
             response.raise_for_status()
             data = response.json()
