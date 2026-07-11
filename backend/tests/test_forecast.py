@@ -1,4 +1,8 @@
-"""Trend forecaster tests (Plan 5 Task 3): OLS guards, refresh, close, warp hook."""
+"""Trend forecaster tests (Plan 5 Task 3): OLS guards, refresh, close.
+
+Plan 7 Task 3 extends this: warp-tagged equipment is fitted normally (no
+longer skipped) and details gain `warp_factor`/`eta_simulated_iso`.
+"""
 
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
@@ -204,22 +208,99 @@ async def test_sparse_data_below_floor_no_finding(db):
     assert await open_trend_findings_for(db, point.id) == []
 
 
-# --- warp-tagged equipment skipped -------------------------------------------
+# --- warp-tagged equipment: fitted normally, both ETAs in details ------------
 
 
 @pytest.mark.asyncio
-async def test_warp_tagged_equipment_skipped(db):
-    eq = await make_equipment(db, BuildingSystem.HVAC, baseline={"warp": True})
+async def test_warp_tagged_equipment_fits_normally_with_both_etas(db):
+    """Plan 7: warped equipment is fitted like any other — no more skip.
+
+    Details gain `warp_factor` (verbatim from `baseline["warp"]`) and
+    `eta_simulated_iso` = now + (eta_real - now) * warp_factor; `eta_iso`
+    (real) stays exactly what the unwarped fit would have produced.
+    """
+    warp_factor = 2016.0
+    eq = await make_equipment(db, BuildingSystem.HVAC, baseline={"warp": warp_factor})
     point = await make_point(db, eq, "vibration_rms", "mm/s")
     await add_threshold(db, "vibration_rms", warning=4.5, critical=7.1)
 
-    values = ramp_values(168, start=3.0, slope=0.01)  # would otherwise open cleanly
+    values = ramp_values(168, start=3.0, slope=0.01)  # same ramp as the unwarped-fit test
     await add_hourly_series(db, point.id, BASE_NOW, values)
 
     outcome = await run_forecast(db, now=BASE_NOW)
 
-    assert outcome.opened == 0
-    assert await open_trend_findings_for(db, point.id) == []
+    assert outcome.opened == 1
+    findings = await open_trend_findings_for(db, point.id)
+    assert len(findings) == 1
+    details = findings[0].details
+
+    assert details["warp_factor"] == pytest.approx(warp_factor)
+    eta_real = datetime.fromisoformat(details["eta_iso"])
+    eta_simulated = datetime.fromisoformat(details["eta_simulated_iso"])
+    expected_simulated = BASE_NOW + (eta_real - BASE_NOW) * warp_factor
+    assert eta_simulated == expected_simulated
+    # Sanity: with a ~10-day real ETA stretched by a ×2016 factor, the
+    # simulated horizon is wildly further out than the real one (the whole
+    # point — the viewer sees a plausible-feeling far-future date instead
+    # of an alarming near-instant one).
+    assert eta_simulated > eta_real
+
+
+@pytest.mark.asyncio
+async def test_untagged_equipment_has_no_warp_fields(db):
+    eq = await make_equipment(db, BuildingSystem.HVAC)
+    point = await make_point(db, eq, "vibration_rms", "mm/s")
+    await add_threshold(db, "vibration_rms", warning=4.5, critical=7.1)
+
+    values = ramp_values(168, start=3.0, slope=0.01)
+    await add_hourly_series(db, point.id, BASE_NOW, values)
+
+    outcome = await run_forecast(db, now=BASE_NOW)
+
+    assert outcome.opened == 1
+    findings = await open_trend_findings_for(db, point.id)
+    assert "warp_factor" not in findings[0].details
+    assert "eta_simulated_iso" not in findings[0].details
+
+
+@pytest.mark.asyncio
+async def test_refresh_drops_warp_fields_after_untag(db):
+    """Recovery/abort untags `Equipment.baseline["warp"]` mid-run (Task 1/2's
+    `complete_recovery`); the next forecaster refresh must reflect that —
+    `details` is a brand-new dict every refresh, so simply not being tagged
+    at fit time is sufficient to drop both warp keys, with no separate
+    cleanup path.
+    """
+    eq = await make_equipment(db, BuildingSystem.HVAC, baseline={"warp": 500.0})
+    point = await make_point(db, eq, "vibration_rms", "mm/s")
+    await add_threshold(db, "vibration_rms", warning=4.5, critical=7.1)
+
+    values = ramp_values(168, start=3.0, slope=0.01)
+    await add_hourly_series(db, point.id, BASE_NOW, values)
+
+    outcome1 = await run_forecast(db, now=BASE_NOW)
+    assert outcome1.opened == 1
+    findings1 = await open_trend_findings_for(db, point.id)
+    original_id = findings1[0].id
+    assert "warp_factor" in findings1[0].details
+
+    # Untag (recovery/abort completed) and refresh with a steepened fit so
+    # the row is still guaranteed to refresh (same trick as
+    # test_still_trending_refreshes_existing_row).
+    eq.baseline = {}
+    await db.flush()
+    now2 = BASE_NOW + timedelta(hours=1)
+    await add_hourly_series(db, point.id, now2, [3.0 + 0.01 * 168 + 1.0])
+
+    outcome2 = await run_forecast(db, now=now2)
+
+    assert outcome2.opened == 0
+    assert outcome2.refreshed == 1
+    findings2 = await open_trend_findings_for(db, point.id)
+    assert len(findings2) == 1
+    assert findings2[0].id == original_id
+    assert "warp_factor" not in findings2[0].details
+    assert "eta_simulated_iso" not in findings2[0].details
 
 
 # --- ups_impedance uses baseline-relative critical ---------------------------

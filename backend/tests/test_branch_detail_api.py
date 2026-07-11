@@ -251,3 +251,74 @@ async def test_ups_impedance_warn_true_path(client, db):
     assert series["baseline"] == 5.0
     assert series["replace_line"] == 5.75
     assert series["warn"] is True
+
+
+# --- warp_factor exposure (Plan 7 Task 3) ------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_charts_expose_warp_factor_when_equipment_tagged(client, db):
+    """`Equipment.baseline["warp"]` surfaces as `warp_factor` on both the
+    vibration and ups_impedance series of the tagged equipment's point;
+    untagged series in the same response stay `null`.
+    """
+    await persist_fleet(db, seed=1)
+    now = datetime.now(UTC)
+    await backfill_history(db, seed=1, now=now, daily_days=200, hourly_days=2, minute_hours=1)
+    branch_id = await _first_branch_id(db)
+
+    vib_equipment_id = (
+        await db.execute(
+            select(Equipment.id)
+            .join(MonitoringPoint, MonitoringPoint.equipment_id == Equipment.id)
+            .where(Equipment.branch_id == branch_id, MonitoringPoint.parameter == "vibration_rms")
+            .limit(1)
+        )
+    ).scalar_one()
+    ups_equipment_id = (
+        await db.execute(
+            select(Equipment.id)
+            .join(MonitoringPoint, MonitoringPoint.equipment_id == Equipment.id)
+            .where(Equipment.branch_id == branch_id, MonitoringPoint.parameter == "ups_impedance")
+            .limit(1)
+        )
+    ).scalar_one()
+
+    await db.execute(
+        update(Equipment).where(Equipment.id == vib_equipment_id).values(baseline={"warp": 2016.0})
+    )
+    await db.execute(
+        update(Equipment)
+        .where(Equipment.id == ups_equipment_id)
+        .values(baseline={"ups_impedance_baseline": 8.0, "warp": 500.0})
+    )
+    await db.commit()
+
+    await login_as(client, db, Role.NATIONAL_MANAGER)
+    body = (await client.get(f"/api/branches/{branch_id}/charts")).json()
+
+    assert len(body["vibration"]) >= 2, "need at least one tagged + one untagged vibration series"
+    vib_series_by_warp = [s["warp_factor"] for s in body["vibration"]]
+    assert 2016.0 in vib_series_by_warp
+    assert None in vib_series_by_warp
+
+    assert len(body["ups_impedance"]) >= 1
+    ups_series_warps = [s["warp_factor"] for s in body["ups_impedance"]]
+    assert 500.0 in ups_series_warps
+
+
+@pytest.mark.asyncio
+async def test_charts_warp_factor_null_when_untagged(client, db):
+    await persist_fleet(db, seed=1)
+    now = datetime.now(UTC)
+    await backfill_history(db, seed=1, now=now, daily_days=200, hourly_days=2, minute_hours=1)
+    await login_as(client, db, Role.NATIONAL_MANAGER)
+    branch_id = await _first_branch_id(db)
+
+    body = (await client.get(f"/api/branches/{branch_id}/charts")).json()
+
+    assert body["vibration"], "expected at least one vibration series"
+    for series in body["vibration"]:
+        assert series["warp_factor"] is None
+    for series in body["ups_impedance"]:
+        assert series["warp_factor"] is None

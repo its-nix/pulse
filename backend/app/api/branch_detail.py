@@ -46,7 +46,8 @@ _PHASE_PARAMS = ("phase_load_l1", "phase_load_l2", "phase_load_l3")
 
 _VIBRATION_SQL = text(
     """
-    SELECT rh.point_id, eq.label AS equipment_label, rh.bucket, rh.avg_value
+    SELECT rh.point_id, eq.label AS equipment_label, eq.baseline AS baseline,
+           rh.bucket, rh.avg_value
     FROM readings_hourly rh
     JOIN monitoring_points mp ON mp.id = rh.point_id
     JOIN equipment eq ON eq.id = mp.equipment_id
@@ -116,6 +117,7 @@ class VibrationPointOut(BaseModel):
 
 class VibrationSeriesOut(BaseModel):
     equipment_label: str
+    warp_factor: float | None = None
     points: list[VibrationPointOut]
 
 
@@ -129,6 +131,7 @@ class ImpedanceSeriesOut(BaseModel):
     baseline: float
     replace_line: float
     warn: bool
+    warp_factor: float | None = None
     points: list[ImpedancePointOut]
 
 
@@ -143,6 +146,18 @@ class BranchChartsOut(BaseModel):
     vibration: list[VibrationSeriesOut]
     ups_impedance: list[ImpedanceSeriesOut]
     phase_balance: PhaseBalanceOut | None
+
+
+def _warp_factor(baseline: dict | None) -> float | None:
+    """`equipment.baseline["warp"]` (Plan 7 demo scenarios), or `None` when untagged.
+
+    Mirrors `app.engine.forecast`'s own `baseline.get("warp")` read — the
+    charts payload surfaces the same tag the forecaster uses so the
+    frontend can badge a chart the instant its equipment is under an
+    active scenario, independent of whether a trend Finding has opened yet.
+    """
+    warp = (baseline or {}).get("warp")
+    return float(warp) if warp is not None else None
 
 
 async def _scoped_branch(db: AsyncSession, branch_id: int, user: User) -> Branch:
@@ -240,6 +255,7 @@ async def get_branch_charts(
         vibration.append(
             VibrationSeriesOut(
                 equipment_label=group[0].equipment_label,
+                warp_factor=_warp_factor(group[0].baseline),
                 points=[VibrationPointOut(bucket=r.bucket, value=r.avg_value) for r in group],
             )
         )
@@ -264,6 +280,7 @@ async def get_branch_charts(
                 baseline=baseline,
                 replace_line=replace_line,
                 warn=warn,
+                warp_factor=_warp_factor(baseline_json),
                 points=points,
             )
         )

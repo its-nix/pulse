@@ -266,8 +266,88 @@ test("renders the four operational charts once /charts data has loaded", async (
   const stubs = await screen.findAllByTestId("echart-stub");
   expect(stubs).toHaveLength(4); // vibration, live current, UPS impedance, phase balance
   expect(screen.getByText("מגמה חורגת")).toBeInTheDocument();
+  // No warp_factor on any series in this fixture => no warp badge anywhere.
+  expect(screen.queryByText(/מואץ/)).not.toBeInTheDocument();
   // No live points stubbed => useLiveTelemetry never opens a socket => stays disconnected.
   expect(screen.getByText("מנותק — נתון אחרון")).toBeInTheDocument();
+});
+
+// Plan 7 Task 3: vibration/UPS-impedance charts show a warp badge when the charts payload
+// marks a series' equipment as under an active (accelerated) demo scenario.
+test("shows a warp badge on the vibration chart when a series carries a non-null warp_factor", async () => {
+  const chartsData = makeCharts({
+    vibration: [
+      {
+        equipment_label: "מדחס 1",
+        warp_factor: 2016,
+        points: [{ bucket: "2026-07-01T00:00:00Z", value: 3.1 }],
+      },
+      {
+        equipment_label: "מדחס 2",
+        warp_factor: null,
+        points: [{ bucket: "2026-07-01T00:00:00Z", value: 2.5 }],
+      },
+    ],
+  });
+  mockApi({ summaries: { 1: makeSummary() }, charts: { 1: chartsData } });
+  renderPage(["/branch?id=1"]);
+
+  await screen.findByText("סניף חיפה");
+  await screen.findAllByTestId("echart-stub");
+
+  // One badge per chart even though only one of the two series is tagged.
+  expect(screen.getAllByText("מואץ ×2016 (הדגמה)")).toHaveLength(1);
+});
+
+test("shows a warp badge on the UPS impedance chart when a series carries a non-null warp_factor", async () => {
+  const chartsData = makeCharts({
+    ups_impedance: [
+      {
+        equipment_label: "UPS-1",
+        baseline: 8.0,
+        replace_line: 9.2,
+        warn: false,
+        warp_factor: 500,
+        points: [{ month: "2026-06", value: 8.4 }],
+      },
+    ],
+  });
+  mockApi({ summaries: { 1: makeSummary() }, charts: { 1: chartsData } });
+  renderPage(["/branch?id=1"]);
+
+  await screen.findByText("סניף חיפה");
+  await screen.findAllByTestId("echart-stub");
+
+  expect(screen.getByText("מואץ ×500 (הדגמה)")).toBeInTheDocument();
+});
+
+test("no warp badge on either chart when every series' warp_factor is null", async () => {
+  const chartsData = makeCharts({
+    vibration: [
+      {
+        equipment_label: "מדחס 1",
+        warp_factor: null,
+        points: [{ bucket: "2026-07-01T00:00:00Z", value: 3.1 }],
+      },
+    ],
+    ups_impedance: [
+      {
+        equipment_label: "UPS-1",
+        baseline: 8.0,
+        replace_line: 9.2,
+        warn: false,
+        warp_factor: null,
+        points: [{ month: "2026-06", value: 8.4 }],
+      },
+    ],
+  });
+  mockApi({ summaries: { 1: makeSummary() }, charts: { 1: chartsData } });
+  renderPage(["/branch?id=1"]);
+
+  await screen.findByText("סניף חיפה");
+  await screen.findAllByTestId("echart-stub");
+
+  expect(screen.queryByText(/מואץ/)).not.toBeInTheDocument();
 });
 
 test("phase balance chart shows 'אין נתונים' when phase_balance is null", async () => {

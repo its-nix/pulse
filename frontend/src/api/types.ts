@@ -128,6 +128,8 @@ export interface VibrationPoint {
 
 export interface VibrationSeries {
   equipment_label: string;
+  /** Plan 7 Task 3: `equipment.baseline["warp"]` when under an active demo scenario, else null. */
+  warp_factor?: number | null;
   points: VibrationPoint[];
 }
 
@@ -141,6 +143,8 @@ export interface UpsImpedanceSeries {
   baseline: number;
   replace_line: number;
   warn: boolean;
+  /** Plan 7 Task 3: `equipment.baseline["warp"]` when under an active demo scenario, else null. */
+  warp_factor?: number | null;
   points: UpsImpedancePoint[];
 }
 

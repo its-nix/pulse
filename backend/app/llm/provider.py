@@ -44,7 +44,13 @@ class NarrationContext:
     findings carry `{"rule","parameter","value","threshold", ...}` with an
     optional `"spread"` (phase_imbalance) or `"accumulated_h"`
     (hvac_runtime); trend findings carry
-    `{"rule":"trend","parameter","slope_per_hour","eta_iso","confidence","threshold"}`).
+    `{"rule":"trend","parameter","slope_per_hour","eta_iso","confidence","threshold"}`,
+    plus `"warp_factor"`/`"eta_simulated_iso"` when the equipment is under an
+    active Plan 7 demo scenario at fit time — see
+    `app.engine.forecast`'s module docstring for the exact math. No new
+    field was needed on this dataclass: both keys already flow through
+    `details` verbatim from `app.llm.narrate.narrate_new_alerts`, so
+    `TemplateNarrator` reads them straight out of `context.details`).
 
     `severity` is the *Alert's* mapped severity (`"critical"|"warning"|
     "info"`, see `app.engine.alerts._map_severity`) — not the raw Finding
@@ -86,7 +92,7 @@ _FAMILIES: dict[str, _Family] = {
         ),
         trend_explanation=(
             "לפי מגמת השחיקה שזוהתה ב{equipment_label}, רמת הרעידות צפויה לחצות את "
-            "הסף הקריטי של {threshold} מ״מ/שנייה בסביבות {eta_date}, ברמת ביטחון של "
+            "הסף הקריטי של {threshold} מ״מ/שנייה {eta_phrase}, ברמת ביטחון של "
             "{confidence_pct}%."
         ),
         recommended_action="מומלץ לתאם בדיקת טכנאי למדחס ולבחון יישור/איזון רכיבים מסתובבים.",
@@ -98,7 +104,7 @@ _FAMILIES: dict[str, _Family] = {
         ),
         trend_explanation=(
             "לפי המגמה שזוהתה ב{equipment_label}, עומס הפאזה צפוי לחצות את הסף "
-            "הקריטי של {threshold}% בסביבות {eta_date}, ברמת ביטחון של "
+            "הקריטי של {threshold}% {eta_phrase}, ברמת ביטחון של "
             "{confidence_pct}%."
         ),
         recommended_action="מומלץ לבדוק את חלוקת העומסים בין הפאזות ולשקול פריקת עומס.",
@@ -111,7 +117,7 @@ _FAMILIES: dict[str, _Family] = {
         ),
         trend_explanation=(
             "לפי המגמה שזוהתה ב{equipment_label}, חוסר האיזון בין הפאזות צפוי "
-            "לחצות את הסף הקריטי של {threshold}% בסביבות {eta_date}, ברמת ביטחון "
+            "לחצות את הסף הקריטי של {threshold}% {eta_phrase}, ברמת ביטחון "
             "של {confidence_pct}%."
         ),
         recommended_action="מומלץ לבדוק את חלוקת העומסים בין הפאזות ולאזן צרכנים בין הקווים.",
@@ -124,7 +130,7 @@ _FAMILIES: dict[str, _Family] = {
         ),
         trend_explanation=(
             "לפי המגמה שזוהתה ב{equipment_label}, רמת העיוות ההרמוני (THD) צפויה "
-            "לחצות את הסף הקריטי של {threshold}% בסביבות {eta_date}, ברמת ביטחון "
+            "לחצות את הסף הקריטי של {threshold}% {eta_phrase}, ברמת ביטחון "
             "של {confidence_pct}%."
         ),
         recommended_action="מומלץ לבדוק מסנני הרמוניות ועומסים לא-ליניאריים בלוח החשמל.",
@@ -137,7 +143,7 @@ _FAMILIES: dict[str, _Family] = {
         ),
         trend_explanation=(
             "לפי המגמה שזוהתה ב{equipment_label}, טמפרטורת לוח החשמל צפויה לחצות "
-            "את הסף הקריטי של {threshold}°C בסביבות {eta_date}, ברמת ביטחון של "
+            "את הסף הקריטי של {threshold}°C {eta_phrase}, ברמת ביטחון של "
             "{confidence_pct}%."
         ),
         recommended_action="מומלץ לבדוק את אוורור וקירור הלוח ולוודא היעדר חיבורים רופפים.",
@@ -150,7 +156,7 @@ _FAMILIES: dict[str, _Family] = {
         ),
         trend_explanation=(
             "לפי מגמת ההידרדרות שזוהתה ב{equipment_label}, עכבת סוללות ה-UPS "
-            "צפויה לחצות את הסף הקריטי של {threshold} בסביבות {eta_date}, ברמת "
+            "צפויה לחצות את הסף הקריטי של {threshold} {eta_phrase}, ברמת "
             "ביטחון של {confidence_pct}%."
         ),
         recommended_action="מומלץ לתאם בדיקת סוללות UPS ולשקול החלפה בהקדם.",
@@ -163,7 +169,7 @@ _FAMILIES: dict[str, _Family] = {
         ),
         trend_explanation=(
             "לפי המגמה שזוהתה ב{equipment_label}, טמפרטורת סוללות ה-UPS צפויה "
-            "לחצות את הסף הקריטי של {threshold}°C בסביבות {eta_date}, ברמת ביטחון "
+            "לחצות את הסף הקריטי של {threshold}°C {eta_phrase}, ברמת ביטחון "
             "של {confidence_pct}%."
         ),
         recommended_action="מומלץ לבדוק את מערכת הקירור של חדר ה-UPS.",
@@ -175,7 +181,7 @@ _FAMILIES: dict[str, _Family] = {
         ),
         trend_explanation=(
             "לפי המגמה שזוהתה ב{equipment_label}, רמת הלחות בחדר התקשורת צפויה "
-            "לחצות את הסף הקריטי של {threshold}% בסביבות {eta_date}, ברמת ביטחון "
+            "לחצות את הסף הקריטי של {threshold}% {eta_phrase}, ברמת ביטחון "
             "של {confidence_pct}%."
         ),
         recommended_action="מומלץ לבדוק את מערכת המיזוג/הייבוש בחדר התקשורת.",
@@ -191,7 +197,7 @@ _FAMILIES: dict[str, _Family] = {
         ),
         trend_explanation=(
             "זוהתה מגמת עלייה בחיישן ההצפה ב{equipment_label}, הצפויה לחצות את "
-            "הסף הקריטי של {threshold} בסביבות {eta_date}, ברמת ביטחון של "
+            "הסף הקריטי של {threshold} {eta_phrase}, ברמת ביטחון של "
             "{confidence_pct}%."
         ),
         recommended_action="יש לשלוח טכנאי באופן מיידי לבדיקת חדר התקשורת ומניעת נזק לציוד.",
@@ -203,7 +209,7 @@ _FAMILIES: dict[str, _Family] = {
         ),
         trend_explanation=(
             "לפי המגמה שזוהתה ב{equipment_label}, הטמפרטורה בחדר התקשורת צפויה "
-            "לחצות את הסף הקריטי של {threshold}°C בסביבות {eta_date}, ברמת ביטחון "
+            "לחצות את הסף הקריטי של {threshold}°C {eta_phrase}, ברמת ביטחון "
             "של {confidence_pct}%."
         ),
         recommended_action="מומלץ לבדוק את מערכת המיזוג בחדר התקשורת.",
@@ -216,7 +222,7 @@ _FAMILIES: dict[str, _Family] = {
         ),
         trend_explanation=(
             "לפי המגמה שזוהתה ב{equipment_label}, שעות הפעילות החריגות של המיזוג "
-            "צפויות לחצות את הסף של {threshold_hours} ליום בסביבות {eta_date}, "
+            "צפויות לחצות את הסף של {threshold_hours} ליום {eta_phrase}, "
             "ברמת ביטחון של {confidence_pct}%."
         ),
         recommended_action=(
@@ -232,7 +238,7 @@ _GENERIC_FAMILY = _Family(
     ),
     trend_explanation=(
         "לפי המגמה שזוהתה ב{equipment_label} עבור {parameter}, הערך צפוי לחצות "
-        "את הסף הקריטי של {threshold} בסביבות {eta_date}, ברמת ביטחון של "
+        "את הסף הקריטי של {threshold} {eta_phrase}, ברמת ביטחון של "
         "{confidence_pct}%."
     ),
     recommended_action="מומלץ לתאם בדיקת טכנאי לבירור הסיבה לחריגה.",
@@ -306,10 +312,45 @@ def _hours_phrase(value: Any) -> str:
     return f"{_num(f)} שעות"
 
 
+def _days_phrase(days: int) -> str:
+    """Hebrew-correct day count: "יום אחד" for exactly 1, else "{n} ימים"."""
+    return "יום אחד" if days == 1 else f"{days} ימים"
+
+
+def _eta_phrase(details: dict[str, Any], now: datetime) -> str:
+    """The trend template's time-horizon clause, warp-aware (spec §4.1).
+
+    Real (unwarped) trend findings: an absolute Israeli date, unchanged from
+    before this existed as its own function — "בסביבות DD/MM/YYYY".
+
+    Warp-tagged trend findings (`details["eta_simulated_iso"]` present,
+    written by `app.engine.forecast` only when `Equipment.baseline["warp"]`
+    was set at fit time): a relative simulated-time horizon instead —
+    "בעוד כ־N ימים" ("in about N days") — per spec §4.1's "'9 days' rather
+    than '6 minutes'". Deliberately makes no mention of warp/acceleration
+    itself; that honesty lives in `details`/the audit log, not this text.
+    `now` anchors the "in N days" count — the caller passes the narration
+    pass's own clock, which runs moments after the forecaster's own (both
+    driven by the same tick/forecast job cycle), so the day count reflects
+    what a viewer sees essentially the instant the alert appears.
+    """
+    simulated_iso = details.get("eta_simulated_iso")
+    if not simulated_iso:
+        return f"בסביבות {_format_il_date(details.get('eta_iso'))}"
+    try:
+        dt = datetime.fromisoformat(str(simulated_iso))
+    except ValueError:
+        return f"בסביבות {_format_il_date(details.get('eta_iso'))}"
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    days = max(1, round((dt - now).total_seconds() / 86400.0))
+    return f"בעוד כ־{_days_phrase(days)}"
+
+
 class TemplateNarrator:
     """Deterministic Hebrew narrator: the LLM-independent fallback (spec §4.5)."""
 
-    async def narrate(self, context: NarrationContext) -> Narration:
+    async def narrate(self, context: NarrationContext, *, now: datetime | None = None) -> Narration:
         family = _FAMILIES.get(_family_key(context), _GENERIC_FAMILY)
         details = context.details
 
@@ -318,7 +359,7 @@ class TemplateNarrator:
         threshold_raw = details.get("threshold", 0)
         value = _num(value_raw)
         threshold = _num(threshold_raw)
-        eta_date = _format_il_date(details.get("eta_iso"))
+        eta_phrase = _eta_phrase(details, now or datetime.now(UTC))
         confidence_pct = round(float(details.get("confidence", 0)) * 100)
 
         template = (
@@ -329,7 +370,7 @@ class TemplateNarrator:
             threshold=threshold,
             equipment_label=context.equipment_label,
             parameter=context.parameter,
-            eta_date=eta_date,
+            eta_phrase=eta_phrase,
             confidence_pct=confidence_pct,
             threshold_label=_threshold_label(context.severity),
             value_hours=_hours_phrase(value_raw),

@@ -27,9 +27,22 @@ reassigns `details` to a brand-new dict (not an in-place mutation) so
 SQLAlchemy's change tracking picks up the JSONB update without needing
 `MutableDict`.
 
-Equipment whose `baseline` JSONB has a `"warp"` key is skipped entirely —
-the documented Plan 7 hook point; nothing more than this cheap, testable
-guard is built here.
+Equipment whose `baseline` JSONB has a `"warp"` key (Plan 7 demo scenarios,
+`app.demo.service.trigger`/`complete_recovery`) is fitted exactly like any
+other equipment — the ramp a warped scenario writes into `readings_hourly`
+IS real data, so the OLS fit over it is a genuine real-time fit (slope is
+per real hour, guards unchanged). What's warp-aware is *display*: when the
+tag is present at fit time, `details` additionally carries `warp_factor`
+(copied verbatim from `baseline["warp"]`) and `eta_simulated_iso` — the real
+ETA converted to simulated time per spec §4.1 ("9 days" rather than "6
+minutes"): `eta_simulated = now + (eta_real - now) * warp_factor`. `eta_iso`
+(real) is always still present — both values are internally honest; only
+the narration layer (`app.llm.provider`) picks which one a viewer sees.
+Since `details` is a brand-new dict every refresh (see below) and warp
+fields are only added when the tag is present *at that refresh*, a scenario
+untagging equipment mid-run (recovery/abort -> `complete_recovery`) makes
+the very next refresh drop `warp_factor`/`eta_simulated_iso` automatically
+— no separate cleanup path needed.
 """
 
 from __future__ import annotations
@@ -93,7 +106,12 @@ class _Fit:
 
 
 async def _degradation_points(db: AsyncSession) -> list[Any]:
-    """Monitoring points for the three degradation parameters, warp-tagged equipment excluded."""
+    """Monitoring points for the three degradation parameters (warped equipment included).
+
+    `Equipment.baseline` is carried alongside for two reasons: `ups_impedance`'s
+    baseline-relative critical threshold (`_critical_threshold`), and, since
+    Plan 7, the `"warp"` key that drives the simulated-ETA fields below.
+    """
     stmt = (
         select(
             MonitoringPoint.id,
@@ -104,8 +122,7 @@ async def _degradation_points(db: AsyncSession) -> list[Any]:
         .join(Equipment, MonitoringPoint.equipment_id == Equipment.id)
         .where(MonitoringPoint.parameter.in_(_DEGRADATION_PARAMS))
     )
-    rows = (await db.execute(stmt)).all()
-    return [r for r in rows if "warp" not in (r.baseline or {})]
+    return list((await db.execute(stmt)).all())
 
 
 async def _load_open_trend_findings(db: AsyncSession, point_ids: list[int]) -> dict[int, Finding]:
@@ -246,7 +263,7 @@ async def run_forecast(db: AsyncSession, *, now: datetime) -> ForecastOutcome:
 
         assert fit is not None and projection is not None  # narrowed by _guards_pass
         _eta_hours, eta_ts = projection
-        details = {
+        details: dict[str, Any] = {
             "rule": "trend",
             "parameter": p.parameter,
             "slope_per_hour": fit.slope_per_hour,
@@ -254,6 +271,19 @@ async def run_forecast(db: AsyncSession, *, now: datetime) -> ForecastOutcome:
             "confidence": fit.r2,
             "threshold": crit,
         }
+        warp = (p.baseline or {}).get("warp")
+        if warp is not None:
+            warp_factor = float(warp)
+            # Spec §4.1: "the forecaster computes its fit in real time and
+            # converts the ETA to simulated time by multiplying by the
+            # factor before display" — the real-time-until-crossing delta
+            # (eta_ts - now), stretched by warp_factor and re-anchored at
+            # now. warp_factor > 1 means the curve moves faster in real
+            # time than it appears to the viewer, so eta_simulated is
+            # LATER (further out) than eta_iso, not sooner.
+            eta_simulated = now + (eta_ts - now) * warp_factor
+            details["warp_factor"] = warp_factor
+            details["eta_simulated_iso"] = eta_simulated.isoformat()
 
         if existing is None:
             finding = Finding(

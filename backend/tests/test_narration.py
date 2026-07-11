@@ -6,7 +6,7 @@ import asyncio
 import json
 import re
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import httpx
@@ -356,6 +356,58 @@ async def test_template_narrator_trend_includes_eta_and_confidence(parameter, de
     assert _is_hebrew(result["explanation"])
     # ETA rendered as an Israeli DD/MM/YYYY date, not the raw ISO string
     assert "T" not in result["explanation"].split("בסביבות ")[-1].split(",")[0]
+
+
+# --- TemplateNarrator: warp-tagged trend uses the simulated horizon ---------
+
+
+@pytest.mark.asyncio
+async def test_template_narrator_trend_warp_uses_simulated_horizon_not_real_eta():
+    """Plan 7 Task 3: when `eta_simulated_iso` is present, the explanation renders
+    a relative "בעוד כ־N ימים" horizon computed from it — NOT the (near-instant,
+    "6 minutes") real `eta_iso` — and never mentions warp/acceleration itself
+    (spec §4.1: "internally honest, externally natural").
+    """
+    now = datetime(2026, 7, 10, 12, 0, tzinfo=UTC)
+    details = {
+        "rule": "trend",
+        "parameter": "vibration_rms",
+        "slope_per_hour": 20.16,
+        "eta_iso": (now + timedelta(minutes=6)).isoformat(),
+        "eta_simulated_iso": (now + timedelta(days=9)).isoformat(),
+        "warp_factor": 2016.0,
+        "confidence": 0.9,
+        "threshold": 7.1,
+    }
+    narrator = TemplateNarrator()
+    result = await narrator.narrate(_context("vibration_rms", "trend", details), now=now)
+
+    assert "בעוד כ־9 ימים" in result["explanation"]
+    assert "6 minutes" not in result["explanation"]
+    assert "דקות" not in result["explanation"]  # no leaked real-time "minutes" wording
+    assert "warp" not in result["explanation"].lower()
+    assert "מואץ" not in result["explanation"]
+    assert "הדגמה" not in result["explanation"]
+    assert _is_hebrew(result["explanation"])
+
+
+@pytest.mark.asyncio
+async def test_template_narrator_trend_warp_singular_day():
+    now = datetime(2026, 7, 10, 12, 0, tzinfo=UTC)
+    details = {
+        "rule": "trend",
+        "parameter": "panel_temp",
+        "slope_per_hour": 1.0,
+        "eta_iso": (now + timedelta(minutes=1)).isoformat(),
+        "eta_simulated_iso": (now + timedelta(hours=20)).isoformat(),  # rounds to 1 day
+        "warp_factor": 100.0,
+        "confidence": 0.8,
+        "threshold": 75,
+    }
+    narrator = TemplateNarrator()
+    result = await narrator.narrate(_context("panel_temp", "trend", details), now=now)
+
+    assert "בעוד כ־יום אחד" in result["explanation"]
 
 
 # --- OpenCodeProvider: respx-mocked chat completions ------------------------
