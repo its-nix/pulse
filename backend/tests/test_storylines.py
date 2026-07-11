@@ -1,5 +1,7 @@
 """Storyline curve shapes: determinism, ramps, threshold crossings (Plan 7 Task 1, spec §10)."""
 
+from datetime import UTC, datetime
+
 import pytest
 
 from app.demo.storylines import (
@@ -12,6 +14,7 @@ from app.demo.storylines import (
 from app.engine.seed_thresholds import DEFAULT_THRESHOLDS
 from app.models.fleet import BuildingSystem
 from app.simulator.catalog import PARAMS
+from app.simulator.signal import value_at
 
 DAY = 86400
 
@@ -211,13 +214,21 @@ def test_ups_aging_crosses_15pct_then_25pct_of_baseline():
     crit_target = nom * (1 + th.extra["baseline_crit_pct"] / 100)
     t_warn = _crossing_time("ups_aging", "ups_impedance", warn_target)
     t_crit = _crossing_time("ups_aging", "ups_impedance", crit_target)
-    assert 0 < t_warn < t_crit <= STORYLINES["ups_aging"].simulated_duration_s
-    assert t_warn / DAY == pytest.approx(36.0, abs=0.1)
-    assert t_crit / DAY == pytest.approx(60.0, abs=0.1)
-    # final value at full duration is +25% over baseline, not beyond
+    # critical must cross with real margin before the run ends, not at the
+    # literal last instant (frac==1.0) — see storylines.py Important #1 fix.
+    assert 0 < t_warn < t_crit < STORYLINES["ups_aging"].simulated_duration_s
+    assert t_warn / DAY == pytest.approx(30.0, abs=0.1)
+    assert t_crit / DAY == pytest.approx(50.0, abs=0.1)
+    # critical crosses at ~83.3% of the window, comfortably inside 80-85%
+    assert t_crit / STORYLINES["ups_aging"].simulated_duration_s == pytest.approx(
+        5 / 6, abs=0.01
+    )
+    # final value at full duration overshoots the +25% critical threshold
+    # (like every other ramp storyline), reaching +30% over baseline
     ups_duration = STORYLINES["ups_aging"].simulated_duration_s
     final = nom + curve("ups_aging", "ups_impedance", nom, ups_duration, {})
-    assert final == pytest.approx(crit_target, rel=1e-6)
+    assert final == pytest.approx(nom * 1.30, rel=1e-6)
+    assert final > crit_target
 
 
 def test_comms_cooling_temp_and_humidity_cross_warn_then_critical():
@@ -274,11 +285,53 @@ def test_panel_overheat_crosses_warn_then_critical():
 
 
 def test_hvac_waste_forces_runtime_to_one_regardless_of_elapsed():
+    """Delta targets `nominal + delta == 1.0` — correct against `nominal`, the
+    only base value this pure curve can see. Composing against the *real*
+    (hour-aware) base signal is a separate concern, covered below."""
     nom = nominal("hvac_runtime")
     duration = STORYLINES["hvac_waste"].simulated_duration_s
     for t in (0, 1, duration / 2, duration, duration * 2):
         delta = curve("hvac_waste", "hvac_runtime", nom, t, {})
         assert nom + delta == pytest.approx(1.0)
+
+
+def test_hvac_waste_composed_with_real_signal_is_plausible_after_clamp():
+    """Documents the composition contract this storyline hands to Task 2's
+    overlay (see `storylines.py` module docstring's "Contract note for Task
+    2" and `_hvac_waste_curve`'s docstring): the delta alone can't account for
+    the healthy signal's business-hours bump, so composing
+    `base + delta` on-hours overshoots 1.0 by a wide margin — the overlay
+    MUST clamp the composed value to `[0, 1]` for the result to be a
+    plausible runtime fraction. This test exercises the real
+    `app.simulator.signal.value_at` base signal (not a synthetic stand-in) to
+    keep the documented composition honest against the actual healthy-signal
+    shape.
+    """
+    nom = nominal("hvac_runtime")
+    delta = curve("hvac_waste", "hvac_runtime", nom, DAY, {})
+
+    on_hours = datetime(2026, 1, 7, 11, 0, tzinfo=UTC)  # local 13:00 Wed
+    off_hours = datetime(2026, 1, 7, 22, 0, tzinfo=UTC)  # local 00:00 Thu
+
+    base_on = value_at(1, "hvac_runtime", nom, on_hours, seed=42)
+    base_off = value_at(1, "hvac_runtime", nom, off_hours, seed=42)
+
+    composed_on = base_on + delta
+    composed_off = base_off + delta
+
+    # Without a clamp, on-hours composition is implausible (a runtime
+    # "fraction" well above 1.0) — this is exactly the defect the contract
+    # note exists to prevent; asserting it here keeps the regression pinned.
+    assert composed_on > 1.5
+
+    # After the overlay applies the documented clamp, both are plausible
+    # runtime fractions landing at (or just under, off-hours, by noise) 1.0.
+    clamped_on = min(1.0, max(0.0, composed_on))
+    clamped_off = min(1.0, max(0.0, composed_off))
+    assert clamped_on == pytest.approx(1.0)
+    assert clamped_off == pytest.approx(1.0, abs=0.05)
+    assert 0.0 <= clamped_on <= 1.0
+    assert 0.0 <= clamped_off <= 1.0
 
 
 def test_gateway_outage_curve_always_zero_no_parameters():

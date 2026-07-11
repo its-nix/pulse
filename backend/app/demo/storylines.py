@@ -6,9 +6,24 @@ no wall-clock reads. `simulated_elapsed_s` is computed by the caller (Task 2's
 `app.simulator.overlay`) as `(now - started_at).total_seconds() * warp_factor`
 — this module never touches a clock. `curve()` returns a *delta*: the caller
 adds it on top of the healthy signal `app.simulator.signal.value_at` already
-produces (nominal + noise + daily/weekly bump), it never replaces it, except
-for `hvac_waste` (see that curve's docstring) which forces the raw parameter
-value regardless of hour.
+produces (nominal + noise + daily/weekly bump). It is additive for every
+storyline, including `hvac_waste` — there is no signature-level way for a
+pure `(parameter, nominal, elapsed_s, params)` function to see or replace the
+instantaneous base signal, only the caller-supplied `nominal`.
+
+**Contract note for Task 2 (`app.simulator.overlay`) — required, not
+optional:** the overlay MUST clamp the composed `hvac_runtime` value to
+`[0, 1]` after adding `hvac_waste`'s delta. This curve only ever sees
+`nominal` (~0.1), not the healthy signal's business-hours bump (up to ~+0.8,
+see `app.simulator.catalog.PARAMS["hvac_runtime"].daily_amp`), so it sizes its
+delta to land exactly on `nominal + delta == 1.0` — correct off-hours, but
+composed on top of the *actual* on-hours base value (nominal + bump) that sum
+can reach ~1.7-1.8 before clamping. Every other storyline's delta is small
+relative to its parameter's range and doesn't need this; `hvac_waste` is the
+one exception because its whole intent is "runtime pinned at ~100%," which
+only makes physical sense post-clamp. See `_hvac_waste_curve`'s docstring and
+`tests/test_storylines.py::test_hvac_waste_composed_with_real_signal_is_plausible_after_clamp`
+for the documented composition this contract note describes.
 
 All catalog parameter keys referenced below (`app.simulator.catalog.PARAMS`)
 and §9.2 threshold values (`app.engine.seed_thresholds.DEFAULT_THRESHOLDS`)
@@ -39,12 +54,12 @@ against the frozen catalog nominal and §9.2 threshold (see this module's
     ----------------|----------------|----------|------------|------------|----------
     bearing_wear     | vibration_rms  | 14 d     | 6.70 d     | 11.98 d    | 8.2 (nom 2.2 +6.0)
     phase_overload   | phase_load_l2  | 7 d      | 4.67 d     | 6.22 d     | 100 (nom 55 +45)
-    ups_aging        | ups_impedance  | 60 d     | 36.0 d     | 60.0 d     | 10.0 (nom 8.0 +25%)
+    ups_aging        | ups_impedance  | 60 d     | 30.0 d     | 50.0 d     | 10.4 (nom 8.0 +30%)
     comms_cooling     | comms_temp     | 2 d      | 0.83 d     | 1.67 d     | 34 (nom 22 +12)
                       | comms_humidity | 2 d      | 0.80 d     | 1.60 d     | 80 (nom 55 +25)
                       | flood(variant) | 2 d      | step @1.6 d (immediate critical)
     panel_overheat    | panel_temp     | 3 d      | 1.36 d     | 2.73 d     | 78 (nom 45 +33)
-    hvac_waste        | hvac_runtime   | 3 d      | n/a (info) | n/a        | 1.0 (forced)
+    hvac_waste        | hvac_runtime   | 3 d      | n/a (info) | n/a        | 1.0 pre-clamp
     gateway_outage    | (none)         | infinite | n/a — branch-level outage, not a curve
 
 "phase_overload"'s warn/crit crossings above are `phase_load_l2` crossing its
@@ -104,8 +119,10 @@ STORYLINES: dict[str, Storyline] = {
         affected_parameters=("ups_impedance",),
         simulated_duration_s=60 * SECONDS_PER_DAY,
         expected_sequence=(
-            "warning (impedance +15% over baseline, ~day 36) -> critical "
-            "(+25% over baseline, ~day 60)"
+            "warning (impedance +15% over baseline, ~day 30) -> critical "
+            "(+25% over baseline, ~day 50, with the ramp continuing to +30% by "
+            "day 60 — real margin past critical, not a knife-edge at the run's "
+            "last instant)"
         ),
     ),
     "comms_cooling": Storyline(
@@ -138,8 +155,10 @@ STORYLINES: dict[str, Storyline] = {
         affected_parameters=("hvac_runtime",),
         simulated_duration_s=3 * SECONDS_PER_DAY,
         expected_sequence=(
-            "hvac_runtime forced to 1.0 regardless of hour -> off-hours runtime > 1h "
-            "threshold breach -> info finding (energy waste, no severity escalation)"
+            "hvac_runtime forced toward 1.0 regardless of hour (overlay clamps to "
+            "[0, 1], see module docstring's Task 2 contract note) -> off-hours "
+            "runtime > 1h threshold breach -> info finding (energy waste, no "
+            "severity escalation)"
         ),
     ),
     "gateway_outage": Storyline(
@@ -194,7 +213,13 @@ def _ups_aging_curve(
     if parameter != "ups_impedance":
         return 0.0
     frac = _frac(elapsed_s, STORYLINES["ups_aging"].simulated_duration_s)
-    return nominal * 0.25 * frac  # ramps to +25% of nominal (baseline) impedance
+    # Ramps to +30% of nominal (baseline) impedance at frac=1.0 — deliberately
+    # overshoots the +25% critical threshold (crossed at frac=5/6≈0.833, day
+    # 50 of 60) with the same real margin every other ramp storyline carries
+    # past its own critical threshold before plateauing (see module docstring
+    # table). A flat +25% cap would cross critical exactly at frac==1.0, the
+    # literal last instant of the run, giving a live demo zero buffer.
+    return nominal * 0.30 * frac
 
 
 def _comms_cooling_curve(
@@ -225,15 +250,34 @@ def _panel_overheat_curve(
 def _hvac_waste_curve(
     parameter: str, nominal: float, elapsed_s: float, params: dict[str, Any]
 ) -> float:
-    """Forces `hvac_runtime` to 1.0 regardless of hour (spec §10 #6).
+    """Targets `hvac_runtime` toward 1.0 regardless of hour (spec §10 #6).
 
     Not a ramp: this is a persistent misconfiguration ("someone left the AC
     schedule override on"), not a gradual degradation, so the delta is
     constant for the whole run rather than climbing from 0. The off-hours
     energy-waste rule (`app.engine.rules`) only counts off-hours minutes
-    anyway, so forcing the value on-hours too is harmless — it just means
-    the rule's own hour filter does the "off-hours only" work, this curve
-    doesn't need to.
+    anyway, so the rule itself is correct regardless of what this curve does
+    on-hours — it's the *displayed value*, not rule correctness, that's at
+    stake here (see below).
+
+    This is a pure `(parameter, nominal, elapsed_s, params)` function — it
+    cannot see the instantaneous healthy-signal value
+    (`app.simulator.signal.value_at`, which adds up to `daily_amp` (~0.8) on
+    top of `nominal` (~0.1) during business hours), only the caller-supplied
+    `nominal`. So the best this curve can do is size its delta so
+    `nominal + delta == 1.0` (`max(0.0, 1.0 - nominal)`) — correct off-hours,
+    where the healthy signal sits near `nominal` anyway, but on-hours the
+    caller's *actual* base value already sits near `nominal + daily_amp`
+    (~0.9), and `0.9 + 0.9 ≈ 1.8` composed is not a physically meaningful
+    runtime fraction.
+
+    **Required composition contract (see module docstring): Task 2's overlay
+    MUST clamp the composed `hvac_runtime` reading to `[0, 1]` after adding
+    this delta.** This curve cannot enforce that clamp itself — clamping the
+    *delta* here would under-correct on-hours (since the delta doesn't know
+    how much headroom the base value already used) and over-correct
+    off-hours. Targeting `nominal + delta == 1.0` and requiring the overlay
+    to clamp the final composed value is the least-bad pure option.
     """
     if parameter != "hvac_runtime":
         return 0.0
