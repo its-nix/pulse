@@ -50,7 +50,30 @@ def _severity_label(severity: str) -> str:
     return _SEVERITY_HE.get(severity, severity)
 
 
+def _sanitize_details_for_prompt(details: dict[str, Any]) -> dict[str, Any]:
+    """Strip Plan 7 demo-warp fields before `details` reaches the LLM (spec §4.1).
+
+    The LLM is EXTERNAL-facing (spec §4.1: "internally honest, externally
+    natural"), so it must never see the raw `warp_factor` or the near-instant
+    real `eta_iso` a warp-tagged trend finding carries alongside the
+    display-correct `eta_simulated_iso` (see `app.engine.forecast`). When
+    `eta_simulated_iso` is present, it becomes THE `eta_iso` the model sees —
+    one ETA, the honest-looking one — and `warp_factor` is dropped outright.
+    Details with no `eta_simulated_iso` key (i.e. every non-warp finding, the
+    overwhelming common case) pass through as the exact same object: no copy,
+    no behavior change, byte-identical prompt output to before this function
+    existed.
+    """
+    if "eta_simulated_iso" not in details:
+        return details
+    sanitized = dict(details)
+    sanitized.pop("warp_factor", None)
+    sanitized["eta_iso"] = sanitized.pop("eta_simulated_iso")
+    return sanitized
+
+
 def _build_user_prompt(context: NarrationContext) -> str:
+    details = _sanitize_details_for_prompt(context.details)
     return (
         f"כותרת ההתראה: {context.alert_title}\n"
         f"סניף: {context.branch_name}\n"
@@ -58,7 +81,7 @@ def _build_user_prompt(context: NarrationContext) -> str:
         f"פרמטר: {context.parameter}\n"
         f"סוג ממצא: {context.finding_kind}\n"
         f"חומרת ההתראה: {_severity_label(context.severity)}\n"
-        f"פרטים: {json.dumps(context.details, ensure_ascii=False)}"
+        f"פרטים: {json.dumps(details, ensure_ascii=False)}"
     )
 
 

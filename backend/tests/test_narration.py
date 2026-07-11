@@ -531,6 +531,72 @@ async def test_opencode_provider_non_200_returns_none_no_retry(opencode_settings
     assert route.call_count == 1
 
 
+# --- OpenCodeProvider: warp fields sanitized before the LLM prompt ----------
+# (Plan 7 Task 3 review, "opencode ruling": the LLM is EXTERNAL-facing, spec
+# §4.1 "internally honest, externally natural" — it must never see the real
+# near-instant eta_iso or the raw warp_factor a demo scenario writes into
+# Finding.details, only the display-correct simulated horizon.)
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_opencode_provider_sanitizes_warp_fields_from_prompt(opencode_settings):
+    route = respx.post(_CHAT_URL).mock(
+        return_value=_chat_response(
+            json.dumps({"explanation": "הסבר בעברית", "recommended_action": "פעולה מומלצת"})
+        )
+    )
+    now = datetime(2026, 7, 10, 12, 0, tzinfo=UTC)
+    real_eta = (now + timedelta(minutes=6)).isoformat()
+    simulated_eta = (now + timedelta(days=9)).isoformat()
+    details = {
+        "rule": "trend",
+        "parameter": "vibration_rms",
+        "slope_per_hour": 20.16,
+        "eta_iso": real_eta,
+        "eta_simulated_iso": simulated_eta,
+        "warp_factor": 2016.0,
+        "confidence": 0.9,
+        "threshold": 7.1,
+    }
+    provider = OpenCodeProvider()
+
+    result = await provider.narrate(_context("vibration_rms", "trend", details))
+
+    assert result == {"explanation": "הסבר בעברית", "recommended_action": "פעולה מומלצת"}
+    body = json.loads(route.calls.last.request.content)
+    user_message = next(m["content"] for m in body["messages"] if m["role"] == "user")
+    # The model sees ONE eta: the simulated (display-correct) one, under the
+    # plain "eta_iso" key -- and nothing that would let it narrate the real
+    # near-instant timing or the acceleration mechanic itself.
+    assert simulated_eta in user_message
+    assert real_eta not in user_message
+    assert "warp_factor" not in user_message
+    assert "eta_simulated_iso" not in user_message
+    assert "2016" not in user_message
+
+
+def test_build_user_prompt_unwarped_details_byte_identical():
+    """No `eta_simulated_iso` key on `details` -> the sanitizer is a no-op and
+    the prompt is exactly what `json.dumps(context.details)` produces, same
+    as before the sanitizer existed (no behavior change for the common,
+    non-demo case).
+    """
+    from app.llm.opencode import _build_user_prompt
+
+    details = {
+        "rule": "vibration_rms",
+        "parameter": "vibration_rms",
+        "value": 5.2,
+        "threshold": 4.5,
+    }
+    context = _context("vibration_rms", "rule", details)
+
+    prompt = _build_user_prompt(context)
+
+    assert prompt.endswith(f"פרטים: {json.dumps(details, ensure_ascii=False)}")
+
+
 # --- narrate_new_alerts: DB-backed integration -------------------------------
 
 
