@@ -1,0 +1,161 @@
+import { useState } from "react";
+import { Link } from "react-router-dom";
+import { ApiError, apiFetch } from "../api/client";
+import type {
+  BranchListItem,
+  Insight,
+  InsightConvertRequest,
+  InsightConvertResponse,
+} from "../api/types";
+import ConvertDialog from "./ConvertDialog";
+import { insightIcon } from "./icons";
+
+const ilsFormatter = new Intl.NumberFormat("he-IL");
+
+interface InsightCardViewProps {
+  insight: Insight;
+  branches: BranchListItem[] | null;
+  canManage: boolean;
+  /** The target branch id from a successful conversion THIS session, keyed by insight id — a
+   * fleet-wide card's own `branch_id` stays `null` forever (see `app.models.insight`
+   * docstring), so the work-plan link for a just-converted fleet-wide card can only be known
+   * from the convert response, not re-derived from the card on a later page load. See
+   * `InsightsPage`'s doc comment for the full rationale (documented deviation for Task 6). */
+  resolvedBranchId?: number;
+  onConverted: (insight: Insight, workOrderBranchId: number) => void;
+  onDismissed: (insightId: number) => void;
+}
+
+/** One AI-insight card (PRD §7): category icon+tag, title, body, bold value line, convert/dismiss. */
+export default function InsightCardView({
+  insight,
+  branches,
+  canManage,
+  resolvedBranchId,
+  onConverted,
+  onDismissed,
+}: InsightCardViewProps) {
+  const [showConvert, setShowConvert] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [conflictLinked, setConflictLinked] = useState(false);
+
+  const isLinked = insight.linked_work_order_id !== null || conflictLinked;
+  const linkBranchId = insight.branch_id ?? resolvedBranchId;
+
+  async function handleConvert(body: InsightConvertRequest) {
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await apiFetch<InsightConvertResponse>(`/api/insights/${insight.id}/convert`, {
+        method: "POST",
+        body: JSON.stringify(body),
+      });
+      setShowConvert(false);
+      onConverted(result.insight, result.work_order.branch_id);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        // Already converted by someone else in the meantime — reflect the linked state inline
+        // rather than leaving the dialog open on a POST that can never succeed now.
+        setConflictLinked(true);
+        setShowConvert(false);
+        setError("כבר הומר");
+      } else {
+        setError(err instanceof ApiError ? err.detail : "שגיאה בהמרה לעבודה");
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleDismiss() {
+    setBusy(true);
+    try {
+      await apiFetch<Insight>(`/api/insights/${insight.id}/dismiss`, { method: "POST" });
+      onDismissed(insight.id);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.detail : "שגיאה בהתעלמות");
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div
+      data-testid={`insight-card-${insight.id}`}
+      className="flex flex-col gap-2 rounded-xl border border-slate-200 bg-white p-4 shadow-sm"
+    >
+      <div className="flex items-center gap-2">
+        <span aria-hidden="true">{insightIcon(insight.icon)}</span>
+        <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600">
+          {insight.category_label_he}
+        </span>
+        {insight.branch_name && (
+          <span className="text-xs text-slate-400">{insight.branch_name}</span>
+        )}
+      </div>
+
+      <p className="text-base font-bold text-slate-900">{insight.title}</p>
+      <p className="text-sm text-slate-600">{insight.body}</p>
+
+      {insight.value_ils !== null ? (
+        <p className="text-sm font-bold text-emerald-700">₪{ilsFormatter.format(insight.value_ils)}</p>
+      ) : insight.value_label !== null ? (
+        <p className="text-sm font-bold text-emerald-700">{insight.value_label}</p>
+      ) : null}
+
+      {isLinked ? (
+        <p className="text-sm font-medium text-slate-500">
+          הומר לעבודה
+          {linkBranchId !== null && linkBranchId !== undefined && (
+            <>
+              {" · "}
+              <Link to={`/branch?id=${linkBranchId}`} className="text-blue-600 hover:underline">
+                לתוכנית העבודה
+              </Link>
+            </>
+          )}
+        </p>
+      ) : (
+        canManage && (
+          <div className="mt-1 flex gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setShowConvert((v) => !v);
+                setError(null);
+              }}
+              disabled={busy}
+              className="rounded-lg bg-blue-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+            >
+              המר לעבודה
+            </button>
+            <button
+              type="button"
+              onClick={handleDismiss}
+              disabled={busy}
+              className="rounded-lg border border-slate-200 px-3 py-1.5 text-sm text-slate-600 hover:text-slate-900 disabled:opacity-50"
+            >
+              התעלם
+            </button>
+          </div>
+        )
+      )}
+
+      {error && !showConvert && <p className="text-xs text-red-600">{error}</p>}
+
+      {showConvert && (
+        <ConvertDialog
+          insight={insight}
+          branches={branches}
+          busy={busy}
+          error={error}
+          onCancel={() => {
+            setShowConvert(false);
+            setError(null);
+          }}
+          onSubmit={handleConvert}
+        />
+      )}
+    </div>
+  );
+}

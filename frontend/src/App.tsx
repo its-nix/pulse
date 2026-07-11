@@ -4,6 +4,7 @@ import { AuthProvider, useAuth } from "./auth/AuthContext";
 import LoginPage from "./auth/LoginPage";
 import BranchPage from "./branch/BranchPage";
 import DemoPage from "./demo/DemoPage";
+import InsightsPage from "./insights/InsightsPage";
 import { NotificationsProvider, useNotifications } from "./notifications/NotificationsContext";
 import PushSubscribeBanner from "./notifications/PushSubscribeBanner";
 import ToastHost from "./notifications/ToastHost";
@@ -24,7 +25,7 @@ function ShellContent() {
           <Route path="/" element={<OverviewPage />} />
           <Route path="/branch" element={<BranchPage />} />
           <Route path="/alerts" element={<AlertsPage />} />
-          <Route path="/insights" element={<PlaceholderPage label="תובנות AI" />} />
+          <Route path="/insights" element={<InsightsPage />} />
           <Route path="/energy" element={<PlaceholderPage label="אנרגיה" />} />
           {/* Plan 7 Task 5: national-manager-only, deliberately NOT in TabNav (spec §4.7) —
               reached via Header's small "פאנל הדגמה" link or direct navigation. */}

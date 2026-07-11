@@ -293,6 +293,71 @@ export interface WorkOrderOut {
 }
 
 /**
+ * AI Insights screen (Plan 8 Task 2/4, PRD §7). Shapes mirror
+ * `backend/app/api/insights.py`'s Pydantic models verbatim — `category_label_he`/`icon` come
+ * straight from the backend's `INSIGHT_LABELS`/`INSIGHT_ICONS` maps, so the frontend never keeps
+ * its own copy (see `task-2-report.md`'s "Response shapes for Task 4" section).
+ */
+export type InsightCategory =
+  | "bulk_procurement"
+  | "fleet_trend"
+  | "contractor_management"
+  | "energy"
+  | "budget_forecast";
+
+export interface Insight {
+  id: number;
+  category: InsightCategory;
+  category_label_he: string;
+  icon: string;
+  title: string;
+  body: string;
+  value_ils: number | null;
+  value_label: string | null;
+  figures: Record<string, unknown>;
+  branch_id: number | null;
+  branch_name: string | null;
+  linked_work_order_id: number | null;
+  generated_at: string;
+}
+
+export interface InsightsWeeklySummary {
+  actionable_count: number;
+  total_potential_ils: number;
+}
+
+/** `GET /api/insights`. */
+export interface InsightsListResponse {
+  weekly_summary: InsightsWeeklySummary;
+  cards: Insight[];
+}
+
+export type InsightConvertMode = "planned" | "service_call";
+
+/** `POST /api/insights/{id}/convert` body. */
+export interface InsightConvertRequest {
+  mode: InsightConvertMode;
+  branch_id?: number;
+  discipline?: Discipline;
+}
+
+/** `POST /api/insights/{id}/convert` response. */
+export interface InsightConvertResponse {
+  insight: Insight;
+  work_order: WorkOrderOut;
+}
+
+/** `GET /api/insights/sla` item (bare list, not wrapped). `key` is the assignee id. */
+export interface SlaGroup {
+  key: number;
+  label: string;
+  on_time: number;
+  total: number;
+  pct: number;
+  meets_target: boolean;
+}
+
+/**
  * Demo panel (Plan 7 Task 4/5, spec §4.7, `/demo` — national-manager-only). Shapes mirror
  * `backend/app/api/demo.py`'s Pydantic models verbatim (see `task-4-report.md`'s "Response
  * shapes for Task 5" section and this task's own reading of `demo.py`, which post-dates that
