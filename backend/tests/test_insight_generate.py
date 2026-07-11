@@ -380,7 +380,8 @@ async def test_budget_forecast_sums_near_term_findings(db):
     assert card.figures["finding_count"] == 2
     assert card.figures["eta_within_days"] == 90
     assert card.figures["per_finding_ils"] == _PER_FINDING_BUDGET_ILS
-    # value_ils is directly reconstructable from figures (count x per-unit), like every sibling card.
+    # value_ils is directly reconstructable from figures (count x per-unit),
+    # like every sibling card.
     assert card.value_ils == card.figures["finding_count"] * card.figures["per_finding_ils"]
     assert card.figures["total_ils"] == 2 * _PER_FINDING_BUDGET_ILS
     assert card.body == "תחזית הוצאת אחזקה לרבעון הקרוב"

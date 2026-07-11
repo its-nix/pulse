@@ -17,6 +17,7 @@ from app.api.auth import router as auth_router
 from app.api.branch_detail import router as branch_detail_router
 from app.api.branches import router as branches_router
 from app.api.demo import router as demo_router
+from app.api.insights import router as insights_router
 from app.api.live import router as live_router
 from app.api.notify_ws import router as notify_ws_router
 from app.api.overview import router as overview_router
@@ -502,6 +503,7 @@ app.include_router(push_router)
 app.include_router(workplan_router)
 app.include_router(thresholds_router)
 app.include_router(demo_router)
+app.include_router(insights_router)
 
 
 @app.get("/healthz")
