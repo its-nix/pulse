@@ -441,6 +441,61 @@ async def test_warp_active_run_bound_excludes_pre_ramp_flat_history(db):
 
 
 @pytest.mark.asyncio
+async def test_warp_finding_closes_when_run_transitions_to_recovering(db):
+    """The RECOVERING-transition lifecycle (headline review's Important gap
+    I2): a trend finding opened by the fast path must correctly CLOSE, not
+    orphan, once its `ScenarioRun` leaves ACTIVE -- even though the warp tag
+    itself stays on `equipment.baseline` through ACTIVE -> RECOVERING (only
+    `complete_recovery`, RECOVERING -> COMPLETED/ABORTED, removes it; see
+    `app.demo.service.complete_recovery`). Once the run is RECOVERING,
+    `_active_warp_runs` (ACTIVE-only) no longer covers this equipment, so
+    the next `run_forecast` call falls through to the hourly path -- which
+    has zero `readings_hourly` buckets for this point (the raw fast-path
+    readings were never CAgg-refreshed) -- so the sparse-data guard closes
+    the finding that was actually opened by the fast path.
+    """
+    warp_factor = 2016.0
+    eq = await make_equipment(db, BuildingSystem.HVAC, baseline={"warp": warp_factor})
+    point = await make_point(db, eq, "vibration_rms", "mm/s")
+    await add_threshold(db, "vibration_rms", warning=4.5, critical=7.1)
+
+    started_at = BASE_NOW - timedelta(minutes=11)
+    run = await make_active_run(db, eq, warp_factor=warp_factor, started_at=started_at)
+
+    # Clean 12-point ramp via the raw fast path, same shape as the
+    # fast-path-opens test above.
+    values = ramp_values(12, start=3.0, slope=0.3)
+    await add_raw_readings(db, point.id, started_at, timedelta(minutes=1), values)
+
+    outcome1 = await run_forecast(db, now=BASE_NOW)
+    assert outcome1.opened == 1
+    findings1 = await open_trend_findings_for(db, point.id)
+    assert len(findings1) == 1
+    original_id = findings1[0].id
+
+    # ACTIVE -> RECOVERING, exactly what `app.demo.service.abort`/the
+    # recovery-tick lifecycle does -- the warp tag is NOT removed here
+    # (only `complete_recovery`, RECOVERING -> COMPLETED/ABORTED, does that).
+    run.status = ScenarioStatus.RECOVERING
+    run.recovery_at = BASE_NOW
+    await db.flush()
+    await db.commit()
+
+    now2 = BASE_NOW + timedelta(minutes=1)
+    outcome2 = await run_forecast(db, now=now2)
+
+    assert outcome2.opened == 0
+    assert outcome2.refreshed == 0
+    assert outcome2.closed == 1
+    assert await open_trend_findings_for(db, point.id) == []
+
+    closed = (
+        await db.execute(select(Finding).where(Finding.id == original_id))
+    ).scalar_one()
+    assert closed.closed_at is not None
+
+
+@pytest.mark.asyncio
 async def test_warp_tag_without_active_run_uses_hourly_path(db):
     """A warp tag with NO covering ACTIVE run (stale tag, or a run that
     finished) must NOT take the raw fast path -- falls through to the

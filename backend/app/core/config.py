@@ -17,14 +17,23 @@ class Settings(BaseSettings):
     # ×2016 warp preset, a scenario's whole ramp lands in ~10 REAL minutes.
     # The old default of 10 meant the forecast job fired at most once
     # mid-ramp and could miss the window entirely. 2 minutes samples a
-    # compressed ramp several times while it's happening. Cost stays
-    # negligible even at the demo fleet's full scale: measured
-    # `run_forecast` over 1,380 degradation-parameter points (the exact
-    # `build_fleet(sim_seed)` count out of 6,460 total points) x 168 hourly
-    # buckets each took ~0.58s wall clock -- well under 1% of a 2-minute
-    # cadence. The live-warp fast path adds no cost for a normal fleet: it
-    # only ever queries the small number of actively-running scenarios'
-    # equipment (see `app.engine.forecast`'s module docstring).
+    # compressed ramp several times while it's happening.
+    #
+    # Cadence safety (headline-fix review, Important finding I1): the
+    # scheduler doesn't call `run_forecast` alone -- `_run_forecast_job`
+    # (app/main.py) chains it with `sync_alerts`, `notify_new_alerts`,
+    # `dispatch_pending`, and `narrate_new_alerts` in the same job, and
+    # `narrate_new_alerts` has a documented worst case of up to ~80s wall
+    # clock (see app/llm/narrate.py) when the LLM provider is slow. A bare
+    # duty-cycle argument ("this chain is always fast") does not hold at a
+    # 2-minute cadence. What actually makes 2 minutes safe is that this job
+    # (like every scheduler job here) is registered with `max_instances=1`
+    # and `coalesce=True` (see the `scheduler.add_job(_run_forecast_job,
+    # ...)` call in app/main.py's lifespan): a slow run just delays/coalesces
+    # the next tick instead of piling up concurrent runs or corrupting state.
+    # The demo path also defaults to the offline TemplateNarrator (no
+    # OPENCODE_API_KEY set), so the live-warp demo this cadence targets
+    # doesn't hit narration's slow-provider cost at all in practice.
     forecast_minutes: int = 2
 
     # Notification maintenance job (Plan 5 Task 6, PRD §6.2): releases
