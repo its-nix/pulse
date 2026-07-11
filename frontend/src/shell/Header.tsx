@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import { useAuth } from "../auth/AuthContext";
+import { NATIONAL_MANAGER_ROLE } from "../demo/DemoPage";
 import TabNav from "./TabNav";
 
 const SECURITY_BADGE_TEXT =
@@ -57,6 +59,13 @@ export default function Header({ alertsCount = 0 }: HeaderProps) {
           <button onClick={logout} className="text-blue-700">
             התנתקות
           </button>
+          {/* Plan 7 Task 5 (spec §4.7): subtle, national-manager-only entry point to `/demo` —
+              deliberately not a TabNav tab. */}
+          {user?.role === NATIONAL_MANAGER_ROLE && (
+            <Link to="/demo" className="text-xs text-slate-400 hover:text-slate-600">
+              פאנל הדגמה
+            </Link>
+          )}
         </div>
       </div>
 

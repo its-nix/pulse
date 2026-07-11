@@ -75,6 +75,18 @@ export interface BranchPoint {
   nominal: number;
   equipment_label: string;
   system: string;
+  /**
+   * Plan 7 Task 5 (demo panel equipment selector): NOT present in the live
+   * `BranchPointOut` response as of this task — `backend/app/api/branches.py`'s
+   * `list_branch_points` only selects `MonitoringPoint`/`Equipment.label`/`Equipment.system`, not
+   * `Equipment.id`. Declared here (optional) so `demo/TriggerScenarioForm.tsx` can be built
+   * against the field it actually needs to submit `POST /api/demo/scenarios`'s `equipment_id` —
+   * see `task-5-report.md`'s "equipment-list sourcing" section for why no other existing endpoint
+   * exposes a branch's equipment ids either, and what a minimal backend addition would look like.
+   * Until that lands, real responses omit this field and the selector degrades to a clear inline
+   * error on submit rather than sending a wrong id.
+   */
+  equipment_id?: number;
 }
 
 /** One of `health.systems`' four building systems in `GET /api/branches/{id}/summary`. */
@@ -278,4 +290,79 @@ export interface WorkOrderOut {
   created_at: string;
   closed_at: string | null;
   savings_ils: number | null;
+}
+
+/**
+ * Demo panel (Plan 7 Task 4/5, spec §4.7, `/demo` — national-manager-only). Shapes mirror
+ * `backend/app/api/demo.py`'s Pydantic models verbatim (see `task-4-report.md`'s "Response
+ * shapes for Task 5" section and this task's own reading of `demo.py`, which post-dates that
+ * report by two fields: `since_clamped` on `ResetOut`, and the 500 `ResetPhaseError` detail being
+ * a plain string, not a structured object).
+ */
+export type DemoStorylineKey =
+  | "bearing_wear"
+  | "phase_overload"
+  | "ups_aging"
+  | "comms_cooling"
+  | "panel_overheat"
+  | "hvac_waste"
+  | "gateway_outage";
+
+export type DemoRunStatus = "active" | "recovering" | "completed" | "aborted";
+
+/** One element of `DemoState.runs`, and the single-object response of trigger/abort/outage/restore. */
+export interface DemoRun {
+  id: number;
+  storyline: DemoStorylineKey;
+  name_he: string;
+  branch_id: number;
+  branch_name: string;
+  equipment_id: number | null;
+  equipment_label: string | null;
+  warp_factor: number;
+  status: DemoRunStatus;
+  started_at: string;
+  /** `null` for a `gateway_outage` run (indefinite) or when progress can't be computed. */
+  progress_pct: number | null;
+}
+
+export interface DemoBranchRef {
+  id: number;
+  name: string;
+}
+
+/** `GET /api/demo/state`. */
+export interface DemoState {
+  runs: DemoRun[];
+  quiet_hours_active: boolean;
+  outage_branches: DemoBranchRef[];
+  digest_schedules: { daily: string; weekly: string };
+}
+
+/** `POST /api/demo/digest/daily` / `/weekly`. */
+export interface DemoDigestResult {
+  sent: number;
+}
+
+/** `POST /api/demo/release-quiet-hours`. */
+export interface DemoReleaseResult {
+  released: number;
+}
+
+/** `POST /api/demo/reset` (body `{since?: string}`, omitted here — the panel always resets with the
+ * server-derived default window, see `demo/ResetPanel.tsx`). */
+export interface DemoResetResult {
+  since: string;
+  since_clamped: boolean;
+  runs_completed: number;
+  branches_affected: number[];
+  readings_deleted: number;
+  findings_deleted: number;
+  alerts_deleted: number;
+  work_orders_deleted: number;
+  deliveries_deleted: number;
+  outbox_deleted: number;
+  mute_rules_deleted: number;
+  threshold_overrides_deleted: number;
+  threshold_defaults_reset: number;
 }

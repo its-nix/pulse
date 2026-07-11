@@ -4,7 +4,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { AuthProvider } from "../auth/AuthContext";
 import Header from "./Header";
 
-function stubFetch() {
+function stubFetch(role = "national_manager") {
   vi.stubGlobal(
     "fetch",
     vi.fn().mockResolvedValue(
@@ -12,8 +12,8 @@ function stubFetch() {
         JSON.stringify({
           username: "arik",
           display_name: "אריק — מנהל אחזקה ארצי",
-          role: "national_manager",
-          region: null,
+          role,
+          region: role === "national_manager" ? null : "צפון",
         }),
         { status: 200, headers: { "Content-Type": "application/json" } },
       ),
@@ -21,8 +21,8 @@ function stubFetch() {
   );
 }
 
-function renderHeader(initialEntries: string[] = ["/"]) {
-  stubFetch();
+function renderHeader(initialEntries: string[] = ["/"], role = "national_manager") {
+  stubFetch(role);
   return render(
     <MemoryRouter initialEntries={initialEntries}>
       <AuthProvider>
@@ -71,4 +71,18 @@ test("active tab underline follows the current route", () => {
   const inactive = screen.getByRole("link", { name: "תמונת מצב" });
   expect(active.className).toMatch(/border-red-600/);
   expect(inactive.className).not.toMatch(/border-red-600/);
+});
+
+// Plan 7 Task 5 (spec §4.7): the demo panel's header entry point is national-manager-only.
+test("shows the demo panel link for a national manager, pointing at /demo", async () => {
+  renderHeader();
+  const link = await screen.findByRole("link", { name: "פאנל הדגמה" });
+  expect(link.getAttribute("href")).toBe("/demo");
+});
+
+test("hides the demo panel link for every other role", async () => {
+  renderHeader(["/"], "regional_manager");
+  // Wait for the auth fetch to resolve (some other, always-present element) before asserting absence.
+  await screen.findByText("אריק — מנהל אחזקה ארצי");
+  expect(screen.queryByRole("link", { name: "פאנל הדגמה" })).not.toBeInTheDocument();
 });
