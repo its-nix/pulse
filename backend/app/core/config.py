@@ -13,7 +13,19 @@ class Settings(BaseSettings):
     simulator_enabled: bool = True
     tick_seconds: int = 60
     live_tick_seconds: float = 2.0
-    forecast_minutes: int = 10
+    # Plan 7 headline fix (`.superpowers/sdd/plan-7-final-review.md`): at a
+    # ×2016 warp preset, a scenario's whole ramp lands in ~10 REAL minutes.
+    # The old default of 10 meant the forecast job fired at most once
+    # mid-ramp and could miss the window entirely. 2 minutes samples a
+    # compressed ramp several times while it's happening. Cost stays
+    # negligible even at the demo fleet's full scale: measured
+    # `run_forecast` over 1,380 degradation-parameter points (the exact
+    # `build_fleet(sim_seed)` count out of 6,460 total points) x 168 hourly
+    # buckets each took ~0.58s wall clock -- well under 1% of a 2-minute
+    # cadence. The live-warp fast path adds no cost for a normal fleet: it
+    # only ever queries the small number of actively-running scenarios'
+    # equipment (see `app.engine.forecast`'s module docstring).
+    forecast_minutes: int = 2
 
     # Notification maintenance job (Plan 5 Task 6, PRD §6.2): releases
     # quiet-hours-queued deliveries and escalates unacknowledged critical
