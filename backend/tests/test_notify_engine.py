@@ -883,6 +883,41 @@ async def test_weekly_digest_handles_info_and_ignores_warning(db):
 
 
 @pytest.mark.asyncio
+async def test_weekly_digest_includes_closed_info_alert_with_annotation(db):
+    """Plan 6 final review I-2: T1's INFO aging closes an info alert's
+    finding at Israel-day rollover well before the weekly digest cron next
+    runs. Unlike the daily/warning digest, the weekly/info digest must NOT
+    stale-skip a closed alert's row — it's a retrospective summary of the
+    week, so the row still renders, annotated with "· נסגר", and is marked
+    'delivered' (never 'stale')."""
+    branch = await make_branch(db, Region.CENTER)
+    eq = await make_equipment(db, branch)
+    national = await make_user(db, Role.NATIONAL_MANAGER, None)
+    await db.commit()
+
+    info_alert = await make_alert(db, branch, eq, severity=AlertSeverity.INFO)
+    await db.commit()
+    await notify_new_alerts(db, now=BASE_NOW)
+
+    # simulate T1's INFO aging closing the alert well before Sunday's digest
+    info_alert.status = AlertStatus.CLOSED
+    info_alert.closed_at = BASE_NOW + timedelta(hours=20)
+    await db.commit()
+
+    sent = await render_weekly_digest(db, now=BASE_NOW + timedelta(days=6))
+    assert sent == 1  # still digested, not stale-skipped
+
+    outbox = await outbox_for_user(db, national.id)
+    assert len(outbox) == 1
+    assert info_alert.title in outbox[0].body
+    assert "· נסגר" in outbox[0].body
+
+    rows = await deliveries_for(db, info_alert.id)
+    email_row = next(r for r in rows if r.channel == "email")
+    assert email_row.status == "delivered"  # never stale-marked for weekly/info
+
+
+@pytest.mark.asyncio
 async def test_critical_alerts_never_produce_digest_pending_rows(db):
     branch = await make_branch(db, Region.CENTER)
     eq = await make_equipment(db, branch)

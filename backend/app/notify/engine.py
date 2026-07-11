@@ -121,14 +121,24 @@ are already resolved by the time the digest runs, even though its `email`
 row was `digest_pending` all along and unaffected by the release). Both
 group their pending rows by `user_id` (then by `branch_id` within one user's
 body) and render exactly ONE `OutboxMessage` per user per run — never one
-per alert, that's the entire point of a digest replacing per-alert email. A
-row whose alert is no longer `AlertStatus.OPEN` by render time is skipped
-from the digest body and flipped straight to `status='stale'` instead
-(`meta={"reason": "alert_closed_before_digest"}`) — mirroring
-`release_quiet_hours`' F2 stale-handling: a resolved issue must never appear
-in a summary the recipient reads after the fact. Idempotent: once a run
-processes every `digest_pending` row for its severity, a second run in the
-same period finds none and sends nothing (returns 0).
+per alert, that's the entire point of a digest replacing per-alert email.
+
+Closed-alert handling is deliberately ASYMMETRIC between the two digests
+(Plan 6 final review I-2): the DAILY (warning) digest skips a row whose
+alert is no longer `AlertStatus.OPEN` by render time — flipped straight to
+`status='stale'` (`meta={"reason": "alert_closed_before_digest"}`),
+mirroring `release_quiet_hours`' F2 stale-handling, because a warning
+resolved before its next-morning digest needs no action email. The WEEKLY
+(info) digest does NOT skip closed alerts: T1's INFO aging closes every
+open INFO finding within ~1 day, so on a 7-day cadence almost every info
+row would otherwise be stale-skipped before ever digesting, leaving the
+"סיכום שבועי" (PRD §6.1 table 7) structurally near-empty. The weekly digest
+is a retrospective summary of the week's informational events, not an
+actionable queue, so closed info rows are still rendered — annotated with a
+"· נסגר" suffix — and marked `'delivered'` like any other row; they are
+never stale-marked. See `_render_digest` for the implementation. Idempotent:
+once a run processes every `digest_pending` row for its severity, a second
+run in the same period finds none and sends nothing (returns 0).
 """
 
 from __future__ import annotations
@@ -513,11 +523,29 @@ async def _render_digest(
     see module docstring "Digests" section for the full contract. Collects
     every `status='digest_pending', channel='email'` row of `severity`,
     groups by user (then by branch within one user's body), renders ONE
-    `OutboxMessage` per user, and marks those rows `'delivered'`. A row whose
-    alert already closed is skipped from the body and marked `'stale'`
-    instead. Returns the number of digest emails sent (i.e. distinct users
-    with at least one still-open row) — 0 is a valid idempotent no-op when
-    rerun with nothing left pending.
+    `OutboxMessage` per user, and marks those rows `'delivered'`. Returns the
+    number of digest emails sent (i.e. distinct users with at least one
+    rendered row) — 0 is a valid idempotent no-op when rerun with nothing
+    left pending.
+
+    Plan 6 final review I-2 (deliberate asymmetry, `kind == "daily"` vs
+    `"weekly"`): the DAILY (warning) digest keeps skip-if-closed — a row
+    whose alert already closed is dropped from the body and marked
+    `'stale'` (`reason="alert_closed_before_digest"`), because a warning
+    resolved before its next-morning digest needs no action email. The
+    WEEKLY (info) digest does NOT skip closed alerts: T1's INFO aging closes
+    every open INFO finding at Israel-day rollover (max lifetime ~1 day),
+    so with a 7-day digest cadence nearly every info row would otherwise be
+    `alert_closed_before_digest`-skipped before the weekly run ever sees it,
+    making the "סיכום שבועי" (PRD §6.1 table 7) structurally near-empty. The
+    weekly digest is a *retrospective* summary of what happened that week,
+    not an actionable queue, so a closed info alert still belongs in the
+    body — it is included and annotated with a "· נסגר" suffix (see
+    `_digest_line` call below) instead of being stale-marked. Only the daily
+    digest's closed rows are ever written as `'stale'`; every weekly row is
+    always `'delivered'` (either rendered as-is or with the closed
+    annotation), so INFO rows are never stale-marked by the digest — only
+    delivered.
 
     `OutboxMessage.alert_id` is a non-null FK to a single alert, but a digest
     summarizes many; the schema wasn't extended for a multi-alert message
@@ -544,7 +572,7 @@ async def _render_digest(
     Row = tuple[NotificationDelivery, Alert, Equipment, Branch, User]
     by_user: dict[int, list[Row]] = defaultdict(list)
     for delivery, alert, equipment, branch, user in rows:
-        if alert.status != AlertStatus.OPEN:
+        if kind == "daily" and alert.status != AlertStatus.OPEN:
             delivery.status = "stale"
             delivery.meta = {"reason": "alert_closed_before_digest"}
             continue
@@ -563,7 +591,12 @@ async def _render_digest(
             branch = branch_items[0][3]
             lines.append(f"{branch.name}:")
             for delivery, alert, equipment, _branch, _user in branch_items:
-                lines.append(f"  • {_digest_line(alert, equipment)}")
+                line = _digest_line(alert, equipment)
+                if alert.status != AlertStatus.OPEN:
+                    # Weekly-only path (daily's closed rows were skipped
+                    # above): annotate rather than hide (I-2).
+                    line += " · נסגר"
+                lines.append(f"  • {line}")
                 delivery.status = "delivered"
                 delivery.delivered_at = now
             lines.append("")

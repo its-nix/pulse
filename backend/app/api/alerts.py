@@ -170,11 +170,25 @@ async def list_alerts(
         base_stmt = base_stmt.where(Branch.region == scope)
 
     if filter == "open":
-        base_stmt = base_stmt.where(Alert.status == AlertStatus.OPEN)
-    elif filter in _SEVERITY_FILTERS:
-        # severity filters imply status=open (PRD §5.1 chips context).
+        # Plan 6 final review I-1: "open" here means "in the active queue",
+        # not strictly status==OPEN. A service_call_created alert is being
+        # handled (its "קריאה נפתחה (משויכת)" badge is a *displayed*
+        # lifecycle stage per PRD table 6) and must not silently vanish from
+        # the default list on the next 60s/WS refetch just because a manager
+        # acted on it. Deliberately asymmetric with the badge/KPI counts
+        # (`alerts_badge` below, the notify WS badge frame in `notify_ws.py`,
+        # and the overview `open_critical` KPI), which stay strictly
+        # status==OPEN — those answer "how many need attention right now",
+        # while this list answers "what's still active on the board".
         base_stmt = base_stmt.where(
-            Alert.status == AlertStatus.OPEN, Alert.severity == _SEVERITY_FILTERS[filter]
+            Alert.status.in_((AlertStatus.OPEN, AlertStatus.SERVICE_CALL_CREATED))
+        )
+    elif filter in _SEVERITY_FILTERS:
+        # severity filters imply the "open" queue (PRD §5.1 chips context) ->
+        # same OPEN + SERVICE_CALL_CREATED scope as filter=open, see above.
+        base_stmt = base_stmt.where(
+            Alert.status.in_((AlertStatus.OPEN, AlertStatus.SERVICE_CALL_CREATED)),
+            Alert.severity == _SEVERITY_FILTERS[filter],
         )
     # filter == "all" -> no status/severity predicate.
 
@@ -250,6 +264,13 @@ async def alerts_badge(
     user: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> BadgeOut:
+    """Plan 6 final review I-1 (deliberate asymmetry): unlike `filter=open`
+    on `GET /api/alerts` (which now also includes `service_call_created` so
+    a handled alert doesn't vanish from the list), the tab badge stays
+    strictly `status==OPEN` — it means "needs attention", and a
+    service-called alert is already being handled. Mirrored in the
+    notify WS badge frame (`app.api.notify_ws._scoped_open_count`).
+    """
     stmt = (
         select(Alert.id)
         .join(Branch, Alert.branch_id == Branch.id)

@@ -98,6 +98,24 @@ async def test_filter_all_includes_closed(client, db):
 
 
 @pytest.mark.asyncio
+async def test_open_filter_includes_service_call_created(client, db):
+    """Plan 6 final review I-1: a service-called alert must stay visible in
+    the default/"open" list (it's a *displayed* lifecycle stage, PRD table
+    6 "קריאה נפתחה (משויכת)"), not vanish on the next refetch."""
+    branch = await make_branch(db)
+    eq = await make_equipment(db, branch)
+    open_alert = await make_alert(db, branch, eq, status=AlertStatus.OPEN)
+    service_called = await make_alert(db, branch, eq, status=AlertStatus.SERVICE_CALL_CREATED)
+    await make_alert(db, branch, eq, status=AlertStatus.CLOSED)
+    await db.commit()
+
+    await login_as(client, db, Role.NATIONAL_MANAGER)
+    body = (await client.get("/api/alerts")).json()
+    assert {a["id"] for a in body["items"]} == {open_alert.id, service_called.id}
+    assert body["total"] == 2
+
+
+@pytest.mark.asyncio
 async def test_severity_filter_implies_open(client, db):
     branch = await make_branch(db)
     eq = await make_equipment(db, branch)
@@ -115,6 +133,30 @@ async def test_severity_filter_implies_open(client, db):
     assert [a["id"] for a in body["items"]] == [open_critical.id]
     assert all(a["status"] == "open" for a in body["items"])
     assert body["total"] == 1
+
+
+@pytest.mark.asyncio
+async def test_severity_filter_includes_service_call_created(client, db):
+    """Plan 6 final review I-1: severity chips imply the "open queue" scope,
+    which — like the bare `filter=open` — now includes service_call_created
+    alongside status==open."""
+    branch = await make_branch(db)
+    eq = await make_equipment(db, branch)
+    open_critical = await make_alert(
+        db, branch, eq, severity=AlertSeverity.CRITICAL, status=AlertStatus.OPEN
+    )
+    serviced_critical = await make_alert(
+        db, branch, eq, severity=AlertSeverity.CRITICAL, status=AlertStatus.SERVICE_CALL_CREATED
+    )
+    await make_alert(
+        db, branch, eq, severity=AlertSeverity.CRITICAL, status=AlertStatus.CLOSED
+    )
+    await db.commit()
+
+    await login_as(client, db, Role.NATIONAL_MANAGER)
+    body = (await client.get("/api/alerts?filter=critical")).json()
+    assert {a["id"] for a in body["items"]} == {open_critical.id, serviced_critical.id}
+    assert body["total"] == 2
 
 
 @pytest.mark.asyncio
@@ -345,6 +387,22 @@ async def test_badge_counts_open_scoped(client, db):
     assert (await client.get("/api/alerts/badge")).json() == {"open": 2}
 
     await login_as(client, db, Role.REGIONAL_MANAGER, region="צפון", username="u2")
+    assert (await client.get("/api/alerts/badge")).json() == {"open": 1}
+
+
+@pytest.mark.asyncio
+async def test_badge_excludes_service_call_created(client, db):
+    """Plan 6 final review I-1 (deliberate asymmetry): unlike the list's
+    `filter=open`, the badge stays strictly status==open — a service-called
+    alert is being handled, so it must not inflate the "needs attention"
+    count."""
+    branch = await make_branch(db)
+    eq = await make_equipment(db, branch)
+    await make_alert(db, branch, eq, status=AlertStatus.OPEN)
+    await make_alert(db, branch, eq, status=AlertStatus.SERVICE_CALL_CREATED)
+    await db.commit()
+
+    await login_as(client, db, Role.NATIONAL_MANAGER)
     assert (await client.get("/api/alerts/badge")).json() == {"open": 1}
 
 

@@ -82,6 +82,13 @@ async def _reauth_user(token: str) -> User | None:
 
 
 async def _scoped_open_count(scope: str | None) -> int:
+    """Plan 6 final review I-1 (deliberate asymmetry): strictly
+    `status==OPEN`, unlike `GET /api/alerts?filter=open` (which also
+    includes `service_call_created` so a handled alert stays visible in the
+    list). The badge means "needs attention"; a service-called alert is
+    already being handled, so it should not inflate the badge count. Mirrors
+    `app.api.alerts.alerts_badge`.
+    """
     async with db.SessionLocal() as session:
         stmt = select(Alert.id).join(Branch, Alert.branch_id == Branch.id).where(
             Alert.status == AlertStatus.OPEN
