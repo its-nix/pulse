@@ -31,13 +31,18 @@ longer than necessary when a deterministic, free alternative exists.
 Concurrency (bounded batch wall time): the up-to-`limit` primary-provider
 calls are issued concurrently via `asyncio.gather` under a semaphore capped
 at `_CONCURRENCY` (5), instead of sequentially — sequential calls could take
-up to `limit * 2 * 10s` in the worst case (each row up to two 10s-timeout
-HTTP round trips), stalling the scheduler tick for minutes. Bounding
-concurrency to 5 drops the worst case for the default `limit=20` to
-`ceil(20/5) * 2 * 10s = 80s`. `NarrationContext` objects carry no ORM state
-(see docstring above), so building the full list up front and gathering over
-it is safe; only the DB writes (`alert.explanation = ...` etc.) happen
-afterward, sequentially, back on the rows themselves.
+up to `limit * 2 * OPENCODE_TIMEOUT_S` in the worst case (each row up to two
+HTTP round trips, each bounded by `settings.opencode_timeout_s`, env-driven
+via `OPENCODE_TIMEOUT_S`, default 60s — see `app/core/config.py`), stalling
+the scheduler tick for minutes. Bounding concurrency to 5 drops the worst
+case for the default `limit=20` to `ceil(20/5) * 2 * OPENCODE_TIMEOUT_S`
+(~8 minutes at the 60s default, vs. the ~80s a since-removed hardcoded 10s
+httpx timeout used to bound it — see `.superpowers/sdd/deploy-report.md` for
+why 10s proved too short for the resolved production model in practice).
+`NarrationContext` objects carry no ORM state (see docstring above), so
+building the full list up front and gathering over it is safe; only the DB
+writes (`alert.explanation = ...` etc.) happen afterward, sequentially, back
+on the rows themselves.
 """
 
 from __future__ import annotations
