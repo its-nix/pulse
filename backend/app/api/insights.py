@@ -65,6 +65,19 @@ deliberate, documented deviation from `app.models.insight`'s own docstring
 speculation ("the WorkOrder side of that link lives in that order's own
 `details`") — that line predates this task's actual endpoint design.
 
+**`linked_branch_id` (Task 6 fold-in from the Task 4 frontend review):** the
+frontend's fleet-wide-card work-plan link only resolved within the
+converting session (`task-4-report.md` "Fleet-wide-card work-plan link"),
+because `GET /api/insights` never surfaced the converted order's branch — a
+reload or a different viewer lost the link entirely for a `branch_id IS
+NULL` card. Fixed additively (no migration, no new column): every card
+output now carries `linked_branch_id`, resolved via a LEFT JOIN from
+`InsightCard.linked_work_order_id` to `WorkOrder.id` (`_scoped_insight` for
+the single-card paths, an identical join inline in `list_insights` for the
+list — one query, no N+1). `null` until converted; the target branch id
+(same value the `convert` response's `work_order.branch_id` already carried
+in-session) once it is.
+
 **SLA grouping decision (binding, per brief — reconciled with Task 1's
 `contractor_management` card):** grouped by contractor (`assignee_id`) only,
 NOT region. PRD §7 ("לפי קבלן/אזור") allows either, but Task 1 already
@@ -141,6 +154,7 @@ class InsightCardOut(BaseModel):
     branch_id: int | None
     branch_name: str | None
     linked_work_order_id: int | None
+    linked_branch_id: int | None
     generated_at: datetime
 
 
@@ -177,7 +191,9 @@ class SlaGroupOut(BaseModel):
 # --- shared helpers -----------------------------------------------------
 
 
-def _card_out(card: InsightCard, branch_name: str | None) -> InsightCardOut:
+def _card_out(
+    card: InsightCard, branch_name: str | None, linked_branch_id: int | None
+) -> InsightCardOut:
     return InsightCardOut(
         id=card.id,
         category=card.category.value,
@@ -191,18 +207,28 @@ def _card_out(card: InsightCard, branch_name: str | None) -> InsightCardOut:
         branch_id=card.branch_id,
         branch_name=branch_name,
         linked_work_order_id=card.linked_work_order_id,
+        linked_branch_id=linked_branch_id,
         generated_at=card.generated_at,
     )
 
 
 async def _scoped_insight(
     db: AsyncSession, insight_id: int, user: User, *, for_update: bool = False
-) -> tuple[InsightCard, str | None]:
-    """Fetch (InsightCard, branch_name) scoped to the caller's region.
+) -> tuple[InsightCard, str | None, int | None]:
+    """Fetch (InsightCard, branch_name, linked_branch_id) scoped to the
+    caller's region.
 
     A fleet-wide card (`branch_id IS NULL`) is always visible. Otherwise
     identical 404 for a missing id and an out-of-region one — same
     convention every scoped fetch in this codebase uses.
+
+    `linked_branch_id` (fold-in from the Task 4 review) is the branch the
+    card's linked `WorkOrder` landed in (`NULL` when `linked_work_order_id`
+    is `NULL`, or for the rare id that somehow points at a deleted order) —
+    populated via a second LEFT JOIN to `WorkOrder` so a fleet-wide card's
+    work-plan link survives reload/cross-session instead of only resolving
+    from the in-session `convert` response body. See `InsightCardOut`'s
+    field and `list_insights`' identical join.
 
     `for_update=True` (used by `convert_insight`, the one caller that
     mutates via a subsequent insert) locks the `InsightCard` row
@@ -213,15 +239,16 @@ async def _scoped_insight(
     converts of the same card could otherwise both pass the
     `linked_work_order_id is None` check and each create their own
     `WorkOrder`). `of=InsightCard` scopes the lock to the required side of
-    the outer join — Postgres rejects `FOR UPDATE` on the nullable side of
-    a `LEFT JOIN` (here, `Branch`), and we don't want to lock `Branch` rows
-    anyway. `dismiss_insight` doesn't create anything, so its call stays
-    unlocked (a lost-update race there just means idempotent-flag writes
-    race harmlessly, not a duplicate side effect).
+    the outer joins — Postgres rejects `FOR UPDATE` on the nullable side of
+    a `LEFT JOIN` (here, `Branch` and `WorkOrder`), and we don't want to
+    lock those rows anyway. `dismiss_insight` doesn't create anything, so
+    its call stays unlocked (a lost-update race there just means
+    idempotent-flag writes race harmlessly, not a duplicate side effect).
     """
     stmt = (
-        select(InsightCard, Branch.name)
+        select(InsightCard, Branch.name, WorkOrder.branch_id)
         .outerjoin(Branch, InsightCard.branch_id == Branch.id)
+        .outerjoin(WorkOrder, InsightCard.linked_work_order_id == WorkOrder.id)
         .where(InsightCard.id == insight_id)
     )
     scope = region_filter(user)
@@ -232,7 +259,7 @@ async def _scoped_insight(
     row = (await db.execute(stmt)).first()
     if row is None:
         raise HTTPException(status_code=404, detail="not_found")
-    return row[0], row[1]
+    return row[0], row[1], row[2]
 
 
 def _derive_discipline(card: InsightCard) -> Discipline | None:
@@ -278,10 +305,16 @@ async def list_insights(
     every request, never stored — `app.insights.generate.regenerate` never
     touches an already-converted/dismissed card, so this is always a cheap
     in-memory fold over the same rows already fetched for `cards`.
+
+    **`linked_branch_id`** (fold-in from the Task 4 frontend review): a
+    single LEFT JOIN to `WorkOrder` on `InsightCard.linked_work_order_id`
+    resolves the converted order's branch for every card in one query (no
+    N+1) — see `_scoped_insight`'s docstring for why this join exists.
     """
     stmt = (
-        select(InsightCard, Branch.name)
+        select(InsightCard, Branch.name, WorkOrder.branch_id)
         .outerjoin(Branch, InsightCard.branch_id == Branch.id)
+        .outerjoin(WorkOrder, InsightCard.linked_work_order_id == WorkOrder.id)
         .where(InsightCard.dismissed_at.is_(None))
     )
     scope = region_filter(user)
@@ -290,7 +323,10 @@ async def list_insights(
     stmt = stmt.order_by(InsightCard.generated_at.desc())
     rows = (await db.execute(stmt)).all()
 
-    cards = [_card_out(card, branch_name) for card, branch_name in rows]
+    cards = [
+        _card_out(card, branch_name, linked_branch_id)
+        for card, branch_name, linked_branch_id in rows
+    ]
     actionable = [c for c in cards if c.linked_work_order_id is None]
     weekly_summary = WeeklySummaryOut(
         actionable_count=len(actionable),
@@ -319,7 +355,9 @@ async def convert_insight(
     # own lock and finds it already set -> 409, same detail as the
     # unlocked pre-check below. No second `WorkOrder` is ever created for
     # the same card.
-    card, card_branch_name = await _scoped_insight(db, insight_id, user, for_update=True)
+    card, card_branch_name, _prior_linked_branch_id = await _scoped_insight(
+        db, insight_id, user, for_update=True
+    )
 
     if card.linked_work_order_id is not None:
         raise HTTPException(status_code=409, detail="already_converted")
@@ -381,7 +419,11 @@ async def convert_insight(
     await db.commit()
 
     return InsightConvertOut(
-        insight=_card_out(card, card_branch_name),
+        # `branch.id` here is the freshly-created order's own branch — no
+        # need to re-derive it from a join, we already scoped/created it
+        # above (see `_scoped_insight`'s docstring for why the GET-list path
+        # needs the join instead).
+        insight=_card_out(card, card_branch_name, branch.id),
         work_order=_work_order_out(work_order, assignee.name),
     )
 
@@ -406,7 +448,7 @@ async def dismiss_insight(
     than `create_service_call`'s 409 (which guards a mutually-exclusive
     state transition, not a simple repeatable flag).
     """
-    card, branch_name = await _scoped_insight(db, insight_id, user)
+    card, branch_name, linked_branch_id = await _scoped_insight(db, insight_id, user)
     if card.dismissed_at is None:
         card.dismissed_at = datetime.now(UTC)
         db.add(
@@ -418,7 +460,7 @@ async def dismiss_insight(
             )
         )
     await db.commit()
-    return _card_out(card, branch_name)
+    return _card_out(card, branch_name, linked_branch_id)
 
 
 # --- GET /api/insights/sla -----------------------------------------------

@@ -209,7 +209,7 @@ async def test_list_card_shape(client, db):
     assert set(card.keys()) == {
         "id", "category", "category_label_he", "icon", "title", "body", "value_ils",
         "value_label", "figures", "branch_id", "branch_name", "linked_work_order_id",
-        "generated_at",
+        "linked_branch_id", "generated_at",
     }
     assert card["category"] == "energy"
     assert card["category_label_he"] == "אנרגיה"
@@ -474,6 +474,71 @@ async def test_convert_fleet_wide_with_branch_id_succeeds(client, db):
     )
     assert resp.status_code == 200
     assert resp.json()["work_order"]["branch_id"] == branch.id
+
+
+@pytest.mark.asyncio
+async def test_convert_response_reports_linked_branch_id(client, db):
+    """The convert response's own `insight.linked_branch_id` (not just the
+    session-local `work_order.branch_id` the frontend used to fall back on)
+    matches the created order's branch immediately, same-request."""
+    branch = await make_branch(db, Region.CENTER)
+    await make_assignee(db, "קבלן", disciplines=[Discipline.HVAC], regions=[Region.CENTER])
+    card = make_card(category=InsightCategory.ENERGY, branch_id=None, figures={"count": 1})
+    db.add(card)
+    await db.commit()
+
+    await login_as(client, db, Role.NATIONAL_MANAGER)
+    resp = await client.post(
+        f"/api/insights/{card.id}/convert",
+        json={"mode": "planned", "branch_id": branch.id},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["insight"]["linked_branch_id"] == branch.id
+    assert body["work_order"]["branch_id"] == branch.id
+
+
+@pytest.mark.asyncio
+async def test_list_reports_linked_branch_id_for_fleet_wide_converted_card(client, db):
+    """Plan 8 Task 6 fold-in (Task 4 frontend review): a fleet-wide
+    (`branch_id IS NULL`) insight's work-plan link must survive reload —
+    `GET /api/insights` (a fresh request, not the in-session convert
+    response) must itself report the converted work order's branch via
+    `linked_branch_id`, not leave the frontend to remember it from the
+    convert call."""
+    branch = await make_branch(db, Region.CENTER)
+    await make_assignee(db, "קבלן", disciplines=[Discipline.HVAC], regions=[Region.CENTER])
+    card = make_card(category=InsightCategory.ENERGY, branch_id=None, figures={"count": 1})
+    db.add(card)
+    await db.commit()
+    card_id = card.id
+
+    await login_as(client, db, Role.NATIONAL_MANAGER)
+    convert_resp = await client.post(
+        f"/api/insights/{card_id}/convert",
+        json={"mode": "planned", "branch_id": branch.id},
+    )
+    assert convert_resp.status_code == 200
+
+    # Fresh GET — simulates a reload / different request entirely, no
+    # reliance on any client-side state from the convert response above.
+    list_resp = await client.get("/api/insights")
+    assert list_resp.status_code == 200
+    listed = next(c for c in list_resp.json()["cards"] if c["id"] == card_id)
+    assert listed["branch_id"] is None  # still fleet-wide by definition
+    assert listed["linked_work_order_id"] is not None
+    assert listed["linked_branch_id"] == branch.id
+
+
+@pytest.mark.asyncio
+async def test_list_reports_null_linked_branch_id_before_conversion(client, db):
+    db.add(make_card(category=InsightCategory.ENERGY, branch_id=None, figures={"count": 1}))
+    await db.commit()
+
+    await login_as(client, db, Role.NATIONAL_MANAGER)
+    card = (await client.get("/api/insights")).json()["cards"][0]
+    assert card["linked_work_order_id"] is None
+    assert card["linked_branch_id"] is None
 
 
 @pytest.mark.asyncio

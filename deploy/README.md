@@ -24,8 +24,29 @@ until the fleet and history are fully seeded:
 
 **Time-warp demo cadence note (Plan 7 headline fix):** the trend forecaster's own job runs on `FORECAST_MINUTES` (backend default 2, see `.env.example` and `app/core/config.py`'s comment for the reasoning). This is intentionally short: a live ×2016 warp scenario's whole ramp lands in ~10 REAL minutes, and the forecaster only fits it organically (opens a "predicted N days out" trend finding) if the job fires a few times inside that window. The scheduled job (`_run_forecast_job` in `app/main.py`) is more than just `run_forecast` — it also chains alert sync, notify, dispatch, and LLM narration, and narration has a documented worst case of up to ~80s if the LLM provider is slow. That's not "negligible against a 2-minute cadence" on its own; what makes the short cadence safe is that the job is registered with `max_instances=1` and `coalesce=True`, so a slow run delays/coalesces the next tick instead of piling up or corrupting state — and the demo's default offline `TemplateNarrator` (no `OPENCODE_API_KEY`) means the live-warp demo path doesn't hit the slow-narration cost in practice anyway. Safe to leave at the default for any demo deployment.
 
+## Thresholds
+`PATCH /api/thresholds/{parameter}` (national-manager only) edits the
+**default** row for a parameter — this is a **fleet-wide** change: every
+piece of equipment that doesn't already have its own override
+(`equipment_id IS NULL` fallback) picks up the new warning/critical value on
+its very next tick, everywhere in the fleet at once. For a demo or a
+one-off tuning need, prefer the scoped path instead:
+`PUT /api/thresholds/{parameter}/equipment/{equipment_id}` — that only ever
+affects the named equipment and leaves the fleet-wide default untouched.
+The blast-radius warning is also on the PATCH route's own docstring
+(`backend/app/api/thresholds.py`), so it surfaces in `/docs` (OpenAPI) too.
+
 ## Reset demo state
 Later plans add a snapshot-based reset; for now: `docker compose down -v && ` first-boot steps again.
+
+The demo panel's scoped reset (`POST /api/demo/reset`, Plan 7) can, in a
+rare tick-vs-reset race (the live simulator tick and the reset's windowed
+delete/restore landing in the same instant), leave one stray elevated
+reading or open finding behind — it self-heals on the next tick/hysteresis
+cycle within the normal cadence, it does not persist. If a reset is
+immediately followed by a screenshot or a scripted assertion, expect that
+one lingering item is possible; a re-check a tick later (or simply
+re-running the reset) clears it.
 
 ## VPS notes
 - Tailscale must be up first; UFW allows 80/443 **only on tailscale0** and drops all else (hardening: Plan 9).

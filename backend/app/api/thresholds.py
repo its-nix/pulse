@@ -8,7 +8,9 @@ surface, not a per-branch one).
 
 `GET /api/thresholds` lists every row (defaults + overrides). `PATCH
 /api/thresholds/{parameter}` partially updates the DEFAULT row
-(`equipment_id IS NULL`) — only fields present in the request body change
+(`equipment_id IS NULL`) — **fleet-wide blast radius: this affects every
+piece of equipment without its own override, see that route's own
+docstring for the full warning** — only fields present in the request body change
 (`model_dump(exclude_unset=True)`), so omitting a field leaves it untouched
 while explicitly sending `null` clears it. `PUT
 /api/thresholds/{parameter}/equipment/{equipment_id}` is a full-replace
@@ -112,6 +114,21 @@ async def update_default_threshold(
     user: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> ThresholdOut:
+    """**⚠ FLEET-WIDE BLAST RADIUS (P7 final-review mandate 2 / P8 backlog):**
+    this patches the DEFAULT row (`equipment_id IS NULL`) for `parameter` —
+    every piece of equipment in the entire fleet that does **not** already
+    have its own override (`PUT /api/thresholds/{parameter}/equipment/{id}`)
+    picks up the new warning/critical value on its very next
+    tick/forecast cycle (`app.engine.rules.effective_thresholds` loads every
+    row fresh, no caching). There is no branch/region/equipment scope on
+    this route — changing a default here can open or close alerts across
+    every branch in the country at once. If the intent is to tune one piece
+    of equipment (the common case, e.g. a demo or a genuinely different
+    installation), use the scoped path instead:
+    `PUT /api/thresholds/{parameter}/equipment/{equipment_id}` — that only
+    ever affects the named equipment. Reach for this endpoint only when the
+    change is deliberately meant to apply fleet-wide.
+    """
     row = (
         await db.execute(
             select(ThresholdConfig).where(

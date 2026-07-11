@@ -561,6 +561,35 @@ async def _render_digest(
     so the lowest alert id among the digest's contents is stored as a
     representative reference — traceability only, the full list lives in
     `body`.
+
+    **Double-send guard (Plan 8 Task 6 / P7 mandate 5, binding):** the manual
+    "run digest now" demo endpoints (`app.api.demo`) call this exact function
+    with a caller-supplied `now`, and can therefore land in the same minute
+    as the cron-scheduled call — two ~concurrent runs racing to claim the
+    same `digest_pending` rows. This was NOT atomic before this fix: a plain
+    `SELECT` here let two overlapping transactions both read the same rows
+    while still `digest_pending` (neither had committed yet), both render an
+    `OutboxMessage`, and both mark the rows `'delivered'` — a genuine
+    double-send, invisible to `test_daily_digest_idempotent_rerun_sends_nothing`
+    because that test's two calls are sequential, not concurrent. Fixed with
+    `.with_for_update(of=NotificationDelivery)` on the claiming `SELECT` —
+    the same row-lock pattern `app.api.insights._scoped_insight` already
+    uses for `convert_insight`'s TOCTOU fix. `of=NotificationDelivery` scopes
+    the lock to just that table (the other four are all INNER JOINs here, so
+    locking them too would be both unsupported by Postgres in some plans and
+    needlessly contentious — e.g. it would fight `app.engine.alerts`'
+    dedup/close writes on the same `Alert` rows for no reason). Under
+    PostgreSQL READ COMMITTED (this project's default, see `tests/conftest.py`
+    — a real Postgres via testcontainers, not sqlite), a second transaction
+    blocked on a `FOR UPDATE` row a first transaction already committed a
+    status change to will, once unblocked, **re-check this query's WHERE
+    clause against the now-committed row** and silently drop it from the
+    result set if it no longer matches (i.e. is no longer `digest_pending`)
+    — so the loser's claim comes back empty for every row the winner already
+    took, and it renders nothing for those rows. See
+    `test_render_digest_concurrent_calls_do_not_double_send` (mirrors
+    `test_convert_concurrent_race_returns_409_not_second_work_order`'s
+    two-independent-session pattern) for the regression proof.
     """
     stmt = (
         select(NotificationDelivery, Alert, Equipment, Branch, User)
@@ -574,6 +603,7 @@ async def _render_digest(
             Alert.severity == severity,
         )
         .order_by(User.id, Branch.name, Alert.opened_at)
+        .with_for_update(of=NotificationDelivery)
     )
     rows = (await db.execute(stmt)).all()
 

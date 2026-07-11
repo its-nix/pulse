@@ -381,6 +381,17 @@ async def _fully_recovered(db: AsyncSession, run: ScenarioRun, *, now: datetime)
 
     for parameter, nominal in points:
         delta = overlay.recovery_progress(run, parameter, nominal, now, equipment_baseline=baseline)
+        # `nominal > 0` guard (P7 final review, mandate 7): the closeness
+        # check below is a *percentage-of-nominal* test
+        # (`abs(delta) > fraction * nominal`) — with `nominal == 0` that
+        # threshold is always 0, so any nonzero decaying delta would forever
+        # read as "not yet recovered enough" and the run would never
+        # auto-complete. A parameter can only have `nominal == 0` in the
+        # catalog for one that has no meaningful "percent of nominal"
+        # concept to begin with (there is no such affected parameter today,
+        # but nothing prevents one being added), so treating it as always
+        # "recovered enough" here is the only sound reading of a threshold
+        # that can't be computed — not a bug, a deliberate exemption.
         if nominal > 0 and abs(delta) > _RECOVERY_COMPLETE_FRACTION * nominal:
             return False
     return True

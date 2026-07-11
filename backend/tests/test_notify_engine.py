@@ -2,12 +2,14 @@
 mute, escalation, dedup/idempotency, revival re-notify.
 """
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 import pytest
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.models.alert import Alert, AlertSeverity, AlertStatus
 from app.models.audit import AuditLog
@@ -852,6 +854,56 @@ async def test_daily_digest_idempotent_rerun_sends_nothing(db):
 
     outbox = await outbox_for(db, alert.id)
     assert len(outbox) == 1  # not doubled by the rerun
+
+
+@pytest.mark.asyncio
+async def test_render_digest_concurrent_calls_do_not_double_send(db, db_url):
+    """Digest double-send guard regression (Plan 8 Task 6 / P7 mandate 5):
+    the manual "run digest now" demo endpoint (`app.api.demo`) calls the
+    exact same `render_daily_digest`/`render_weekly_digest` the cron does,
+    and can land in the same minute as it — two concurrent runs racing to
+    claim the same `digest_pending` rows. This proves they can't both win:
+    exactly one call renders the digest email, the other claims zero rows
+    once unblocked (see `_render_digest`'s docstring "Double-send guard").
+
+    True concurrency, not `test_daily_digest_idempotent_rerun_sends_nothing`'s
+    sequential double-run: mirrors
+    `test_convert_concurrent_race_returns_409_not_second_work_order`'s
+    two-independent-session pattern (see that test's docstring in
+    `tests/test_insights_api.py` for why the single shared `db` session the
+    `client` fixture would otherwise pin every call to can't exercise a real
+    race) — two real `AsyncSession`s on two real connections against the
+    same test database, scheduled together via `asyncio.gather`.
+    """
+    branch = await make_branch(db, Region.CENTER)
+    eq = await make_equipment(db, branch)
+    regional = await make_user(db, Role.REGIONAL_MANAGER, "מרכז")
+    await db.commit()
+
+    alert = await make_alert(db, branch, eq, severity=AlertSeverity.WARNING)
+    await db.commit()
+    await notify_new_alerts(db, now=BASE_NOW)
+
+    run_now = BASE_NOW + timedelta(hours=8)
+    engine = create_async_engine(db_url, poolclass=None)
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+
+    async def _digest_on_own_session() -> int:
+        async with maker() as session:
+            return await render_daily_digest(session, now=run_now)
+
+    results = await asyncio.gather(_digest_on_own_session(), _digest_on_own_session())
+    await engine.dispose()
+
+    assert sorted(results) == [0, 1]  # exactly one caller claims+sends; the other gets nothing
+
+    outbox = await outbox_for_user(db, regional.id)
+    assert len(outbox) == 1  # never doubled by the race
+
+    rows = await deliveries_for(db, alert.id)
+    email_row = next(r for r in rows if r.channel == "email")
+    assert email_row.status == "delivered"
+    assert email_row.delivered_at is not None
 
 
 @pytest.mark.asyncio
