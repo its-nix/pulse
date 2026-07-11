@@ -131,14 +131,30 @@ async def _cmd_abort(args: argparse.Namespace, session_factory: SessionFactory) 
 async def _cmd_reset(args: argparse.Namespace, session_factory: SessionFactory) -> int:
     from app.api.demo import ResetPhaseError, perform_reset
 
-    # No extra validation here on purpose: `perform_reset` itself floors
-    # `since` at `now - 7d` (see its "since floor" docstring section) and
-    # handles/reports mid-run failures, so both callers (this CLI and the
-    # API route) get identical protection without duplicating the guard.
-    since = datetime.fromisoformat(args.since) if args.since else None
+    # No semantic validation here on purpose: `perform_reset` itself floors
+    # `since` at `now - 7d` and rejects a future or naive (no-tzinfo) `since`
+    # with `ValueError` (see its "Since floor" / "Since bounds" docstring
+    # sections) before any phase runs, and handles/reports mid-run failures,
+    # so both callers (this CLI and the API route) get identical protection
+    # without duplicating any guard here. The `fromisoformat` parse below is
+    # purely syntactic (malformed --since text, e.g. not a real ISO string)
+    # and is wrapped so it reports through the CLI's own controlled `error:
+    # ...` contract instead of an uncaught traceback -- naive-but-parseable
+    # values sail through here and are caught by `perform_reset` above.
+    if args.since:
+        try:
+            since = datetime.fromisoformat(args.since)
+        except ValueError as exc:
+            print(f"error: invalid --since value {args.since!r}: {exc}", file=sys.stderr)
+            return 1
+    else:
+        since = None
     async with session_factory() as db:
         try:
             counts = await perform_reset(db, since=since, actor=None, now=_now())
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
         except ResetPhaseError as exc:
             print(
                 f"error: reset failed during phase '{exc.phase}': {exc.original}",

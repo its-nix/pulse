@@ -610,6 +610,26 @@ async def perform_reset(
     validation of its own — gets the same protection for free, per the
     review's explicit instruction not to duplicate the guard per-caller.
 
+    Since bounds — future/naive rejection (Task 4 re-review HIGH + LOW2): a
+    caller-provided `since` is validated BEFORE phase (1) does any work — a
+    future `since` (`> now`) or a naive (no-tzinfo) `since` raises
+    `ValueError` immediately, before a single run is terminated or a single
+    threshold is reset. This closes a gap the floor alone left open: the
+    floor only ever clamps `since` *backward*, so a future `since` used to
+    sail through untouched — every deletion WHERE-clause is `>= since`, so
+    `since > now` made every deletion window empty while phase (1) still
+    genuinely terminated runs and phase (6) still genuinely reset thresholds,
+    reporting a false "Reset complete" (a near-future `since`) or, for a
+    far-future `since`, blew up deep inside phase (4)'s CAgg refresh with a
+    raw Postgres error instead of a clean rejection. A naive `since` used to
+    reach the `since_floor` comparison below and raise an unhandled
+    `TypeError` (can't compare offset-naive/aware datetimes). Both now fail
+    fast, for the same reason the floor lives here rather than per-caller:
+    `reset_demo` (API) and `_cmd_reset` (CLI) share this one validation path,
+    so both get identical protection — the API maps `ValueError` to a 422,
+    the CLI prints `error: ...` to stderr and exits 1. (The API route no
+    longer duplicates a `since > now` check of its own — see `reset_demo`.)
+
     Partial-failure behavior & retry (Task 4 review Important I1): this is a
     chain of separately-committed phases, not one transaction — phase (1)'s
     per-run loop commits once per `service.abort`/`complete_recovery`/
@@ -623,10 +643,18 @@ async def perform_reset(
     `ResetPhaseError(phase, original_exception)` naming the last phase that
     had started, so a caller can tell the operator exactly how far the reset
     got. Re-running `perform_reset` (same `since` or omitted) is the correct
-    recovery action and is SAFE:
-      - phase (1) is strictly idempotent by construction — a re-run finds no
-        active/recovering runs left (they're already terminal), so it's a
-        no-op the second time.
+    recovery action — it is always re-runnable and safe, though not always a
+    literal no-op:
+      - phase (1) is safe to re-run, but NOT always a no-op the second time:
+        a mid-phase-1 failure can leave a run RECOVERING rather than
+        terminal — e.g. `service.abort()` commits `status=RECOVERING` on its
+        own, and if the very next call, `service.complete_recovery()`, then
+        raises, phase 1 aborts with that run stuck RECOVERING. A retry's
+        `active_runs()` call matches ACTIVE **or** RECOVERING, so it picks
+        that run back up and calls `complete_recovery()` again — real work
+        (finishing the transition that was left half-done), not a no-op, but
+        still idempotent in the sense that matters: no duplicate side
+        effects, no crash, and the run always converges to terminal.
       - phase (6) is strictly idempotent — delete-all + insert-missing always
         converges to exactly `DEFAULT_THRESHOLDS`, however many times it runs.
       - phases (3)-(5) are safe-to-repeat but NOT strictly idempotent against
@@ -641,6 +669,22 @@ async def perform_reset(
         before phase (7) means no audit row records that attempt; the
         eventual successful retry's row is the first evidence a reset ran.
     """
+    # Since bounds (Task 4 re-review HIGH + LOW2) -- validated BEFORE phase
+    # (1) touches anything: a future or naive `since` must never let phase
+    # (1) terminate runs / phase (6) reset thresholds and then either report
+    # a false "Reset complete" (near-future, every deletion window ends up
+    # empty) or crash deep inside a later phase (far-future CAgg refresh;
+    # naive datetime comparison against the floor below). See the docstring's
+    # "Since bounds" section above.
+    if since is not None:
+        if since.tzinfo is None:
+            raise ValueError(
+                "since must be timezone-aware (include a UTC offset, e.g. "
+                "'2026-07-10T12:00:00+00:00' or '...Z')"
+            )
+        if since > now:
+            raise ValueError("since must not be in the future")
+
     phase = "1_terminate_active_runs"
     try:
         # --- (1) drive every active/recovering run to a terminal state now -
@@ -841,16 +885,22 @@ async def reset_demo(
     applied). Intended for demo/staging resets between sessions — do not
     call against a deployment carrying real client data.
 
+    `since` validation (a future or naive/no-tzinfo value) happens entirely
+    inside `perform_reset` — see that function's "Since bounds" docstring
+    section — and returns 422 here; this route does not duplicate that check
+    itself, so it and `python -m app.demo.cli reset` share identical
+    protection with no second, divergent validation path.
+
     On a mid-reset failure this returns 500 with the failed phase named in
     the detail; re-running this same request is the correct recovery step
     (see `perform_reset`'s "Partial-failure behavior & retry" docstring
     section for exactly what a retry repeats vs. skips).
     """
     now = _now()
-    if body.since is not None and body.since > now:
-        raise HTTPException(status_code=422, detail="since_must_not_be_in_future")
     try:
         counts = await perform_reset(db, since=body.since, actor=user.username, now=now)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except ResetPhaseError as exc:
         raise HTTPException(
             status_code=500,

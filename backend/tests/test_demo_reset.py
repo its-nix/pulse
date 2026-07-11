@@ -488,3 +488,80 @@ async def test_reset_mid_failure_returns_500_with_failed_phase(client, db, monke
     detail = resp.json()["detail"]
     assert "6_threshold_restore" in detail
     assert "Re-running" in detail
+
+
+@pytest.mark.asyncio
+async def test_reset_rejects_future_since_with_422(client, db):
+    """Task 4 re-review HIGH: a future `since` must be rejected up front, not
+    silently accepted (every deletion window ends up empty for a near-future
+    value) or left to crash deep inside the CAgg refresh for a far-future
+    one."""
+    await login_as(client, db, Role.NATIONAL_MANAGER, username="national")
+
+    future_since = datetime.now(UTC) + timedelta(hours=2)
+    resp = await client.post("/api/demo/reset", json={"since": future_since.isoformat()})
+    assert resp.status_code == 422
+    assert "future" in resp.json()["detail"]
+
+
+@pytest.mark.asyncio
+async def test_reset_rejects_naive_since_with_422(client, db):
+    """Task 4 re-review LOW2: a naive (no-tzinfo) `since` must surface as a
+    clean 422, not an unhandled `TypeError` from comparing offset-naive and
+    offset-aware datetimes."""
+    await login_as(client, db, Role.NATIONAL_MANAGER, username="national")
+
+    resp = await client.post("/api/demo/reset", json={"since": "2026-07-10T10:00:00"})
+    assert resp.status_code == 422
+    assert "timezone" in resp.json()["detail"]
+
+
+@pytest.mark.asyncio
+async def test_reset_future_since_runs_no_phase_at_all(client, db):
+    """Task 4 re-review HIGH, the exact reproduced silent-false-success
+    scenario: with the old (route-only) guard removed, a near-future `since`
+    must now be rejected by `perform_reset` itself BEFORE phase (1) touches
+    anything -- previously this returned 200 with `runs_completed: 1` and
+    `threshold_defaults_reset: 13` (real work) alongside every deletion count
+    at 0 (because `since > now` made every `>= since` window empty). Assert
+    the 422 fires before any of that: the run is still ACTIVE and the
+    tampered threshold default is untouched."""
+    await login_as(client, db, Role.NATIONAL_MANAGER, username="national")
+    user_id = await user_id_for(db, "national")
+    await seed_if_empty(db)
+
+    branch = await make_branch(db)
+    equipment = await make_equipment(db, branch)
+    await db.commit()
+
+    run = await service.trigger(
+        db, storyline_key="bearing_wear", branch_id=branch.id,
+        equipment_id=equipment.id, warp_factor=2016.0, created_by=user_id, now=NOW,
+    )
+
+    default_row = (
+        await db.execute(
+            select(ThresholdConfig).where(
+                ThresholdConfig.parameter == "vibration_rms", ThresholdConfig.equipment_id.is_(None)
+            )
+        )
+    ).scalar_one()
+    default_row.warning = 999.0  # tampered -- must still be tampered after the rejected reset
+    await db.commit()
+
+    near_future_since = datetime.now(UTC) + timedelta(hours=2)
+    resp = await client.post("/api/demo/reset", json={"since": near_future_since.isoformat()})
+    assert resp.status_code == 422
+
+    await db.refresh(run)
+    assert run.status == ScenarioStatus.ACTIVE
+
+    await db.refresh(default_row)
+    assert default_row.warning == 999.0
+
+    audit_count = (
+        await db.execute(
+            select(func.count()).select_from(AuditLog).where(AuditLog.action == "demo_reset")
+        )
+    ).scalar_one()
+    assert audit_count == 0

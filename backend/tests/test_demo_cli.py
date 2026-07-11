@@ -184,3 +184,75 @@ async def test_cli_reset_clamps_since_older_than_floor(db, capsys):
     out = capsys.readouterr().out
     assert old_since.isoformat() not in out
     assert "since_clamped: True" in out
+
+
+@pytest.mark.asyncio
+async def test_cli_reset_rejects_future_since(db, capsys):
+    """Task 4 re-review HIGH: unlike the API route (which used to be the
+    only place rejecting a future `since`), the CLI called `perform_reset`
+    directly with no upper-bound guard at all -- a near-future value used to
+    return exit 0 / "Reset complete" with every deletion count at 0 (silent
+    false-success), and a far-future value crashed with a raw Postgres error
+    instead of a controlled message. Both now go through `perform_reset`'s
+    shared validation and exit 1 with a clean `error: ...` message."""
+    future_since = (datetime.now(UTC) + timedelta(hours=2)).isoformat()
+    await db.commit()
+    code = await main(
+        ["reset", "--since", future_since],
+        session_factory=session_factory_for(db),
+    )
+    assert code == 1
+    err = capsys.readouterr().err
+    assert "error:" in err
+    assert "future" in err
+
+
+@pytest.mark.asyncio
+async def test_cli_reset_rejects_naive_since(db, capsys):
+    """Task 4 re-review LOW2: a naive (no-tzinfo) `--since` used to reach the
+    `since_floor` comparison inside `perform_reset` and raise an unhandled
+    `TypeError`, producing a raw Python traceback instead of the CLI's own
+    controlled `error: ...` message + exit 1."""
+    await db.commit()
+    code = await main(
+        ["reset", "--since", "2026-07-10T10:00:00"],
+        session_factory=session_factory_for(db),
+    )
+    assert code == 1
+    err = capsys.readouterr().err
+    assert "error:" in err
+    assert "timezone" in err
+
+
+@pytest.mark.asyncio
+async def test_cli_reset_future_since_runs_no_phase_at_all(db, capsys):
+    """Task 4 re-review HIGH, the exact reproduced silent-false-success
+    scenario via the CLI path: a near-future `--since` must be rejected
+    BEFORE phase (1) terminates the active run."""
+    branch = await make_branch(db)
+    equipment = await make_equipment(db, branch, system=BuildingSystem.HVAC)
+    await make_national_manager(db)
+    await db.commit()
+
+    code = await main(
+        [
+            "trigger", "--storyline", "bearing_wear", "--branch-id", str(branch.id),
+            "--equipment-id", str(equipment.id),
+        ],
+        session_factory=session_factory_for(db),
+    )
+    assert code == 0
+    capsys.readouterr()
+
+    run = (await db.execute(select(ScenarioRun))).scalars().one()
+    assert run.status == ScenarioStatus.ACTIVE
+
+    near_future_since = (datetime.now(UTC) + timedelta(hours=2)).isoformat()
+    code = await main(
+        ["reset", "--since", near_future_since],
+        session_factory=session_factory_for(db),
+    )
+    assert code == 1
+
+    await db.refresh(run)
+    assert run.status == ScenarioStatus.ACTIVE
