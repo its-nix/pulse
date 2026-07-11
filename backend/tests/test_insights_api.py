@@ -3,13 +3,17 @@ convert-to-action (branch/discipline resolution, RBAC, scope guards,
 bidirectional link, audit), dismiss (idempotency), and the SLA feed.
 """
 
+import asyncio
 from datetime import UTC, date, datetime, time
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from app.api.insights import InsightConvertIn, convert_insight
 from app.core.security import hash_password, new_totp_secret
 from app.models.audit import AuditLog
 from app.models.fleet import Branch, BranchSize, Region
@@ -298,7 +302,16 @@ async def test_convert_service_call_creates_ai_work_order(client, db):
 
 
 @pytest.mark.asyncio
-async def test_convert_double_convert_409(client, db):
+async def test_convert_double_convert_sequential_409(client, db):
+    """Sequential-path check (relabelled from the original
+    `test_convert_double_convert_409`): both POSTs run one after another,
+    awaited in order, on the single shared session the `client` fixture
+    pins every request to — the first fully commits before the second
+    starts, so this can only ever prove the post-commit re-check works,
+    never the actual race window. See
+    `test_convert_concurrent_race_returns_409_not_second_work_order` below
+    for the real regression test (task-2 re-review HIGH finding).
+    """
     branch = await make_branch(db, Region.CENTER)
     await make_assignee(db, "קבלן", disciplines=[Discipline.HVAC], regions=[Region.CENTER])
     card = make_card(
@@ -314,6 +327,108 @@ async def test_convert_double_convert_409(client, db):
     second = await client.post(f"/api/insights/{card.id}/convert", json={"mode": "planned"})
     assert second.status_code == 409
     assert second.json()["detail"] == "already_converted"
+
+
+@pytest.mark.asyncio
+async def test_convert_concurrent_race_returns_409_not_second_work_order(client, db, db_url):
+    """Regression for the task-2 re-review's HIGH TOCTOU finding
+    (`.superpowers/sdd/task-2-rereview.md`): two concurrent `convert`
+    calls on the same unconverted insight must not both create a
+    `WorkOrder` — the fix is a `SELECT ... FOR UPDATE` on the `InsightCard`
+    row (see `_scoped_insight(..., for_update=True)`), so exactly one
+    caller wins and the other blocks-then-409s once it re-reads under its
+    own lock.
+
+    True concurrency, for real — not a monkeypatch simulation: unlike
+    `test_service_call_concurrent_race_returns_409_not_500` (which fakes
+    its race via a monkeypatch injection point, because that test drives
+    both "requests" through the single shared `db` session the `client`
+    fixture pins every HTTP request to — see `conftest.py`), this test
+    calls `convert_insight` directly, twice, each on its own independent
+    `AsyncSession`/connection against the same test database (same
+    `engine`/`maker` pattern the service-call test already uses for its
+    second "other" session), scheduled together via `asyncio.gather`.
+    Because both calls are genuinely concurrent coroutines on separate
+    connections, the loser's own `FOR UPDATE` really blocks on Postgres's
+    row lock until the winner commits — not a simulated ordering.
+
+    Bypassing the FastAPI/HTTP layer here (calling the route handler
+    function directly rather than `client.post`) is deliberate, not a
+    shortcut: going through `client` would either serialize both
+    "requests" on the one shared session (masking the race entirely) or
+    require popping the app's global `dependency_overrides[get_db]` —
+    which doesn't work in this harness, because `app.main`/`app.core.db`
+    get imported by *other* test modules (e.g. `test_health.py`,
+    `from app.main import app` at module scope) during pytest collection,
+    before the session-scoped `db_url` fixture ever sets `DATABASE_URL` —
+    so `app.core.db`'s module-level `engine` is permanently bound to the
+    default, non-test URL and can't be relied on once the override is
+    removed. Calling `convert_insight` directly sidesteps that while still
+    exercising the real lock this fix adds, on two real independent
+    connections.
+    """
+    branch = await make_branch(db, Region.CENTER)
+    await make_assignee(db, "קבלן", disciplines=[Discipline.HVAC], regions=[Region.CENTER])
+    card = make_card(
+        category=InsightCategory.ENERGY, branch_id=branch.id, figures={"count": 1},
+    )
+    db.add(card)
+    manager = User(
+        username=f"national-{uuid4()}",
+        password_hash=hash_password("x"),
+        totp_secret=new_totp_secret(),
+        role=Role.NATIONAL_MANAGER,
+        region=None,
+        display_name="מנהל",
+    )
+    db.add(manager)
+    await db.commit()
+    card_id, manager_id, branch_id = card.id, manager.id, branch.id
+
+    engine = create_async_engine(db_url, poolclass=None)
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+
+    async def _convert_on_own_session() -> tuple[int, object]:
+        async with maker() as session:
+            user = (
+                await session.execute(select(User).where(User.id == manager_id))
+            ).scalar_one()
+            try:
+                out = await convert_insight(
+                    card_id, InsightConvertIn(mode="planned"), user, session,
+                )
+                return 200, out.work_order.id
+            except HTTPException as exc:
+                return exc.status_code, exc.detail
+
+    results = await asyncio.gather(_convert_on_own_session(), _convert_on_own_session())
+
+    statuses = sorted(r[0] for r in results)
+    assert statuses == [200, 409]
+    winner = next(r for r in results if r[0] == 200)
+    loser = next(r for r in results if r[0] == 409)
+    assert loser[1] == "already_converted"
+
+    work_orders = (
+        await db.execute(select(WorkOrder.id).where(WorkOrder.branch_id == branch_id))
+    ).scalars().all()
+    assert len(work_orders) == 1
+    assert work_orders[0] == winner[1]
+
+    # `card` is still tracked in this session's identity map from the setup
+    # above -- a plain `select` would return that same cached object without
+    # re-fetching attributes, masking the other session's committed write.
+    # `refresh()` forces a real read.
+    await db.refresh(card)
+    assert card.linked_work_order_id == winner[1]
+
+    audit_rows = (
+        await db.execute(select(AuditLog).where(AuditLog.action == "insight_converted"))
+    ).scalars().all()
+    assert len(audit_rows) == 1
+    assert audit_rows[0].details["work_order_id"] == winner[1]
+
+    await engine.dispose()
 
 
 @pytest.mark.asyncio

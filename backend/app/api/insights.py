@@ -196,13 +196,28 @@ def _card_out(card: InsightCard, branch_name: str | None) -> InsightCardOut:
 
 
 async def _scoped_insight(
-    db: AsyncSession, insight_id: int, user: User
+    db: AsyncSession, insight_id: int, user: User, *, for_update: bool = False
 ) -> tuple[InsightCard, str | None]:
     """Fetch (InsightCard, branch_name) scoped to the caller's region.
 
     A fleet-wide card (`branch_id IS NULL`) is always visible. Otherwise
     identical 404 for a missing id and an out-of-region one — same
     convention every scoped fetch in this codebase uses.
+
+    `for_update=True` (used by `convert_insight`, the one caller that
+    mutates via a subsequent insert) locks the `InsightCard` row
+    (`SELECT ... FOR UPDATE OF insight_cards`) for the rest of the calling
+    transaction, closing the TOCTOU window a plain read-then-write would
+    otherwise leave between this check and the caller's commit (see
+    `.superpowers/sdd/task-2-rereview.md`, HIGH finding: two concurrent
+    converts of the same card could otherwise both pass the
+    `linked_work_order_id is None` check and each create their own
+    `WorkOrder`). `of=InsightCard` scopes the lock to the required side of
+    the outer join — Postgres rejects `FOR UPDATE` on the nullable side of
+    a `LEFT JOIN` (here, `Branch`), and we don't want to lock `Branch` rows
+    anyway. `dismiss_insight` doesn't create anything, so its call stays
+    unlocked (a lost-update race there just means idempotent-flag writes
+    race harmlessly, not a duplicate side effect).
     """
     stmt = (
         select(InsightCard, Branch.name)
@@ -212,6 +227,8 @@ async def _scoped_insight(
     scope = region_filter(user)
     if scope is not None:
         stmt = stmt.where(or_(InsightCard.branch_id.is_(None), Branch.region == scope))
+    if for_update:
+        stmt = stmt.with_for_update(of=InsightCard)
     row = (await db.execute(stmt)).first()
     if row is None:
         raise HTTPException(status_code=404, detail="not_found")
@@ -296,7 +313,13 @@ async def convert_insight(
     user: CurrentUser,
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> InsightConvertOut:
-    card, card_branch_name = await _scoped_insight(db, insight_id, user)
+    # Locked read (see `_scoped_insight`'s docstring): a concurrent second
+    # `convert` on the same insight blocks here until this transaction
+    # commits or rolls back, then re-reads `linked_work_order_id` under its
+    # own lock and finds it already set -> 409, same detail as the
+    # unlocked pre-check below. No second `WorkOrder` is ever created for
+    # the same card.
+    card, card_branch_name = await _scoped_insight(db, insight_id, user, for_update=True)
 
     if card.linked_work_order_id is not None:
         raise HTTPException(status_code=409, detail="already_converted")
