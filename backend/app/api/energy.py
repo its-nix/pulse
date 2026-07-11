@@ -190,15 +190,27 @@ async def get_energy_overview(
     recent_off_hours_baseline = baseline_kwh_bulk(
         nominals, recent_window_start, recent_window_end, off_hours_only=True
     )
-    waste_branch_count = sum(
-        1
+    # I1 fix (Plan 9): restrict the ₪ sum to WASTE-FLAGGED branches only —
+    # summing `recent_excess` over the whole scoped fleet has a strictly
+    # positive expectation from per-bucket noise alone (baseline omits the
+    # zero-mean noise term; actuals include it, and `max(0, ·)` clips only
+    # the negative tail), which used to show a nonzero ₪ figure even when
+    # `waste_branch_count == 0` — an on-screen self-contradiction. Using the
+    # SAME `is_waste_from_excess` predicate for both counts means a healthy
+    # fleet (0 waste branches) now shows ₪0 potential, consistent with the
+    # count beside it.
+    waste_ids = [
+        bid
         for bid in branch_ids
         if is_waste_from_excess(
             recent_excess.get(bid, 0.0), recent_off_hours_baseline.get(bid, 0.0)
         )
-    )
+    ]
+    waste_branch_count = len(waste_ids)
     correction_potential_ils_year = round(
-        sum(recent_excess.values()) * 365 * ENERGY_TARIFF_ILS_PER_KWH
+        sum(recent_excess.get(bid, 0.0) for bid in waste_ids)
+        * 365
+        * ENERGY_TARIFF_ILS_PER_KWH
     )
 
     return EnergyOverviewOut(

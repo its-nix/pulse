@@ -276,3 +276,47 @@ async def test_monthly_savings_empty_branch_ids_is_zero(db):
     await db.commit()
 
     assert await monthly_savings(db, branch_ids=[], now=NOW) == 0
+
+
+@pytest.mark.asyncio
+async def test_insight_converted_ai_work_order_excluded_from_monthly_savings(db):
+    """Plan 9 F3: `convert_insight`'s `mode="service_call"` path creates
+    `type=AI, alert_id=None` work orders (no originating Alert -- the order
+    came from an InsightCard, not a service-call-from-alert flow). The
+    documented exclusion (see `monthly_savings`'s docstring) means such a
+    closed order contributes ₪0 here -- its value is realized once, on the
+    insights screen via `InsightCard.value_ils`, not double-counted into
+    this alert-driven KPI too.
+    """
+    branch = await _make_branch(db)
+    assignee = await _make_assignee(db, branch.region)
+    user_id = await _make_user(db)
+    # alert=None mirrors convert_insight's service_call path: type=AI,
+    # status=DONE, closed this month, but no linked Alert at all.
+    await _make_work_order(db, branch, assignee, None, user_id, closed_at=NOW)
+    await db.commit()
+
+    assert await monthly_savings(db, branch_ids=None, now=NOW) == 0
+
+
+@pytest.mark.asyncio
+async def test_insight_converted_ai_work_order_does_not_inflate_alert_driven_total(db):
+    """A mix of one real alert-driven closure and one insight-converted
+    (alert_id=None) closure in the same month must sum to ONLY the
+    alert-driven order's savings -- the insight-converted order neither
+    contributes nor errors out the inner join.
+    """
+    branch = await _make_branch(db)
+    eq = await _make_equipment(db, branch)
+    assignee = await _make_assignee(db, branch.region)
+    user_id = await _make_user(db)
+    alert = await _make_alert(db, branch, eq, severity=AlertSeverity.CRITICAL)
+    await _make_work_order(db, branch, assignee, alert, user_id, closed_at=NOW)
+    await _make_work_order(
+        db, branch, assignee, None, user_id, closed_at=NOW - timedelta(hours=1)
+    )
+    await db.commit()
+
+    assert await monthly_savings(db, branch_ids=None, now=NOW) == order_savings(
+        AlertSeverity.CRITICAL
+    )

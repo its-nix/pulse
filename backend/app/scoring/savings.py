@@ -101,10 +101,23 @@ async def monthly_savings(
     Computed on read every call — no new table, no scheduler job (documented
     demo-scale choice, per brief): one query sums `type=ai, status=done`
     work orders closed within `now`'s Israel calendar month, joined to
-    their `Alert` for severity (an ai `WorkOrder` always carries a non-null
-    `alert_id`, set once at creation by `create_service_call` and never
-    cleared — see `app.models.workorder.WorkOrder` docstring — so the inner
-    join never silently drops a row), and sums each row's `order_savings`.
+    their `Alert` for severity, and sums each row's `order_savings`.
+
+    **Scope (documented, binding — Plan 9 F3):** the `Alert` join is an
+    INNER join, so this counts ONLY ALERT-originated AI work orders
+    (`alert_id IS NOT NULL`, created by `app.api.workplan.create_service_call`
+    from an open alert). It is no longer true that "an ai WorkOrder always
+    carries a non-null alert_id" — `app.api.insights.convert_insight`'s
+    `mode="service_call"` path also creates `type=AI, alert_id=None` work
+    orders from a converted `InsightCard`. Those insight-originated orders
+    are deliberately EXCLUDED here (the inner join silently drops them, by
+    design, not by accident): they're a separate value stream, already
+    valued once via `InsightCard.value_ils` on the insights screen (PRD §7)
+    — folding them into this alert-driven maintenance-savings KPI too would
+    double-narrate the same value under two different screens. An
+    insight-converted order can therefore never inflate `monthly_savings`;
+    it simply isn't this KPI's concern. See `test_savings.py`'s
+    `test_insight_converted_ai_work_order_excluded_from_monthly_savings`.
     """
     month_start, month_end = _month_bounds_il(now)
 

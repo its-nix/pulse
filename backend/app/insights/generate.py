@@ -4,13 +4,16 @@ and Task 2's manual-refresh path (if any) both call.
 
 **Grounding (binding, per plan Global Constraints "Insights are grounded, not
 faked").** Every card below is derived from one real query over current
-`Finding`/`WorkOrder` state — never a random or hardcoded number — and every
-`figures` JSONB dict carries exactly the inputs (branch ids, counts, the
-per-unit ₪ constant) needed to recompute `value_ils` by hand. The five ₪/pct
-constants below are demo-scale, defensible round numbers in the same spirit
-as `app.scoring.savings.SAVINGS_ILS` (not a market study) — two of them
-(`_PER_TREND_BRANCH_ILS`, `_PER_FINDING_BUDGET_ILS`) are literally REUSED
-from that module rather than inventing parallel figures, per brief.
+`Finding`/`WorkOrder` state (or, for `energy`, real `readings_hourly` data
+via `app.energy.model` — Plan 9 F1) — never a random or hardcoded number —
+and every `figures` JSONB dict carries exactly the inputs (branch ids,
+counts, kWh, the per-unit ₪ constant) needed to recompute `value_ils` by
+hand. The remaining ₪/pct constants below are demo-scale, defensible round
+numbers in the same spirit as `app.scoring.savings.SAVINGS_ILS` (not a
+market study) — two of them (`_PER_TREND_BRANCH_ILS`,
+`_PER_FINDING_BUDGET_ILS`) are literally REUSED from that module rather than
+inventing parallel figures, per brief. `energy` carries no such constant
+anymore — its ₪ is a measured kWh integral, not a per-unit estimate.
 
 **Idempotency rule (binding).** `regenerate` DELETEs the entire *regenerable*
 card set — every `InsightCard` with `linked_work_order_id IS NULL AND
@@ -34,9 +37,10 @@ without a synthetic row.
   - `fleet_trend` — cross-branch rising-trend clusters.
   - `contractor_management` — SLA compliance below target, per assignee.
   - `bulk_procurement` — same-discipline+type open work spanning branches.
-  - `energy` — branches with an open off-hours-HVAC waste signal (Task 3
-    handoff: this is a grounded *trigger count*, not the real kWh energy
-    model that plan's Task 3 builds — see that function's docstring).
+  - `energy` — branches with both an open off-hours-HVAC finding AND a
+    measured off-hours waste signal, valued from the real `app.energy.model`
+    kWh integral (Plan 9 F1: no more flat placeholder — see that function's
+    docstring).
   - `budget_forecast` — near-term (90d) projected maintenance spend from
     open trend findings' ETAs.
 """
@@ -49,6 +53,11 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.energy.model import (
+    ENERGY_TARIFF_ILS_PER_KWH,
+    off_hours_excess_by_branch,
+    waste_branch_ids,
+)
 from app.models.alert import AlertSeverity
 from app.models.finding import Finding, FindingKind, FindingSeverity
 from app.models.fleet import Branch, Equipment, MonitoringPoint
@@ -86,16 +95,12 @@ _PER_FINDING_BUDGET_ILS = SAVINGS_ILS["critical"]["maintenance"]
 # figure in that model to reuse.
 _PER_BRANCH_CONSOLIDATION_ILS = 1500
 
-# energy: a documented, demo-scale annualized ₪/year waste estimate per
-# branch showing an open off-hours-HVAC info finding — one HVAC unit running
-# outside its permitted window, repeated over a year, at typical demo-scale
-# tariff/runtime assumptions. Plan 8 Task 3 replaces this constant with the
-# real `consumption_kwh` × `ENERGY_TARIFF_ILS_PER_KWH` model over actual
-# `readings_hourly` data; until then this is the grounded *trigger* (an open
-# off-hours finding exists) with a documented placeholder ₪ figure — the
-# finding count itself is real, only the per-unit ₪ conversion is a
-# documented estimate rather than a measured kWh integral.
-_PER_BRANCH_ENERGY_YEAR_ILS = 6000
+# energy: NO placeholder constant here (Plan 9 F1 fix) — `_gen_energy` now
+# values the card from the REAL `app.energy.model` off-hours-excess model
+# (the same one `app.api.energy`'s `correction_potential_ils_year` KPI
+# uses), annualized at `ENERGY_TARIFF_ILS_PER_KWH`, so the two screens can
+# never disagree for the same branch set. The former flat
+# `_PER_BRANCH_ENERGY_YEAR_ILS = 6000` placeholder is gone.
 
 # contractor_management: PRD §7's SLA target line.
 _SLA_TARGET_PCT = 90.0
@@ -131,7 +136,7 @@ async def regenerate(db: AsyncSession, *, now: datetime) -> int:
     created += await _gen_fleet_trend(db)
     created += await _gen_contractor_management(db, now=now)
     created += await _gen_bulk_procurement(db)
-    created += await _gen_energy(db)
+    created += await _gen_energy(db, now=now)
     created += await _gen_budget_forecast(db, now=now)
 
     await db.commit()
@@ -324,19 +329,25 @@ async def _gen_bulk_procurement(db: AsyncSession) -> int:
     return created
 
 
-async def _gen_energy(db: AsyncSession) -> int:
+async def _gen_energy(db: AsyncSession, *, now: datetime) -> int:
     """Branches with an OPEN `rule=off_hours_hvac` INFO finding
-    (`app.engine.rules._evaluate_hvac_offhours`) become one fleet-wide card.
+    (`app.engine.rules._evaluate_hvac_offhours`) AND a measured off-hours
+    waste signal become one fleet-wide card, valued from REAL readings.
 
-    **Task 3 handoff (documented):** this is the grounded *trigger* — a real
-    finding a branch's HVAC actually opened for running outside its
-    permitted window — converted at a documented flat per-branch-year ₪
-    estimate (`_PER_BRANCH_ENERGY_YEAR_ILS`), not the real kWh integral.
-    Plan 8 Task 3's `app.energy.model` builds the measured
-    `consumption_kwh`/`ENERGY_TARIFF_ILS_PER_KWH` model over
-    `readings_hourly`; once that lands, this function's ₪ conversion should
-    be swapped for a call into it (the branch-selection trigger — an open
-    off-hours finding — stays the right grounding signal either way).
+    **F1 fix (Plan 9, was a placeholder):** the branch-selection trigger — a
+    real open `off_hours_hvac` finding — stays the right grounding signal,
+    but it's now narrowed to branches `app.energy.model.waste_branch_ids`
+    (the SAME helper `app.api.energy`'s `waste_branch_count`/
+    `correction_potential_ils_year` KPIs use) also flags as waste on their
+    most recently completed Israel calendar day, and each such branch's ₪ is
+    `off_hours_excess_by_branch(...) × 365 × ENERGY_TARIFF_ILS_PER_KWH` —
+    bit-for-bit the same per-branch formula the energy screen's correction-
+    potential KPI sums. For a branch set that's both finding-triggered and
+    KPI-waste-flagged (the expected demo case — the same simulated
+    `hvac_waste` scenario drives both signals), this card's total ₪
+    reproduces exactly what the אנרגיה tab shows for those branches — no
+    more contradictory numbers on adjacent tabs. There is no flat per-branch
+    placeholder constant anymore.
     """
     stmt = (
         select(Branch.id)
@@ -352,28 +363,41 @@ async def _gen_energy(db: AsyncSession) -> int:
         )
         .distinct()
     )
-    branch_ids = sorted((await db.execute(stmt)).scalars().all())
-    if not branch_ids:
+    triggered_ids = sorted((await db.execute(stmt)).scalars().all())
+    if not triggered_ids:
         return 0
 
-    n = len(branch_ids)
-    value_ils = n * _PER_BRANCH_ENERGY_YEAR_ILS
+    waste_ids = sorted(await waste_branch_ids(db, triggered_ids, now=now))
+    if not waste_ids:
+        return 0
+
+    recent_day = (now.astimezone(IL_TZ) - timedelta(days=1)).date()
+    excess_by_branch = await off_hours_excess_by_branch(db, waste_ids, recent_day)
+
+    n = len(waste_ids)
+    total_excess_kwh = sum(excess_by_branch.get(bid, 0.0) for bid in waste_ids)
+    value_ils = round(total_excess_kwh * 365 * ENERGY_TARIFF_ILS_PER_KWH)
     db.add(
         InsightCard(
             category=InsightCategory.ENERGY,
             title=f"פוטנציאל חיסכון אנרגיה ב-{n} סניפים",
             body=(
                 f"{n} סניפים מציגים הפעלת מיזוג מחוץ לשעות הפעילות מעבר לסף "
-                "היומי המותר — פוטנציאל חיסכון שנתי מתוקנן, ללא צורך "
-                "בהשקעה. האומדן הכספי כאן ראשוני; מודל האנרגיה המלא (§8) "
-                "יחליפו בחישוב מבוסס-קריאות בפועל."
+                "היומי המותר, עם חריגת צריכה נמדדת מעל הבסיס הצפוי — "
+                "פוטנציאל חיסכון שנתי מתוקנן, ללא צורך בהשקעה, מבוסס על "
+                "קריאות אנרגיה בפועל (מודל §8)."
             ),
             value_ils=value_ils,
             value_label=None,
             figures={
-                "branch_ids": branch_ids,
+                "branch_ids": waste_ids,
                 "count": n,
-                "per_branch_year_ils": _PER_BRANCH_ENERGY_YEAR_ILS,
+                "off_hours_excess_kwh_by_branch": {
+                    str(bid): round(excess_by_branch.get(bid, 0.0), 4) for bid in waste_ids
+                },
+                "total_off_hours_excess_kwh": round(total_excess_kwh, 4),
+                "annualization_days": 365,
+                "tariff_ils_per_kwh": ENERGY_TARIFF_ILS_PER_KWH,
             },
             branch_id=None,
         )

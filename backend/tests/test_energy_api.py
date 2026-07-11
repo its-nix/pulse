@@ -6,6 +6,7 @@ from datetime import UTC, date, datetime, timedelta
 import pytest
 from sqlalchemy import select
 
+from app.energy import model
 from app.energy.model import IL_TZ, day_bounds_utc
 from app.models.fleet import Branch, Equipment, MonitoringPoint
 from app.models.reading import Reading
@@ -58,6 +59,60 @@ async def _seed_constant_day(
         db.add(Reading(ts=ts, point_id=points["lighting_kw"], value=lighting_kw, quality=0))
         ts += timedelta(hours=1)
     await db.commit()
+
+
+async def _energy_point_nominals(db, branch_id: int) -> dict[str, tuple[int, float]]:
+    rows = (
+        await db.execute(
+            select(MonitoringPoint.id, MonitoringPoint.parameter, MonitoringPoint.nominal)
+            .select_from(MonitoringPoint)
+            .join(Equipment, MonitoringPoint.equipment_id == Equipment.id)
+            .where(
+                Equipment.branch_id == branch_id,
+                MonitoringPoint.parameter.in_(["energy_kw", "lighting_kw"]),
+            )
+        )
+    ).all()
+    return {r.parameter: (r.id, r.nominal) for r in rows}
+
+
+async def _seed_near_margin_off_hours(db, branch_id: int, day: date, *, factor: float) -> None:
+    """Off-hours readings totalling `off_hours_baseline * factor` for this
+    branch's own deterministic off-hours baseline (NOT a flat nominal
+    multiple -- the weekly/daily shape terms shift the true baseline well
+    away from nominal on weekends, so scaling relative to the real baseline
+    is the only weekday-independent way to land reliably inside/outside
+    `WASTE_MARGIN_PCT`). `factor=1.1` -> 10% excess, comfortably under the
+    20% margin: a small, nonzero, non-waste off-hours excess, the same
+    shape as the per-bucket noise the I1 bug's "noise floor" comes from."""
+    points = await _energy_point_nominals(db, branch_id)
+    nominals = await model.branch_nominals_bulk(db, [branch_id])
+    nominal_e, nominal_l = nominals[branch_id]
+    window_start, window_end = day_bounds_utc(day)
+    baseline_total = model.baseline_kwh(
+        nominal_e, nominal_l, window_start, window_end, off_hours_only=True
+    )
+    off_hours_ts = model._hourly_ts_range(window_start, window_end, off_hours_only=True)
+    if not off_hours_ts:
+        return
+    per_hour_target = (baseline_total / len(off_hours_ts)) * factor
+    total_nominal = nominal_e + nominal_l
+    energy_share = nominal_e / total_nominal if total_nominal else 0.5
+    for ts in off_hours_ts:
+        db.add(
+            Reading(
+                ts=ts, point_id=points["energy_kw"][0],
+                value=per_hour_target * energy_share, quality=0,
+            )
+        )
+        db.add(
+            Reading(
+                ts=ts, point_id=points["lighting_kw"][0],
+                value=per_hour_target * (1 - energy_share), quality=0,
+            )
+        )
+    await db.commit()
+    await _refresh_caggs(db)
 
 
 # --- overview -----------------------------------------------------------
@@ -163,6 +218,35 @@ async def test_overview_regional_scope_excludes_other_regions(client, db):
     )
     regional_body = (await client.get("/api/energy/overview")).json()
     assert regional_body["today_kwh"] == 0.0
+
+
+@pytest.mark.asyncio
+async def test_overview_zero_waste_branches_gives_zero_correction_potential(client, db):
+    """I1 fix: `correction_potential_ils_year` must restrict its ₪ sum to
+    WASTE-FLAGGED branches only, the same `is_waste_from_excess` predicate
+    `waste_branch_count` uses. Several branches read slightly (10%) above
+    their own off-hours baseline -- a nonzero `off_hours_excess` -- but
+    comfortably under the 20% `WASTE_MARGIN_PCT`, so none are flagged waste.
+    Before the fix, this noise-floor-style excess summed across the whole
+    fleet showed a nonzero ₪ figure beside "0 waste branches" -- an
+    on-screen self-contradiction; after the fix it must read exactly ₪0.
+    """
+    await persist_fleet(db, seed=1)
+    branch_ids = (
+        await db.execute(select(Branch.id).order_by(Branch.id).limit(5))
+    ).scalars().all()
+
+    now_il = datetime.now(UTC).astimezone(IL_TZ)
+    day = (now_il - timedelta(days=1)).date()
+    for branch_id in branch_ids:
+        await _seed_near_margin_off_hours(db, branch_id, day, factor=1.1)
+
+    await login_as(client, db, Role.NATIONAL_MANAGER)
+    resp = await client.get("/api/energy/overview")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["waste_branch_count"] == 0
+    assert body["correction_potential_ils_year"] == 0
 
 
 # --- branch profile -------------------------------------------------------

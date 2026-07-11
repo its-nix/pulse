@@ -9,9 +9,10 @@ from zoneinfo import ZoneInfo
 import pytest
 from sqlalchemy import select
 
+from app.energy import model as energy_model
+from app.engine.rules import _is_off_hours
 from app.insights.generate import (
     _PER_BRANCH_CONSOLIDATION_ILS,
-    _PER_BRANCH_ENERGY_YEAR_ILS,
     _PER_FINDING_BUDGET_ILS,
     _PER_TREND_BRANCH_ILS,
     regenerate,
@@ -19,6 +20,7 @@ from app.insights.generate import (
 from app.models.finding import Finding, FindingKind, FindingSeverity
 from app.models.fleet import Branch, BranchSize, BuildingSystem, Equipment, MonitoringPoint, Region
 from app.models.insight import InsightCard, InsightCategory
+from app.models.reading import Reading
 from app.models.user import Role, User
 from app.models.workorder import (
     Assignee,
@@ -28,6 +30,9 @@ from app.models.workorder import (
     WorkOrderStatus,
     WorkOrderType,
 )
+from app.simulator.backfill import _refresh_caggs
+from app.simulator.build import persist_fleet
+from tests.helpers import login_as
 
 IL_TZ = ZoneInfo("Asia/Jerusalem")
 NOW = datetime(2026, 7, 11, 9, 0, tzinfo=UTC)
@@ -313,29 +318,39 @@ async def test_bulk_procurement_ignores_done_work_orders(db):
     assert count == 0
 
 
-# --- energy ------------------------------------------------------------
+# --- energy (Plan 9 F1: real off-hours-excess valuation) -----------------
 
 
-@pytest.mark.asyncio
-async def test_energy_card_for_off_hours_branches(db):
-    branches = [await make_branch(db) for _ in range(2)]
-    for b in branches:
-        point = await make_point(db, b, parameter="hvac_runtime")
-        await make_off_hours_finding(db, point)
-    await db.commit()
-
-    count = await regenerate(db, now=NOW)
-    assert count == 1
-
-    card = (
+async def _real_branch_points(db, branch_id: int) -> dict[str, MonitoringPoint]:
+    rows = (
         await db.execute(
-            select(InsightCard).where(InsightCard.category == InsightCategory.ENERGY)
+            select(MonitoringPoint)
+            .join(Equipment, MonitoringPoint.equipment_id == Equipment.id)
+            .where(
+                Equipment.branch_id == branch_id,
+                MonitoringPoint.parameter.in_(["hvac_runtime", "energy_kw", "lighting_kw"]),
+            )
         )
-    ).scalar_one()
-    assert card.figures["count"] == 2
-    assert set(card.figures["branch_ids"]) == {b.id for b in branches}
-    assert card.figures["per_branch_year_ils"] == _PER_BRANCH_ENERGY_YEAR_ILS
-    assert card.value_ils == 2 * _PER_BRANCH_ENERGY_YEAR_ILS
+    ).scalars().all()
+    return {p.parameter: p for p in rows}
+
+
+async def _seed_elevated_off_hours_readings(
+    db, energy_points: dict[str, MonitoringPoint], day: date
+) -> None:
+    """Real off-hours energy_kw/lighting_kw readings, well above nominal
+    (mirrors `test_energy.py`'s `_seed_off_hours_readings(elevated=True)`) --
+    a genuine measured off-hours waste signal, not just a finding trigger."""
+    window_start, window_end = energy_model.day_bounds_utc(day)
+    ts = window_start
+    while ts < window_end:
+        if _is_off_hours(ts.astimezone(IL_TZ).time()):
+            for parameter in ("energy_kw", "lighting_kw"):
+                point = energy_points[parameter]
+                db.add(Reading(ts=ts, point_id=point.id, value=point.nominal * 4, quality=0))
+        ts += timedelta(hours=1)
+    await db.commit()
+    await _refresh_caggs(db)
 
 
 @pytest.mark.asyncio
@@ -348,6 +363,92 @@ async def test_energy_no_open_finding_no_card(db):
 
     count = await regenerate(db, now=NOW)
     assert count == 0
+
+
+@pytest.mark.asyncio
+async def test_energy_finding_trigger_without_measured_waste_no_card(db):
+    """A real open off_hours_hvac finding alone is no longer enough (F1) --
+    without a matching measured off-hours-excess signal
+    (`app.energy.model.waste_branch_ids`), no card is produced."""
+    branch = await make_branch(db)
+    point = await make_point(db, branch, parameter="hvac_runtime")
+    await make_off_hours_finding(db, point)
+    await db.commit()
+
+    count = await regenerate(db, now=NOW)
+    assert count == 0
+
+
+@pytest.mark.asyncio
+async def test_energy_card_valued_from_real_off_hours_excess(db):
+    """F1: no flat per-branch placeholder anymore -- the card's ₪ is the
+    real `off_hours_excess_by_branch(...) x 365 x ENERGY_TARIFF_ILS_PER_KWH`
+    integral, for a branch that's both finding-triggered AND measured-waste.
+    """
+    await persist_fleet(db, seed=1)
+    branch = (await db.execute(select(Branch).order_by(Branch.id).limit(1))).scalar_one()
+    points = await _real_branch_points(db, branch.id)
+    await make_off_hours_finding(db, points["hvac_runtime"])
+
+    now = datetime.now(UTC)
+    day = (now.astimezone(IL_TZ) - timedelta(days=1)).date()
+    await _seed_elevated_off_hours_readings(db, points, day)
+
+    count = await regenerate(db, now=now)
+    assert count == 1
+
+    card = (
+        await db.execute(
+            select(InsightCard).where(InsightCard.category == InsightCategory.ENERGY)
+        )
+    ).scalar_one()
+    assert card.figures["branch_ids"] == [branch.id]
+    assert card.figures["count"] == 1
+    assert card.figures["tariff_ils_per_kwh"] == energy_model.ENERGY_TARIFF_ILS_PER_KWH
+    assert card.figures["annualization_days"] == 365
+
+    excess_kwh = card.figures["off_hours_excess_kwh_by_branch"][str(branch.id)]
+    assert excess_kwh > 0
+    expected_value_ils = round(
+        excess_kwh * 365 * energy_model.ENERGY_TARIFF_ILS_PER_KWH
+    )
+    assert card.value_ils == expected_value_ils
+    assert card.value_ils > 0
+    assert "מודל האנרגיה המלא" not in card.body  # old "estimate will be replaced" language gone
+    assert "ראשוני" not in card.body
+
+
+@pytest.mark.asyncio
+async def test_energy_card_ils_agrees_with_correction_potential_kpi(client, db):
+    """F1's headline requirement: the insight card's ₪ and the energy
+    screen's `correction_potential_ils_year` KPI (I1-fixed to waste-flagged
+    branches only) must agree EXACTLY for the same waste branch -- no more
+    contradictory numbers across the תובנות and אנרגיה tabs.
+    """
+    await persist_fleet(db, seed=1)
+    branch = (await db.execute(select(Branch).order_by(Branch.id).limit(1))).scalar_one()
+    points = await _real_branch_points(db, branch.id)
+    await make_off_hours_finding(db, points["hvac_runtime"])
+
+    now = datetime.now(UTC)
+    day = (now.astimezone(IL_TZ) - timedelta(days=1)).date()
+    await _seed_elevated_off_hours_readings(db, points, day)
+
+    count = await regenerate(db, now=now)
+    assert count == 1
+    card = (
+        await db.execute(
+            select(InsightCard).where(InsightCard.category == InsightCategory.ENERGY)
+        )
+    ).scalar_one()
+    assert card.value_ils > 0
+
+    await login_as(client, db, Role.NATIONAL_MANAGER)
+    resp = await client.get("/api/energy/overview")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["waste_branch_count"] == 1
+    assert body["correction_potential_ils_year"] == card.value_ils
 
 
 # --- budget_forecast -----------------------------------------------------
