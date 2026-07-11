@@ -413,6 +413,7 @@ async def _gen_budget_forecast(db: AsyncSession, *, now: datetime) -> int:
             figures={
                 "finding_count": count,
                 "eta_within_days": _BUDGET_WINDOW_DAYS,
+                "per_finding_ils": _PER_FINDING_BUDGET_ILS,
                 "total_ils": value_ils,
             },
             branch_id=None,
