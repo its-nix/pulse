@@ -92,5 +92,19 @@ class Settings(BaseSettings):
     weekly_digest_minute: int = 0
     weekly_digest_day_of_week: str = "sun"
 
+    # Daily insight-card regeneration (Plan 8 Task 1, PRD §7): its own
+    # dedicated cron job rather than folded into the maintenance job — see
+    # `app.main._run_insights_job` docstring for the placement rationale.
+    # Cron-triggered (Asia/Jerusalem) like `score_snapshot_*`/the digests: an
+    # insight card set is a once-per-Israel-calendar-day artifact, not a
+    # fixed-cadence poll. 23:58 — 3 minutes after `score_snapshot_*` (23:55)
+    # so the day's final health-affecting state (closed work orders, newly
+    # opened/closed findings) has already settled, still before Israel-day
+    # rollover. `regenerate` is itself idempotent (replaces only the
+    # non-linked, non-dismissed card set — see `app.insights.generate`), so
+    # a scheduler restart/coalesced retry the same day is harmless.
+    insights_regenerate_hour: int = 23
+    insights_regenerate_minute: int = 58
+
 
 settings = Settings()

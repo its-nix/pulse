@@ -11,6 +11,7 @@ from app.models.fleet import (
     MonitoringPoint,
     Region,
 )
+from app.models.insight import INSIGHT_ICONS, INSIGHT_LABELS, InsightCard, InsightCategory
 from app.models.notification import MuteRule, NotificationDelivery, OutboxMessage
 from app.models.reading import Reading
 from app.models.scenario import ScenarioRun, ScenarioStatus
@@ -42,6 +43,10 @@ __all__ = [
     "Finding",
     "FindingKind",
     "FindingSeverity",
+    "INSIGHT_ICONS",
+    "INSIGHT_LABELS",
+    "InsightCard",
+    "InsightCategory",
     "MonitoringPoint",
     "MuteRule",
     "NotificationDelivery",

@@ -30,6 +30,7 @@ from app.engine.alerts import sync_alerts
 from app.engine.forecast import run_forecast
 from app.engine.rules import close_stale_info_findings, evaluate_tick
 from app.engine.seed_thresholds import seed_if_empty
+from app.insights.generate import regenerate as regenerate_insights
 from app.llm.narrate import narrate_new_alerts
 from app.notify.engine import (
     escalate_overdue,
@@ -349,6 +350,35 @@ async def _run_weekly_digest_job() -> None:
         logger.exception("weekly digest job failed")
 
 
+async def _run_insights_job() -> None:
+    """Scheduler callback (Plan 8 Task 1, PRD §7): daily InsightCard regeneration.
+
+    **Placement decision (own dedicated daily job, not folded into
+    `_run_notify_maintenance_job` or `_run_score_snapshot_job`; justified
+    here per task brief):** `_run_score_snapshot_job` is this module's
+    closest sibling in shape — both are once-per-Israel-calendar-day
+    artifacts, cron-triggered rather than interval-based, self-idempotent
+    (a rerun the same day is harmless). But insights derive from open
+    Findings/WorkOrders across the *whole* fleet (cross-branch trend
+    clusters, SLA rates, consolidation candidates) and are read by their own
+    screen (PRD §7) on their own cadence, unrelated to score snapshots' or
+    the notify-maintenance job's concerns (INFO-finding aging, quiet-hours,
+    escalation) — a shared job would couple two independent failure/retry
+    stories for no benefit. Scheduled 3 minutes after `score_snapshot`
+    (`settings.insights_regenerate_hour`/`_minute`, default 23:58 Asia/
+    Jerusalem — see that setting's docstring) so the day's state has fully
+    settled before either daily artifact is captured. Gated the same way as
+    every other job. Never raises.
+    """
+    try:
+        now = datetime.now(UTC)
+        async with SessionLocal() as db:
+            count = await regenerate_insights(db, now=now)
+        logger.info("insight regeneration: cards=%d", count)
+    except Exception:
+        logger.exception("insight regeneration failed")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # Plan 5 final review F3: a skipped runbook step (deploy/README step 8)
@@ -432,6 +462,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 day_of_week=settings.weekly_digest_day_of_week,
                 hour=settings.weekly_digest_hour,
                 minute=settings.weekly_digest_minute,
+                timezone=IL_TZ,
+            ),
+            max_instances=1,
+            coalesce=True,
+        )
+        scheduler.add_job(
+            _run_insights_job,
+            CronTrigger(
+                hour=settings.insights_regenerate_hour,
+                minute=settings.insights_regenerate_minute,
                 timezone=IL_TZ,
             ),
             max_instances=1,
