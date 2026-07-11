@@ -1,0 +1,687 @@
+"""Demo panel API: trigger/abort storylines, gateway outages, on-demand
+digests, forced quiet-hours release, and the logical demo reset (spec §4.7,
+Plan 7 Task 4 brief + Global Constraints).
+
+National-manager-only end to end (`require_roles(Role.NATIONAL_MANAGER)` on
+every route, mirroring `app.api.thresholds`'s single-global-surface
+convention) — every OTHER role gets a uniform 403 (via `app.api.rbac`), and
+an unauthenticated caller gets 401 from `get_current_user` before any role
+check runs at all.
+
+Audit convention: `app.demo.service.trigger`/`abort`/`abort_outage` already
+write their own `AuditLog` rows (see that module's docstring) —
+`trigger`'s carries the real caller's username (it resolves `created_by`),
+but `abort`/`abort_outage` deliberately write `actor=None` (Task 1's
+documented "no single acting user" rationale, since they're also called
+from the tick's own auto-recovery hook with no HTTP request in play). Per
+that module's own guidance ("If Task 4 wants a specific manager's name
+attached to an abort click, it should write its own supplementary AuditLog
+row at the API layer... the same double-audit pattern
+app.api.workplan.create_service_call already uses"), every route below that
+calls `abort`/`abort_outage`, plus every route this module owns outright
+(digest-now, force-release, reset) writes its own `AuditLog` row with the
+authenticated user's username so the banking-posture audit trail always
+carries a real actor for a manager's demo-panel click, even where the
+underlying service call itself stays actor-agnostic.
+
+`_now()` is a thin wrapper around `datetime.now(UTC)` — routes call it
+instead of the bare stdlib call so tests can `monkeypatch.setattr(demo_api,
+"_now", ...)` to freeze "now" for a single request (e.g. force-releasing
+quiet hours from outside the quiet-hours window) without needing a
+freezegun dependency this codebase doesn't otherwise use (see
+`tests/conftest.py`'s documented "no freeze_time fixture" convention —
+every other test controls time by passing an explicit `now=` kwarg to a
+plain function; this module is the first to expose real wall-clock reads
+through every route, since a presenter's click has no `now=` parameter to
+thread through, so the monkeypatch seam is the least-bad option here).
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from typing import Annotated, Any, cast
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
+from sqlalchemy import Delete, delete, func, select, text
+from sqlalchemy.engine import Connection, CursorResult
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
+
+from app.api.deps import CurrentUser
+from app.api.rbac import require_roles
+from app.core.config import settings
+from app.core.db import get_db
+from app.demo import service
+from app.demo.storylines import RECOVERY_HALF_LIFE_S, STORYLINES, Storyline
+from app.engine import seed_thresholds
+from app.models.alert import Alert
+from app.models.audit import AuditLog
+from app.models.finding import Finding
+from app.models.fleet import Branch, Equipment, MonitoringPoint
+from app.models.notification import MuteRule, NotificationDelivery, OutboxMessage
+from app.models.reading import Reading
+from app.models.scenario import ScenarioRun, ScenarioStatus
+from app.models.threshold import ThresholdConfig
+from app.models.user import Role
+from app.models.workorder import WorkOrder
+from app.notify.engine import (
+    in_quiet_hours,
+    release_quiet_hours,
+    render_daily_digest,
+    render_weekly_digest,
+)
+
+router = APIRouter(prefix="/api/demo")
+
+_NATIONAL_ONLY = require_roles(Role.NATIONAL_MANAGER)
+
+# No-runs-at-all fallback window for `POST /api/demo/reset` when `since` is
+# neither provided nor derivable from any run (active/recovering, or ended
+# recently) — see `perform_reset`'s step 2 for the exact precedence.
+_RESET_FALLBACK_WINDOW = timedelta(hours=24)
+
+_WEEKDAY_HE_EN: dict[str, str] = {
+    "mon": "Monday", "tue": "Tuesday", "wed": "Wednesday", "thu": "Thursday",
+    "fri": "Friday", "sat": "Saturday", "sun": "Sunday",
+}
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+# --- response/request models --------------------------------------------------
+
+
+class RunOut(BaseModel):
+    id: int
+    storyline: str
+    name_he: str
+    branch_id: int
+    branch_name: str
+    equipment_id: int | None
+    equipment_label: str | None
+    warp_factor: float
+    status: str
+    started_at: datetime
+    progress_pct: float | None
+
+
+class BranchOut(BaseModel):
+    id: int
+    name: str
+
+
+class StateOut(BaseModel):
+    runs: list[RunOut]
+    quiet_hours_active: bool
+    outage_branches: list[BranchOut]
+    digest_schedules: dict[str, str]
+
+
+class ScenarioCreateIn(BaseModel):
+    storyline: str
+    branch_id: int
+    equipment_id: int | None = None
+    warp_factor: float = 2016.0
+
+
+class OutageCreateIn(BaseModel):
+    branch_id: int
+
+
+class DigestOut(BaseModel):
+    sent: int
+
+
+class ReleaseOut(BaseModel):
+    released: int
+
+
+class ResetIn(BaseModel):
+    since: datetime | None = None
+
+
+class ResetOut(BaseModel):
+    since: datetime
+    runs_completed: int
+    branches_affected: list[int]
+    readings_deleted: int
+    findings_deleted: int
+    alerts_deleted: int
+    work_orders_deleted: int
+    deliveries_deleted: int
+    outbox_deleted: int
+    mute_rules_deleted: int
+    threshold_overrides_deleted: int
+    threshold_defaults_reset: int
+
+
+# --- helpers -------------------------------------------------------------------
+
+
+def _digest_schedules() -> dict[str, str]:
+    daily = f"{settings.daily_digest_hour:02d}:{settings.daily_digest_minute:02d}"
+    weekly_day = _WEEKDAY_HE_EN.get(
+        settings.weekly_digest_day_of_week, settings.weekly_digest_day_of_week.capitalize()
+    )
+    weekly = f"{weekly_day} {settings.weekly_digest_hour:02d}:{settings.weekly_digest_minute:02d}"
+    return {"daily": daily, "weekly": weekly}
+
+
+def _progress_pct(run: ScenarioRun, storyline: Storyline, now: datetime) -> float | None:
+    """`simulated elapsed / duration` while ACTIVE; a decay-fraction proxy
+    while RECOVERING (how much of the delta present at `recovery_at` has
+    decayed away, via the same half-life `app.demo.storylines.recovery_delta`
+    uses — 0 right as recovery starts, asymptotically -> 1); `None` for an
+    outage (`simulated_duration_s == 0` sentinel, no curve/progress bar) or
+    any other terminal/unrecognized state.
+    """
+    if storyline.is_outage:
+        return None
+    if run.status == ScenarioStatus.ACTIVE:
+        if storyline.simulated_duration_s <= 0:
+            return None
+        elapsed_s = (now - run.started_at).total_seconds() * run.warp_factor
+        return max(0.0, min(1.0, elapsed_s / storyline.simulated_duration_s))
+    if run.status == ScenarioStatus.RECOVERING and run.recovery_at is not None:
+        elapsed_s = (now - run.recovery_at).total_seconds() * run.warp_factor
+        return max(0.0, min(1.0, 1.0 - 0.5 ** (max(0.0, elapsed_s) / RECOVERY_HALF_LIFE_S)))
+    return None
+
+
+async def _run_out(db: AsyncSession, run: ScenarioRun, *, now: datetime) -> RunOut:
+    branch = await db.get(Branch, run.branch_id)
+    equipment = await db.get(Equipment, run.equipment_id) if run.equipment_id is not None else None
+    storyline = STORYLINES[run.storyline]
+    return RunOut(
+        id=run.id,
+        storyline=run.storyline,
+        name_he=storyline.name_he,
+        branch_id=run.branch_id,
+        branch_name=branch.name if branch is not None else "",
+        equipment_id=run.equipment_id,
+        equipment_label=equipment.label if equipment is not None else None,
+        warp_factor=run.warp_factor,
+        status=run.status.value,
+        started_at=run.started_at,
+        progress_pct=_progress_pct(run, storyline, now),
+    )
+
+
+# --- GET /api/demo/state --------------------------------------------------------
+
+
+@router.get("/state", response_model=StateOut, dependencies=[_NATIONAL_ONLY])
+async def get_state(db: Annotated[AsyncSession, Depends(get_db)]) -> StateOut:
+    now = _now()
+    runs = await service.active_runs(db)
+    run_outs = [await _run_out(db, r, now=now) for r in runs]
+
+    outage_stmt = select(Branch).where(Branch.gateway_online.is_(False)).order_by(Branch.name)
+    outage_branches = [
+        BranchOut(id=b.id, name=b.name) for b in (await db.execute(outage_stmt)).scalars().all()
+    ]
+
+    return StateOut(
+        runs=run_outs,
+        quiet_hours_active=in_quiet_hours(now),
+        outage_branches=outage_branches,
+        digest_schedules=_digest_schedules(),
+    )
+
+
+# --- POST /api/demo/scenarios (+ /{id}/abort) -----------------------------------
+
+
+@router.post("/scenarios", response_model=RunOut, dependencies=[_NATIONAL_ONLY])
+async def trigger_scenario(
+    body: ScenarioCreateIn,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> RunOut:
+    try:
+        run = await service.trigger(
+            db,
+            storyline_key=body.storyline,
+            branch_id=body.branch_id,
+            equipment_id=body.equipment_id,
+            warp_factor=body.warp_factor,
+            created_by=user.id,
+            now=_now(),
+        )
+    except service.ScenarioValidationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    except service.ScenarioConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    return await _run_out(db, run, now=_now())
+
+
+@router.post("/scenarios/{run_id}/abort", response_model=RunOut, dependencies=[_NATIONAL_ONLY])
+async def abort_scenario(
+    run_id: int,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> RunOut:
+    run = await db.get(ScenarioRun, run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="not_found")
+    if run.status != ScenarioStatus.ACTIVE:
+        raise HTTPException(status_code=409, detail="run_not_active")
+
+    now = _now()
+    if run.equipment_id is None:
+        run = await service.abort_outage(db, run, now=now)
+    else:
+        run = await service.abort(db, run, now=now)
+
+    db.add(
+        AuditLog(
+            actor=user.username, action="demo_scenario_aborted", entity="demo",
+            details={"scenario_run_id": run.id, "storyline": run.storyline},
+        )
+    )
+    await db.commit()
+    return await _run_out(db, run, now=now)
+
+
+# --- POST /api/demo/outage (+ /{branch_id}/restore) -----------------------------
+
+
+@router.post("/outage", response_model=RunOut, dependencies=[_NATIONAL_ONLY])
+async def trigger_outage(
+    body: OutageCreateIn,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> RunOut:
+    now = _now()
+    try:
+        run = await service.trigger(
+            db, storyline_key="gateway_outage", branch_id=body.branch_id,
+            equipment_id=None, warp_factor=1.0, created_by=user.id, now=now,
+        )
+    except service.ScenarioValidationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    except service.ScenarioConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+
+    # `service.trigger` deliberately never touches `Branch.gateway_online`
+    # (Task 1's documented scope boundary — that flag is Task 2's, normally
+    # flipped pre-tick by `ensure_outage_offline` reading `load_active_runs`).
+    # A live demo click needs the branch to go dark immediately, not after
+    # waiting up to `settings.tick_seconds` for the next scheduled tick, so
+    # this route calls the same idempotent flag-writer directly.
+    await service.ensure_outage_offline(db, {run.branch_id}, now=now)
+
+    return await _run_out(db, run, now=now)
+
+
+@router.post(
+    "/outage/{branch_id}/restore", response_model=RunOut, dependencies=[_NATIONAL_ONLY]
+)
+async def restore_outage(
+    branch_id: int,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> RunOut:
+    stmt = select(ScenarioRun).where(
+        ScenarioRun.branch_id == branch_id,
+        ScenarioRun.equipment_id.is_(None),
+        ScenarioRun.status == ScenarioStatus.ACTIVE,
+    )
+    run = (await db.execute(stmt)).scalars().first()
+    if run is None:
+        raise HTTPException(status_code=404, detail="no_active_outage")
+
+    now = _now()
+    run = await service.abort_outage(db, run, now=now)
+    db.add(
+        AuditLog(
+            actor=user.username, action="demo_outage_restored", entity="demo",
+            details={"scenario_run_id": run.id, "branch_id": branch_id},
+        )
+    )
+    await db.commit()
+    return await _run_out(db, run, now=now)
+
+
+# --- POST /api/demo/digest/{daily,weekly} ---------------------------------------
+
+
+@router.post("/digest/daily", response_model=DigestOut, dependencies=[_NATIONAL_ONLY])
+async def run_daily_digest_now(
+    user: CurrentUser, db: Annotated[AsyncSession, Depends(get_db)]
+) -> DigestOut:
+    sent = await render_daily_digest(db, now=_now())
+    db.add(
+        AuditLog(
+            actor=user.username, action="demo_digest_daily_run", entity="demo",
+            details={"sent": sent},
+        )
+    )
+    await db.commit()
+    return DigestOut(sent=sent)
+
+
+@router.post("/digest/weekly", response_model=DigestOut, dependencies=[_NATIONAL_ONLY])
+async def run_weekly_digest_now(
+    user: CurrentUser, db: Annotated[AsyncSession, Depends(get_db)]
+) -> DigestOut:
+    sent = await render_weekly_digest(db, now=_now())
+    db.add(
+        AuditLog(
+            actor=user.username, action="demo_digest_weekly_run", entity="demo",
+            details={"sent": sent},
+        )
+    )
+    await db.commit()
+    return DigestOut(sent=sent)
+
+
+# --- POST /api/demo/release-quiet-hours ------------------------------------------
+
+
+@router.post("/release-quiet-hours", response_model=ReleaseOut, dependencies=[_NATIONAL_ONLY])
+async def force_release_quiet_hours(
+    user: CurrentUser, db: Annotated[AsyncSession, Depends(get_db)]
+) -> ReleaseOut:
+    released = await release_quiet_hours(db, now=_now(), force=True)
+    db.add(
+        AuditLog(
+            actor=user.username, action="demo_quiet_hours_released", entity="demo",
+            details={"released": released},
+        )
+    )
+    await db.commit()
+    return ReleaseOut(released=released)
+
+
+# --- POST /api/demo/reset --------------------------------------------------------
+
+
+def _padded_refresh_window(start: datetime, end: datetime) -> tuple[datetime, datetime]:
+    """TimescaleDB rejects `CALL refresh_continuous_aggregate(..., start, end)`
+    with "refresh window too small" unless the window covers at least two
+    buckets of the aggregate's own bucket width — `readings_daily` buckets by
+    1 day, so a same-day or barely-over-a-day `[since, now]` window (a very
+    plausible demo-reset window) can trip that guard even though it's exactly
+    the range that needs refreshing. Pad out to whole UTC-midnight-aligned
+    days, one extra day on each side, so both `readings_hourly` (1h buckets)
+    and `readings_daily` (1d buckets) always clear the two-bucket minimum
+    regardless of how narrow the actual deleted window was.
+    """
+    padded_start = (start - timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    padded_end = (end + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    return padded_start, padded_end
+
+
+async def _refresh_readings_caggs(db: AsyncSession, *, start: datetime, end: datetime) -> None:
+    """Refresh `readings_hourly`/`readings_daily` over the deleted window
+    (padded, see `_padded_refresh_window`) — not the full history, unlike
+    `app.simulator.backfill._refresh_caggs`: a targeted refresh is cheap and
+    immediate, and the CAggs' own rolling refresh policies would eventually
+    converge anyway, but a demo reset needs the chart to look clean the
+    instant the button returns.
+
+    `CALL refresh_continuous_aggregate(...)` cannot run inside a transaction
+    (same constraint `app.simulator.backfill` documents), so this opens a
+    dedicated autocommit connection derived from `db`'s own bind rather than
+    reusing `db`'s (transactional) connection.
+    """
+    padded_start, padded_end = _padded_refresh_window(start, end)
+    bind = db.get_bind()
+    sync_engine = bind.engine if isinstance(bind, Connection) else bind
+    async_engine = AsyncEngine(sync_engine)
+    async with async_engine.execution_options(isolation_level="AUTOCOMMIT").connect() as conn:
+        for view in ("readings_hourly", "readings_daily"):
+            await conn.execute(
+                text(
+                    f"CALL refresh_continuous_aggregate('{view}', "
+                    "CAST(:start AS timestamptz), CAST(:end AS timestamptz))"
+                ),
+                {"start": padded_start, "end": padded_end},
+            )
+
+
+async def _exec_delete(db: AsyncSession, stmt: Delete) -> int:
+    """`db.execute(delete(...))` -> rowcount, typed via the same
+    `cast(CursorResult, ...)` pattern `app.simulator.tick` already uses (a
+    bare `Result[Any]` has no statically-known `.rowcount`)."""
+    result = cast(CursorResult, await db.execute(stmt))
+    return result.rowcount or 0
+
+
+async def perform_reset(
+    db: AsyncSession, *, since: datetime | None, actor: str | None, now: datetime
+) -> dict[str, Any]:
+    """The logical demo reset (Plan 7 Task 4 CONTROLLER DECISION, brief-numbered
+    steps below). Shared by `POST /api/demo/reset` and `python -m app.demo.cli
+    reset` — the only difference between callers is `actor` (a manager's
+    username from the API, `None` for the CLI, mirroring `app.demo.service`'s
+    own actor=None convention for non-HTTP-triggered writes).
+
+    Deletion scope (exact, read before changing):
+      (1) every ACTIVE/RECOVERING `ScenarioRun` is driven to a terminal state
+          NOW (not decayed naturally) — ACTIVE equipment runs go through
+          `abort()` then immediately `complete_recovery()` (untags warp);
+          ACTIVE outage runs go through `abort_outage()` (restores
+          `gateway_online`); a RECOVERING run (equipment or, defensively,
+          outage) is finished via `complete_recovery()` directly. This is a
+          forced stop, not a wait for the curve to actually decay.
+      (2) `since` = the request's explicit value, else the earliest
+          `started_at` among the runs touched in (1), else — when nothing was
+          active/recovering at all — the earliest `started_at` among any
+          `ScenarioRun` (regardless of status) that ENDED in the last 24h
+          (catches "the scenario already auto-recovered/completed on its own
+          before the presenter hit reset"), else (no runs exist at all, ever)
+          `now - 24h`. This last fallback is a deliberately conservative
+          "clean up anything from about today" default, documented here since
+          the brief only pins the *number* (24h), not the derivation when
+          both prior signals are empty.
+      (3) affected branches/equipment = the union of every branch/equipment
+          touched in (1) AND every `ScenarioRun` (any status) whose
+          `started_at` falls in `[since, now]` — this second half matters
+          when an explicit `since` reaches further back than what (1) alone
+          would have found.
+      (4) readings for affected EQUIPMENT's points only (not branch-wide —
+          readings are equipment-scoped via `MonitoringPoint`, and a branch
+          can host healthy equipment untouched by any scenario; deleting the
+          whole branch's readings would nuke that healthy series for no
+          reason) in `[since, now]`, then a targeted CAgg refresh over that
+          same window on an autocommit connection.
+      (5) Findings/Alerts/WorkOrders/NotificationDeliveries/OutboxMessages/
+          MuteRules are deleted BRANCH-WIDE (not scenario-equipment-scoped)
+          for `created_at`/`opened_at` >= `since`, per the brief's explicit
+          controller decision — alerts/work orders carry `branch_id`
+          directly; findings join `monitoring_point -> equipment -> branch`;
+          deliveries/outbox join through their alert's `branch_id`; mute
+          rules join through their equipment's `branch_id`. Branch-wide is
+          intentionally broader than "only scenario-derived rows" — any
+          demo-session clutter in an affected branch during the window is
+          swept, which is the simplest defensible "pristine before the next
+          meeting" semantic per the brief.
+      (6) EVERY `ThresholdConfig` row (defaults AND overrides, for every
+          branch, not just the affected ones) is deleted and
+          `seed_thresholds.seed_defaults` re-run — a deliberate GLOBAL
+          restore (P6 mandate f), not scoped to affected equipment; the brief
+          calls this out explicitly as "the demo-safe semantic."
+      (7) one `AuditLog(action="demo_reset")` row carrying every count below.
+          Audit rows themselves (this one included, and everything the demo
+          session itself wrote) are never deleted — `AuditLog` has no delete
+          code path anywhere in this codebase (append-only, spec §7.5).
+    """
+    # --- (1) drive every active/recovering run to a terminal state now -----
+    touched_runs = await service.active_runs(db)
+    touched_branch_ids: set[int] = set()
+    touched_equipment_ids: set[int] = set()
+    touched_started_ats: list[datetime] = []
+
+    for run in touched_runs:
+        touched_branch_ids.add(run.branch_id)
+        if run.equipment_id is not None:
+            touched_equipment_ids.add(run.equipment_id)
+        touched_started_ats.append(run.started_at)
+
+        if run.status == ScenarioStatus.ACTIVE:
+            if run.equipment_id is None:
+                await service.abort_outage(db, run, now=now)
+            else:
+                await service.abort(db, run, now=now)
+                await service.complete_recovery(db, run, now=now)
+        elif run.status == ScenarioStatus.RECOVERING:
+            if run.equipment_id is None:
+                branch = await db.get(Branch, run.branch_id)
+                if branch is not None:
+                    branch.gateway_online = True
+                    await db.commit()
+            await service.complete_recovery(db, run, now=now)
+
+    # --- (2) determine `since` ----------------------------------------------
+    if since is None:
+        if touched_started_ats:
+            since = min(touched_started_ats)
+        else:
+            recent_stmt = select(func.min(ScenarioRun.started_at)).where(
+                ScenarioRun.ended_at.is_not(None),
+                ScenarioRun.ended_at >= now - _RESET_FALLBACK_WINDOW,
+            )
+            recent_min = (await db.execute(recent_stmt)).scalar_one_or_none()
+            since = recent_min if recent_min is not None else now - _RESET_FALLBACK_WINDOW
+
+    # --- (3) affected branches/equipment ------------------------------------
+    window_stmt = select(ScenarioRun.branch_id, ScenarioRun.equipment_id).where(
+        ScenarioRun.started_at >= since, ScenarioRun.started_at <= now
+    )
+    for branch_id, equipment_id in (await db.execute(window_stmt)).all():
+        touched_branch_ids.add(branch_id)
+        if equipment_id is not None:
+            touched_equipment_ids.add(equipment_id)
+
+    # --- (4) scenario-window readings for affected equipment + CAgg refresh -
+    readings_deleted = 0
+    if touched_equipment_ids:
+        point_ids = [
+            row[0]
+            for row in (
+                await db.execute(
+                    select(MonitoringPoint.id).where(
+                        MonitoringPoint.equipment_id.in_(touched_equipment_ids)
+                    )
+                )
+            ).all()
+        ]
+        if point_ids:
+            readings_deleted = await _exec_delete(
+                db,
+                delete(Reading).where(
+                    Reading.point_id.in_(point_ids), Reading.ts >= since, Reading.ts <= now
+                ),
+            )
+            await db.commit()
+            await _refresh_readings_caggs(db, start=since, end=now)
+
+    # --- (5) derived artifacts, branch-wide, time-windowed ------------------
+    deliveries_deleted = outbox_deleted = work_orders_deleted = 0
+    alerts_deleted = findings_deleted = mute_rules_deleted = 0
+
+    if touched_branch_ids:
+        branch_ids = list(touched_branch_ids)
+        branch_alert_ids = select(Alert.id).where(Alert.branch_id.in_(branch_ids))
+
+        deliveries_deleted = await _exec_delete(
+            db,
+            delete(NotificationDelivery).where(
+                NotificationDelivery.alert_id.in_(branch_alert_ids),
+                NotificationDelivery.created_at >= since,
+            ),
+        )
+
+        outbox_deleted = await _exec_delete(
+            db,
+            delete(OutboxMessage).where(
+                OutboxMessage.alert_id.in_(branch_alert_ids),
+                OutboxMessage.created_at >= since,
+            ),
+        )
+
+        work_orders_deleted = await _exec_delete(
+            db,
+            delete(WorkOrder).where(
+                WorkOrder.branch_id.in_(branch_ids), WorkOrder.created_at >= since
+            ),
+        )
+
+        alerts_deleted = await _exec_delete(
+            db,
+            delete(Alert).where(Alert.branch_id.in_(branch_ids), Alert.opened_at >= since),
+        )
+
+        branch_point_ids = (
+            select(MonitoringPoint.id)
+            .join(Equipment, MonitoringPoint.equipment_id == Equipment.id)
+            .where(Equipment.branch_id.in_(branch_ids))
+        )
+        findings_deleted = await _exec_delete(
+            db,
+            delete(Finding).where(
+                Finding.monitoring_point_id.in_(branch_point_ids),
+                Finding.opened_at >= since,
+            ),
+        )
+
+        branch_equipment_ids = select(Equipment.id).where(Equipment.branch_id.in_(branch_ids))
+        mute_rules_deleted = await _exec_delete(
+            db,
+            delete(MuteRule).where(
+                MuteRule.equipment_id.in_(branch_equipment_ids),
+                MuteRule.created_at >= since,
+            ),
+        )
+
+        await db.commit()
+
+    # --- (6) global §9.2 threshold restore (P6 mandate f) --------------------
+    threshold_overrides_deleted = await _exec_delete(db, delete(ThresholdConfig))
+    await db.commit()
+    threshold_defaults_reset = await seed_thresholds.seed_defaults(db)
+
+    counts: dict[str, Any] = {
+        "since": since,
+        "runs_completed": len(touched_runs),
+        "branches_affected": sorted(touched_branch_ids),
+        "readings_deleted": readings_deleted,
+        "findings_deleted": findings_deleted,
+        "alerts_deleted": alerts_deleted,
+        "work_orders_deleted": work_orders_deleted,
+        "deliveries_deleted": deliveries_deleted,
+        "outbox_deleted": outbox_deleted,
+        "mute_rules_deleted": mute_rules_deleted,
+        "threshold_overrides_deleted": threshold_overrides_deleted,
+        "threshold_defaults_reset": threshold_defaults_reset,
+    }
+
+    # --- (7) audit (this row, and every prior demo-session row, is KEPT) ----
+    db.add(
+        AuditLog(
+            actor=actor, action="demo_reset", entity="demo",
+            details={
+                k: (v.isoformat() if isinstance(v, datetime) else v) for k, v in counts.items()
+            },
+        )
+    )
+    await db.commit()
+
+    return counts
+
+
+@router.post("/reset", response_model=ResetOut, dependencies=[_NATIONAL_ONLY])
+async def reset_demo(
+    body: ResetIn,
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> ResetOut:
+    now = _now()
+    if body.since is not None and body.since > now:
+        raise HTTPException(status_code=422, detail="since_must_not_be_in_future")
+    counts = await perform_reset(db, since=body.since, actor=user.username, now=now)
+    return ResetOut(**counts)

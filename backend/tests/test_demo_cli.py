@@ -1,0 +1,163 @@
+"""Demo CLI smoke tests (Plan 7 Task 4): list / trigger / abort / reset via
+`app.demo.cli.main()`, invoked directly with argv + an injected session
+factory pointed at the test DB (mirrors the pattern every other module's
+`__main__` uses, but testable without a real `SessionLocal`/container swap).
+"""
+
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import select
+
+from app.demo import service
+from app.demo.cli import main
+from app.models.fleet import Branch, BranchSize, BuildingSystem, Equipment, Region
+from app.models.scenario import ScenarioRun, ScenarioStatus
+from app.models.user import Role, User
+
+NOW = datetime(2026, 7, 10, 12, 0, tzinfo=UTC)
+
+
+def session_factory_for(db):
+    @asynccontextmanager
+    async def factory():
+        yield db
+
+    return factory
+
+
+async def make_branch(db, region: Region = Region.CENTER) -> Branch:
+    branch = Branch(name=f"branch-{uuid4()}", region=region, size=BranchSize.SMALL, address="x")
+    db.add(branch)
+    await db.flush()
+    return branch
+
+
+async def make_equipment(
+    db, branch: Branch, system: BuildingSystem = BuildingSystem.HVAC
+) -> Equipment:
+    eq = Equipment(
+        branch_id=branch.id, system=system, kind="compressor", label="מדחס 1", baseline={}
+    )
+    db.add(eq)
+    await db.flush()
+    return eq
+
+
+async def make_national_manager(db, username: str = "cli-manager") -> User:
+    user = User(
+        username=username, password_hash="x", totp_secret="s",
+        role=Role.NATIONAL_MANAGER, display_name="מנהל",
+    )
+    db.add(user)
+    await db.flush()
+    return user
+
+
+@pytest.mark.asyncio
+async def test_cli_list_empty(db, capsys):
+    await db.commit()
+    code = await main(["list"], session_factory=session_factory_for(db))
+    assert code == 0
+    assert "No active" in capsys.readouterr().out
+
+
+@pytest.mark.asyncio
+async def test_cli_trigger_list_and_abort(db, capsys):
+    branch = await make_branch(db)
+    equipment = await make_equipment(db, branch, system=BuildingSystem.HVAC)
+    await make_national_manager(db)
+    await db.commit()
+
+    code = await main(
+        [
+            "trigger", "--storyline", "bearing_wear", "--branch-id", str(branch.id),
+            "--equipment-id", str(equipment.id), "--warp", "500",
+        ],
+        session_factory=session_factory_for(db),
+    )
+    assert code == 0
+    assert "Triggered run" in capsys.readouterr().out
+
+    run = (await db.execute(select(ScenarioRun))).scalars().first()
+    assert run is not None
+    assert run.status == ScenarioStatus.ACTIVE
+    assert run.warp_factor == 500.0
+
+    code = await main(["list"], session_factory=session_factory_for(db))
+    assert code == 0
+    assert "bearing_wear" in capsys.readouterr().out
+
+    code = await main(["abort", str(run.id)], session_factory=session_factory_for(db))
+    assert code == 0
+    await db.refresh(run)
+    assert run.status == ScenarioStatus.RECOVERING
+
+
+@pytest.mark.asyncio
+async def test_cli_trigger_unknown_storyline_exits_nonzero(db, capsys):
+    branch = await make_branch(db)
+    await make_national_manager(db)
+    await db.commit()
+
+    code = await main(
+        ["trigger", "--storyline", "not_a_storyline", "--branch-id", str(branch.id)],
+        session_factory=session_factory_for(db),
+    )
+    assert code != 0
+    assert capsys.readouterr().err
+
+
+@pytest.mark.asyncio
+async def test_cli_trigger_without_national_manager_user_exits_nonzero(db, capsys):
+    branch = await make_branch(db)
+    await db.commit()
+
+    code = await main(
+        ["trigger", "--storyline", "bearing_wear", "--branch-id", str(branch.id)],
+        session_factory=session_factory_for(db),
+    )
+    assert code != 0
+
+
+@pytest.mark.asyncio
+async def test_cli_abort_unknown_run_exits_nonzero(db, capsys):
+    code = await main(["abort", "999999"], session_factory=session_factory_for(db))
+    assert code != 0
+    assert capsys.readouterr().err
+
+
+@pytest.mark.asyncio
+async def test_cli_reset_smoke(db, capsys):
+    branch = await make_branch(db)
+    equipment = await make_equipment(db, branch, system=BuildingSystem.HVAC)
+    await make_national_manager(db)
+    await db.commit()
+
+    await main(
+        [
+            "trigger", "--storyline", "bearing_wear", "--branch-id", str(branch.id),
+            "--equipment-id", str(equipment.id),
+        ],
+        session_factory=session_factory_for(db),
+    )
+    capsys.readouterr()
+
+    code = await main(["reset"], session_factory=session_factory_for(db))
+    assert code == 0
+    assert "Reset complete" in capsys.readouterr().out
+
+    assert await service.active_runs(db) == []
+
+
+@pytest.mark.asyncio
+async def test_cli_reset_with_explicit_since(db, capsys):
+    await db.commit()
+    code = await main(
+        ["reset", "--since", "2026-07-01T00:00:00+00:00"],
+        session_factory=session_factory_for(db),
+    )
+    assert code == 0
+    assert "2026-07-01" in capsys.readouterr().out

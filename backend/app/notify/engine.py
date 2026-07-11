@@ -385,11 +385,19 @@ async def notify_new_alerts(db: AsyncSession, *, now: datetime) -> NotifyOutcome
     return outcome
 
 
-async def release_quiet_hours(db: AsyncSession, *, now: datetime) -> int:
+async def release_quiet_hours(db: AsyncSession, *, now: datetime, force: bool = False) -> int:
     """Flip `queued_quiet_hours` deliveries once `now` is outside quiet hours.
 
     -> `status='pending'` (Task 7's transports pick these up). Returns the
     count released; a no-op (returns 0) while still inside quiet hours.
+
+    `force` (Plan 7 Task 4, demo panel "שחרר תור התראות" button): bypasses
+    the `in_quiet_hours(now)` guard entirely so a presenter can release the
+    queue on demand regardless of the actual wall-clock — a demo running at
+    2pm still needs to show what an evening quiet-hours release looks like.
+    Every other rule below (alert-closed-before-release -> `'stale'`, only
+    `queued_quiet_hours` rows touched) applies identically whether the call
+    is clock-driven or forced; only the entry guard differs.
 
     Plan 6 Task 5 simplification: since `_dispatch` now routes `email` on
     warning/info straight to `'digest_pending'` (never `'queued_quiet_hours'`,
@@ -409,7 +417,7 @@ async def release_quiet_hours(db: AsyncSession, *, now: datetime) -> int:
     alerts' rows release normally. `'stale'` rows are terminal (like
     `'delivered'`/`'muted'`) and are not picked up by any later pass.
     """
-    if in_quiet_hours(now):
+    if not force and in_quiet_hours(now):
         return 0
 
     stmt = (
