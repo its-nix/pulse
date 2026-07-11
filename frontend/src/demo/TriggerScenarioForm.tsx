@@ -1,8 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { ApiError, apiFetch } from "../api/client";
-import type { BranchListItem, BranchPoint, DemoRun } from "../api/types";
+import type { BranchListItem, BranchPoint, DemoRun, DemoStorylineCatalogEntry } from "../api/types";
 import { demoErrorMessage } from "./errorMessages";
-import { TRIGGERABLE_STORYLINES } from "./storylines";
 
 const WARP_PRESETS = [500, 2016, 5000] as const;
 const DEFAULT_WARP = 2016;
@@ -20,14 +19,23 @@ interface EquipmentOption {
 
 interface TriggerScenarioFormProps {
   branches: BranchListItem[];
+  /** The storyline catalog fetched from `GET /api/demo/storylines` (Plan 8 Task 6) — the
+   * `gateway_outage` entry is filtered out below, it has its own dedicated section
+   * (`OutagePanel.tsx`), same as the old hand-kept `storylines.ts` excluded it via
+   * `Exclude<DemoStorylineKey, "gateway_outage">`. */
+  storylines: DemoStorylineCatalogEntry[];
   /** Called with the newly created run after a successful trigger, so the parent can refresh. */
   onTriggered: (run: DemoRun) => void;
 }
 
 /** Section 1 of the demo panel (Plan 7 Task 5 brief): storyline + branch + equipment + warp
  * factor, "הפעל תרחיש" -> `POST /api/demo/scenarios`. */
-export default function TriggerScenarioForm({ branches, onTriggered }: TriggerScenarioFormProps) {
-  const [storylineKey, setStorylineKey] = useState(TRIGGERABLE_STORYLINES[0].key);
+export default function TriggerScenarioForm({ branches, storylines, onTriggered }: TriggerScenarioFormProps) {
+  const triggerableStorylines = useMemo(
+    () => storylines.filter((s) => !s.is_outage),
+    [storylines],
+  );
+  const [storylineKey, setStorylineKey] = useState<string>("");
   const [branchId, setBranchId] = useState<number | "">("");
   const [points, setPoints] = useState<BranchPoint[] | null>(null);
   const [equipmentLabel, setEquipmentLabel] = useState("");
@@ -36,7 +44,14 @@ export default function TriggerScenarioForm({ branches, onTriggered }: TriggerSc
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const storyline = TRIGGERABLE_STORYLINES.find((s) => s.key === storylineKey) ?? TRIGGERABLE_STORYLINES[0];
+  const storyline = triggerableStorylines.find((s) => s.key === storylineKey) ?? null;
+
+  // Default to the first storyline once the catalog arrives (fetched asynchronously in the parent).
+  useEffect(() => {
+    if (storylineKey === "" && triggerableStorylines.length > 0) {
+      setStorylineKey(triggerableStorylines[0].key);
+    }
+  }, [triggerableStorylines, storylineKey]);
 
   // Default to the first branch once the list arrives (branches load asynchronously in the parent).
   useEffect(() => {
@@ -66,7 +81,7 @@ export default function TriggerScenarioForm({ branches, onTriggered }: TriggerSc
   // points list has one row per monitored parameter, so one piece of equipment with several
   // parameters — e.g. a comms room's temp+humidity — would otherwise appear more than once).
   const equipmentOptions = useMemo<EquipmentOption[]>(() => {
-    if (!points) return [];
+    if (!points || !storyline) return [];
     const seen = new Map<string, EquipmentOption>();
     for (const p of points) {
       if (p.system !== storyline.system) continue;
@@ -75,7 +90,7 @@ export default function TriggerScenarioForm({ branches, onTriggered }: TriggerSc
       }
     }
     return [...seen.values()];
-  }, [points, storyline.system]);
+  }, [points, storyline]);
 
   // Reset the chosen equipment whenever the candidate list changes (branch or storyline switch).
   useEffect(() => {
@@ -86,6 +101,10 @@ export default function TriggerScenarioForm({ branches, onTriggered }: TriggerSc
     e.preventDefault();
     setError(null);
 
+    if (storylineKey === "") {
+      setError("יש לבחור תרחיש");
+      return;
+    }
     if (branchId === "") {
       setError("יש לבחור סניף");
       return;
@@ -133,10 +152,11 @@ export default function TriggerScenarioForm({ branches, onTriggered }: TriggerSc
           <span className="font-medium text-slate-700">תרחיש</span>
           <select
             value={storylineKey}
-            onChange={(e) => setStorylineKey(e.target.value as typeof storylineKey)}
+            onChange={(e) => setStorylineKey(e.target.value)}
             className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
           >
-            {TRIGGERABLE_STORYLINES.map((s) => (
+            {triggerableStorylines.length === 0 && <option value="">טוען תרחישים...</option>}
+            {triggerableStorylines.map((s) => (
               <option key={s.key} value={s.key}>
                 {s.name_he}
               </option>

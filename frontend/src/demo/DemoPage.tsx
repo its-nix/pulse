@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { apiFetch } from "../api/client";
-import type { BranchListItem, DemoState } from "../api/types";
+import type { BranchListItem, DemoState, DemoStorylineCatalogEntry } from "../api/types";
 import { useAuth } from "../auth/AuthContext";
 import ActiveRunsList from "./ActiveRunsList";
 import NotificationTools from "./NotificationTools";
@@ -30,6 +30,7 @@ function DemoDenied() {
 function DemoPageContent() {
   const [state, setState] = useState<DemoState | null>(null);
   const [branches, setBranches] = useState<BranchListItem[]>([]);
+  const [storylines, setStorylines] = useState<DemoStorylineCatalogEntry[]>([]);
   const [error, setError] = useState(false);
 
   // Guards the 5s poll against an out-of-order response landing after a newer one (or after
@@ -72,6 +73,23 @@ function DemoPageContent() {
     };
   }, []);
 
+  // Storyline catalog for the trigger form's select — loaded once, not part of the poll. Backend-
+  // served (Plan 8 Task 6; Plan 7 final-review mandate 4) instead of the previous hand-kept
+  // `demo/storylines.ts` duplicate, so it can never drift from `app.demo.storylines.STORYLINES`.
+  useEffect(() => {
+    let cancelled = false;
+    apiFetch<DemoStorylineCatalogEntry[]>("/api/demo/storylines")
+      .then((result) => {
+        if (!cancelled) setStorylines(result);
+      })
+      .catch(() => {
+        /* select just stays "loading" — same convention as the branches fetch above */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   return (
     <div className="space-y-6">
       <div>
@@ -81,7 +99,7 @@ function DemoPageContent() {
 
       {error && <p className="text-xs text-orange-500">שגיאת רענון</p>}
 
-      <TriggerScenarioForm branches={branches} onTriggered={refresh} />
+      <TriggerScenarioForm branches={branches} storylines={storylines} onTriggered={refresh} />
       <ActiveRunsList runs={state?.runs ?? []} onChanged={refresh} />
       <OutagePanel branches={branches} outageBranches={state?.outage_branches ?? []} onChanged={refresh} />
       <NotificationTools quietHoursActive={state?.quiet_hours_active ?? false} />

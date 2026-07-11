@@ -122,6 +122,31 @@ async def test_seed_assignees_link_technician_users(db):
 
 
 @pytest.mark.asyncio
+async def test_seed_technician_display_name_matches_linked_assignee_name(db):
+    """Plan 7 final-review Concern #3 ("technician display-label mismatch"): `moshe.tech`'s
+    header display used to read "משה — טכנאי חשמל" (electrician) while his linked `Assignee`
+    row (and every work-plan card built from it) correctly showed "משה — טכנאי פנימי (צפון)"
+    — cosmetic, but a real user-facing inconsistency for the same person. `rami.tech` carried
+    the identical pattern ("רמי — טכנאי מיזוג" vs. "רמי — טכנאי פנימי (מרכז)"), just never
+    exercised live in the smoke that first surfaced this. Every technician `User.display_name`
+    must now match their linked `Assignee.name` verbatim, for both seeded technicians.
+    """
+    await seed(db)
+    await seed_assignees(db)
+
+    technicians = (
+        await db.execute(select(User).where(User.role == Role.TECHNICIAN))
+    ).scalars().all()
+    assert len(technicians) == 2  # sanity: this test must actually cover both
+
+    for tech in technicians:
+        assignee = (
+            await db.execute(select(Assignee).where(Assignee.user_id == tech.id))
+        ).scalar_one()
+        assert tech.display_name == assignee.name
+
+
+@pytest.mark.asyncio
 async def test_seed_assignees_requires_no_dangling_user_ids(db):
     # contractor rows carry no linked_username -> user_id stays None
     await seed(db)

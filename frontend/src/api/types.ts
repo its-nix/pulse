@@ -444,6 +444,19 @@ export interface DemoState {
   digest_schedules: { daily: string; weekly: string };
 }
 
+/**
+ * `GET /api/demo/storylines` — the backend-served storyline catalog (Plan 8 Task 6; Plan 7
+ * final-review mandate 4). `system` is `null` only for `gateway_outage` (`is_outage: true`) —
+ * that entry has no curve/parameter, it's a branch-level outage handled by its own panel
+ * section, see `OutagePanel.tsx`.
+ */
+export interface DemoStorylineCatalogEntry {
+  key: DemoStorylineKey;
+  name_he: string;
+  system: string | null;
+  is_outage: boolean;
+}
+
 /** `POST /api/demo/digest/daily` / `/weekly`. */
 export interface DemoDigestResult {
   sent: number;

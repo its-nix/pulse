@@ -143,6 +143,13 @@ class StateOut(BaseModel):
     digest_schedules: dict[str, str]
 
 
+class StorylineCatalogOut(BaseModel):
+    key: str
+    name_he: str
+    system: str | None
+    is_outage: bool
+
+
 class ScenarioCreateIn(BaseModel):
     storyline: str
     branch_id: int
@@ -311,6 +318,32 @@ async def get_state(db: Annotated[AsyncSession, Depends(get_db)]) -> StateOut:
         outage_branches=outage_branches,
         digest_schedules=_digest_schedules(),
     )
+
+
+# --- GET /api/demo/storylines ---------------------------------------------------
+
+
+@router.get(
+    "/storylines", response_model=list[StorylineCatalogOut], dependencies=[_NATIONAL_ONLY]
+)
+async def get_storylines() -> list[StorylineCatalogOut]:
+    """The scenario storyline catalog (`app.demo.storylines.STORYLINES`) — single source of
+    truth for the trigger form's storyline select. Replaces the frontend's hand-kept
+    `demo/storylines.ts` duplicate the Plan 7 final review flagged as a drift risk (mandate 4:
+    "before any storyline edit lands"). Returns all 7 storylines, including `gateway_outage`
+    (`system=null`, `is_outage=true`) — the frontend filters that one out client-side for the
+    trigger form (it has its own dedicated outage section, see `OutagePanel.tsx`), the same
+    exclusion `storylines.ts` used to apply via `Exclude<DemoStorylineKey, "gateway_outage">`.
+    """
+    return [
+        StorylineCatalogOut(
+            key=s.key,
+            name_he=s.name_he,
+            system=s.system.value if s.system is not None else None,
+            is_outage=s.is_outage,
+        )
+        for s in STORYLINES.values()
+    ]
 
 
 # --- POST /api/demo/scenarios (+ /{id}/abort) -----------------------------------

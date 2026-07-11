@@ -30,9 +30,9 @@ DEMO_USERS: list[dict] = [
     {"username": "noa.jerusalem", "role": Role.REGIONAL_MANAGER, "region": Region.JERUSALEM.value,
      "display_name": "נועה — מנהלת אזור ירושלים"},
     {"username": "rami.tech", "role": Role.TECHNICIAN, "region": Region.CENTER.value,
-     "display_name": "רמי — טכנאי מיזוג"},
+     "display_name": "רמי — טכנאי פנימי (מרכז)"},
     {"username": "moshe.tech", "role": Role.TECHNICIAN, "region": Region.NORTH.value,
-     "display_name": "משה — טכנאי חשמל"},
+     "display_name": "משה — טכנאי פנימי (צפון)"},
     {"username": "galit.exec", "role": Role.EXECUTIVE, "region": None,
      "display_name": "גלית — הנהלה"},
 ]

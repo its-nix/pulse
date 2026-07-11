@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type { BranchListItem, BranchPoint, DemoState } from "../api/types";
+import type { BranchListItem, BranchPoint, DemoState, DemoStorylineCatalogEntry } from "../api/types";
 import DemoPage from "./DemoPage";
 
 const apiFetchMock = vi.hoisted(() => vi.fn());
@@ -63,9 +63,26 @@ function makeState(overrides: Partial<DemoState> = {}): DemoState {
   };
 }
 
+/** Default `GET /api/demo/storylines` catalog — mirrors `backend/app/demo/storylines.py`'s
+ * `STORYLINES` (Plan 8 Task 6: the frontend no longer hand-keeps this list, see
+ * `TriggerScenarioForm.tsx`). `bearing_wear` first, matching the old static list's ordering so
+ * every pre-existing test that relies on the default-selected storyline still passes unchanged. */
+function makeStorylines(): DemoStorylineCatalogEntry[] {
+  return [
+    { key: "bearing_wear", name_he: "שחיקת מיסב מדחס", system: "hvac", is_outage: false },
+    { key: "phase_overload", name_he: "עומס יתר ואי-איזון פאזות", system: "electrical", is_outage: false },
+    { key: "ups_aging", name_he: "הזדקנות סוללות UPS", system: "ups", is_outage: false },
+    { key: "comms_cooling", name_he: "כשל קירור חדר תקשורת", system: "environment", is_outage: false },
+    { key: "panel_overheat", name_he: "התחממות לוח חשמל", system: "electrical", is_outage: false },
+    { key: "hvac_waste", name_he: "בזבוז מיזוג בשעות לא פעילות", system: "hvac", is_outage: false },
+    { key: "gateway_outage", name_he: "נפילת תקשורת סניף", system: null, is_outage: true },
+  ];
+}
+
 interface ApiStub {
   branches?: BranchListItem[];
   points?: Record<number, BranchPoint[]>;
+  storylines?: DemoStorylineCatalogEntry[];
   /** Successive responses to `GET /api/demo/state`; the last entry repeats once exhausted. */
   stateQueue?: DemoState[];
   post?: Record<string, unknown | ((body: unknown) => unknown) | ApiError>;
@@ -76,6 +93,9 @@ function mockApi(stub: ApiStub) {
   apiFetchMock.mockImplementation((path: string, init?: RequestInit) => {
     if (path === "/api/branches" && (!init || !init.method)) {
       return Promise.resolve(stub.branches ?? makeBranches());
+    }
+    if (path === "/api/demo/storylines" && (!init || !init.method)) {
+      return Promise.resolve(stub.storylines ?? makeStorylines());
     }
     const pointsMatch = path.match(/^\/api\/branches\/(\d+)\/points$/);
     if (pointsMatch) {
@@ -139,6 +159,26 @@ test("a national manager sees all five panel sections", async () => {
   expect(screen.getByRole("heading", { name: "ניתוק תקשורת סניף" })).toBeInTheDocument();
   expect(screen.getByRole("heading", { name: "כלי התראות" })).toBeInTheDocument();
   expect(screen.getByRole("heading", { name: "איפוס להדגמה" })).toBeInTheDocument();
+});
+
+test("trigger form's storyline select renders options fetched from GET /api/demo/storylines, excluding gateway_outage", async () => {
+  mockApi({
+    storylines: [
+      { key: "bearing_wear", name_he: "שחיקת מיסב מדחס", system: "hvac", is_outage: false },
+      { key: "hvac_waste", name_he: "בזבוז מיזוג בשעות לא פעילות", system: "hvac", is_outage: false },
+      { key: "gateway_outage", name_he: "נפילת תקשורת סניף", system: null, is_outage: true },
+    ],
+  });
+  renderPage();
+  await screen.findByRole("heading", { name: "הפעלת תרחיש" });
+  await flush();
+
+  const storylineSelect = screen.getByLabelText("תרחיש") as HTMLSelectElement;
+  const optionLabels = [...storylineSelect.options].map((o) => o.textContent);
+  // gateway_outage (is_outage: true) is excluded client-side — it has its own dedicated
+  // OutagePanel section, same exclusion the old hand-kept storylines.ts used to apply.
+  expect(optionLabels).toEqual(["שחיקת מיסב מדחס", "בזבוז מיזוג בשעות לא פעילות"]);
+  expect(storylineSelect.value).toBe("bearing_wear");
 });
 
 // --- trigger form ------------------------------------------------------------------------------

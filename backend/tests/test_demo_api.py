@@ -105,6 +105,7 @@ async def test_demo_routes_forbidden_for_non_national(client, db, role, region):
     assert (await client.post("/api/demo/digest/weekly")).status_code == 403
     assert (await client.post("/api/demo/release-quiet-hours")).status_code == 403
     assert (await client.post("/api/demo/reset", json={})).status_code == 403
+    assert (await client.get("/api/demo/storylines")).status_code == 403
 
 
 # --- GET /api/demo/state -------------------------------------------------------
@@ -186,6 +187,55 @@ async def test_state_quiet_hours_flag_reflects_wall_clock(client, db):
     await login_as(client, db, Role.NATIONAL_MANAGER, username="national")
     resp = await client.get("/api/demo/state")
     assert isinstance(resp.json()["quiet_hours_active"], bool)
+
+
+# --- GET /api/demo/storylines ---------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_get_storylines_forbidden_for_anonymous(client):
+    assert (await client.get("/api/demo/storylines")).status_code == 401
+
+
+@pytest.mark.parametrize("role,region", NON_NATIONAL_ROLES)
+@pytest.mark.asyncio
+async def test_get_storylines_forbidden_for_non_national(client, db, role, region):
+    await login_as(client, db, role, region=region, username=f"story-{role.value}")
+    assert (await client.get("/api/demo/storylines")).status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_get_storylines_returns_full_catalog_for_national(client, db):
+    """The single source of truth `demo/storylines.ts` (Plan 7 final-review mandate 4) reads
+    from — all 7 storylines (spec §10), keyed by `STORYLINES`, including `gateway_outage`."""
+    await login_as(client, db, Role.NATIONAL_MANAGER, username="national")
+    resp = await client.get("/api/demo/storylines")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert len(body) == 7
+    by_key = {s["key"]: s for s in body}
+    assert set(by_key) == {
+        "bearing_wear", "phase_overload", "ups_aging", "comms_cooling",
+        "panel_overheat", "hvac_waste", "gateway_outage",
+    }
+
+    outage = by_key["gateway_outage"]
+    assert outage["is_outage"] is True
+    assert outage["system"] is None
+    assert outage["name_he"] == "נפילת תקשורת סניף"
+
+    bearing = by_key["bearing_wear"]
+    assert bearing["is_outage"] is False
+    assert bearing["system"] == "hvac"
+    assert bearing["name_he"] == "שחיקת מיסב מדחס"
+
+    # Every non-outage entry carries a non-null system string; is_outage is False everywhere
+    # except gateway_outage.
+    for key, entry in by_key.items():
+        if key == "gateway_outage":
+            continue
+        assert entry["is_outage"] is False
+        assert isinstance(entry["system"], str)
 
 
 # --- POST /api/demo/scenarios --------------------------------------------------
