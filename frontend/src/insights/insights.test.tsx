@@ -42,6 +42,7 @@ function makeInsight(overrides: Partial<Insight> = {}): Insight {
     branch_id: null,
     branch_name: null,
     linked_work_order_id: null,
+    linked_branch_id: null,
     generated_at: "2026-07-10T20:00:00Z",
     ...overrides,
   };
@@ -327,6 +328,21 @@ test("fleet-wide card: successful convert links to the branch resolved from the 
   within(dialog).getByText("המר").click();
   await flush();
 
+  const link = within(card).getByText("לתוכנית העבודה") as HTMLAnchorElement;
+  expect(link.getAttribute("href")).toBe("/branch?id=5");
+});
+
+test("reload survival: a fleet-wide card already linked from a prior session (no in-session convert) links via linked_branch_id", async () => {
+  mockApi({
+    cards: [
+      makeInsight({ id: 1, branch_id: null, linked_work_order_id: 999, linked_branch_id: 5 }),
+    ],
+  });
+  renderPage();
+  await flush();
+
+  const card = screen.getByTestId("insight-card-1");
+  expect(within(card).getByText(/הומר לעבודה/)).toBeInTheDocument();
   const link = within(card).getByText("לתוכנית העבודה") as HTMLAnchorElement;
   expect(link.getAttribute("href")).toBe("/branch?id=5");
 });

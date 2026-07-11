@@ -318,6 +318,11 @@ export interface Insight {
   branch_id: number | null;
   branch_name: string | null;
   linked_work_order_id: number | null;
+  /** Branch the linked work order landed in (Task 6a fold-in) — `NULL` when
+   * `linked_work_order_id` is `NULL`, otherwise the durable (survives-reload) source for a
+   * fleet-wide card's (`branch_id === null`) work-plan link. Resolved backend-side via a LEFT
+   * JOIN to `WorkOrder` (`backend/app/api/insights.py`'s `_card_out`/`_scoped_insight`). */
+  linked_branch_id: number | null;
   generated_at: string;
 }
 

@@ -16,11 +16,13 @@ interface InsightCardViewProps {
   insight: Insight;
   branches: BranchListItem[] | null;
   canManage: boolean;
-  /** The target branch id from a successful conversion THIS session, keyed by insight id — a
-   * fleet-wide card's own `branch_id` stays `null` forever (see `app.models.insight`
-   * docstring), so the work-plan link for a just-converted fleet-wide card can only be known
-   * from the convert response, not re-derived from the card on a later page load. See
-   * `InsightsPage`'s doc comment for the full rationale (documented deviation for Task 6). */
+  /** Optimistic fallback for the instant right after a THIS-session conversion, before the
+   * convert response's `insight.linked_branch_id` has propagated through `InsightsPage`'s
+   * state update — a fleet-wide card's own `branch_id` stays `null` forever (see
+   * `app.models.insight` docstring). The durable, reload-surviving source is
+   * `insight.linked_branch_id` (Task 6a fold-in, `linkBranchId` below); this prop only matters
+   * for the render frame(s) between POST resolution and the parent re-render. See
+   * `InsightsPage`'s doc comment for the full rationale. */
   resolvedBranchId?: number;
   onConverted: (insight: Insight, workOrderBranchId: number) => void;
   onDismissed: (insightId: number) => void;
@@ -41,7 +43,10 @@ export default function InsightCardView({
   const [conflictLinked, setConflictLinked] = useState(false);
 
   const isLinked = insight.linked_work_order_id !== null || conflictLinked;
-  const linkBranchId = insight.branch_id ?? resolvedBranchId;
+  // branch_id: branch-scoped card's own branch. linked_branch_id: durable, reload-surviving
+  // source for a fleet-wide card (Task 6a fold-in — see the `Insight` type doc comment).
+  // resolvedBranchId: in-session optimistic fallback only (see prop doc comment above).
+  const linkBranchId = insight.branch_id ?? insight.linked_branch_id ?? resolvedBranchId;
 
   async function handleConvert(body: InsightConvertRequest) {
     setBusy(true);
