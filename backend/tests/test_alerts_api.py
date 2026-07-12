@@ -339,6 +339,23 @@ async def test_ack_forbidden_for_executive(client, db):
 
 
 @pytest.mark.asyncio
+async def test_ack_forbidden_for_technician(client, db):
+    """Least-privilege: ack stops the 2h escalation-to-national safety net
+    (a management decision), so a technician — whose job is updating their
+    assigned work orders via PATCH /api/work-orders/{id}, not the alerts
+    board — gets 403 here, same as executive."""
+    branch = await make_branch(db)
+    eq = await make_equipment(db, branch)
+    alert = await make_alert(db, branch, eq)
+    await db.commit()
+
+    await login_as(client, db, Role.TECHNICIAN, region="מרכז", username="tech")
+    resp = await client.post(f"/api/alerts/{alert.id}/ack")
+    assert resp.status_code == 403
+    assert alert.acknowledged_at is None
+
+
+@pytest.mark.asyncio
 async def test_ack_allowed_for_national_and_regional(client, db):
     branch = await make_branch(db)
     eq = await make_equipment(db, branch)
@@ -503,6 +520,36 @@ async def test_mute_and_unmute_forbidden_for_executive(client, db):
     assert resp_unmute.status_code == 403
 
     # the seeded mute is untouched by the rejected executive unmute attempt
+    state = await client.get(f"/api/equipment/{eq.id}/mute")
+    assert state.json()["muted"] is True
+
+
+@pytest.mark.asyncio
+async def test_mute_and_unmute_forbidden_for_technician(client, db):
+    """Least-privilege: muting silences an equipment's alerts for up to 7
+    days (§6.2, a management decision), so a technician gets 403 here too —
+    not just executive."""
+    branch = await make_branch(db)
+    eq = await make_equipment(db, branch)
+    await db.commit()
+
+    # seed an active mute as national manager, then confirm technician can't touch it
+    await login_as(client, db, Role.NATIONAL_MANAGER, username="national")
+    seeded = await client.post(
+        f"/api/equipment/{eq.id}/mute", json={"days": 3, "reason": "תחזוקה"}
+    )
+    assert seeded.status_code == 200
+
+    await login_as(client, db, Role.TECHNICIAN, region="מרכז", username="tech")
+    resp = await client.post(
+        f"/api/equipment/{eq.id}/mute", json={"days": 3, "reason": "x"}
+    )
+    assert resp.status_code == 403
+
+    resp_unmute = await client.post(f"/api/equipment/{eq.id}/unmute")
+    assert resp_unmute.status_code == 403
+
+    # the seeded mute is untouched by the rejected technician unmute attempt
     state = await client.get(f"/api/equipment/{eq.id}/mute")
     assert state.json()["muted"] is True
 

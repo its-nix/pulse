@@ -5,13 +5,20 @@ Region scoping mirrors `branch_detail.py`/`branches.py`: a single query with
 a region predicate, identical 404 for a missing id and an out-of-scope one
 (no information leak about which reason applies).
 
-Role guard (spec §7 item 4: executive is view-only): every *mutating*
+Role guard (least-privilege, management-only mutations): every *mutating*
 endpoint here (`ack`, `mute`, `unmute`) carries
-`dependencies=[require_roles(*_NOT_EXECUTIVE)]`, the same
-`require_roles`/403 mechanism `GET /api/outbox` uses to restrict itself to
-national managers. GET endpoints (`list_alerts`, `alerts_badge`,
+`dependencies=[require_roles(*_MANAGER_ROLES)]` (national/regional manager
+only), the same `require_roles`/403 mechanism `GET /api/outbox` uses to
+restrict itself to national managers. Executive is view-only (spec §7 item
+4) and technician is excluded too: `ack` sets `acknowledged_at`, which stops
+the 2h escalation-to-national safety net (see `notify/engine.py`
+`escalate_overdue`), and `mute` silences an equipment's alerts for up to 7
+days (§6.2, visible to all, audited) — both management decisions. A
+technician's actual workflow is updating their assigned work orders
+(start/done/execution notes) via `PATCH /api/work-orders/{id}`, a separate,
+unaffected endpoint. GET endpoints (`list_alerts`, `alerts_badge`,
 `get_mute_state`) stay open to every authenticated role, including
-executive.
+executive and technician.
 
 Mute-state shape (documented choice for Task 8's UI, per the brief's "pick
 the lightest" call): rather than embedding mute info into every alerts-list
@@ -227,13 +234,13 @@ async def _scoped_alert(db: AsyncSession, alert_id: int, user: User) -> tuple[Al
     return alert, branch_name, equipment_label, system.value
 
 
-_NOT_EXECUTIVE = (Role.NATIONAL_MANAGER, Role.REGIONAL_MANAGER, Role.TECHNICIAN)
+_MANAGER_ROLES = (Role.NATIONAL_MANAGER, Role.REGIONAL_MANAGER)
 
 
 @router.post(
     "/alerts/{alert_id}/ack",
     response_model=AlertOut,
-    dependencies=[require_roles(*_NOT_EXECUTIVE)],
+    dependencies=[require_roles(*_MANAGER_ROLES)],
 )
 async def ack_alert(
     alert_id: int,
@@ -328,7 +335,7 @@ async def get_mute_state(
 @router.post(
     "/equipment/{equipment_id}/mute",
     response_model=MuteStateOut,
-    dependencies=[require_roles(*_NOT_EXECUTIVE)],
+    dependencies=[require_roles(*_MANAGER_ROLES)],
 )
 async def mute_equipment(
     equipment_id: int,
@@ -367,7 +374,7 @@ async def mute_equipment(
 @router.post(
     "/equipment/{equipment_id}/unmute",
     response_model=MuteStateOut,
-    dependencies=[require_roles(*_NOT_EXECUTIVE)],
+    dependencies=[require_roles(*_MANAGER_ROLES)],
 )
 async def unmute_equipment(
     equipment_id: int,
