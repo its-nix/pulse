@@ -95,18 +95,26 @@ present.
 
 **Current vs. planned (stated honestly):**
 - TOTP's ±1-step validity window means a code is technically valid for ~90
-  seconds and is not yet marked "used" server-side, so a captured code could
-  in principle be replayed within that window. A used-code guard is planned
-  hardening (Plan 9 Task 2) and is called out here rather than implied to
-  already exist.
+  seconds; a captured code cannot be replayed within that window, though —
+  `User.last_totp_step` (migration `5f2b24b521d1`) records the last
+  timestep each user has consumed, and `login()` rejects a code whose
+  matched step is `<=` that high-water mark even though it's still
+  cryptographically in-window (Plan 9 Task 2c, `app/services/auth.py`). The
+  check-and-bump is done under `SELECT ... FOR UPDATE` on the user row
+  (task-2 re-review HIGH finding fix) so two concurrent logins presenting
+  the same code can't both race past a stale in-memory read of
+  `last_totp_step` — the loser blocks, re-reads the updated value, and is
+  rejected.
 - v0.1 has no self-service password-change flow (accounts are provisioned by
   seeding), so there is currently no "invalidate other sessions on password
   change" behavior to describe — there is nothing to invalidate against yet.
   Sessions can be revoked today via logout, and expire on their own after
   the TTL regardless.
-- Expired sessions are rejected correctly at every read today, but old rows
-  are not yet purged from the table by a background job (a routine cleanup
-  job, not a security gap) — planned for Plan 9 Task 2.
+- Expired sessions are rejected correctly at every read today; old rows are
+  also purged from the table by a periodic background job
+  (`purge_expired_sessions`, Plan 9 Task 2d, wired into `app/main.py`'s
+  startup) so the table doesn't grow unbounded — pure housekeeping, revocation
+  and expiry are already enforced at read time regardless of purge cadence.
 
 ## 4. Authorization
 
@@ -150,11 +158,28 @@ rather than silently left implicit.
 
 `AuditLog` (`app/models/audit.py`) is an append-only table: the model
 exposes no update or delete path anywhere in the codebase, only `INSERT` —
-"append-only" today is an application-level discipline (every write goes
-through `db.add(AuditLog(...))`, never an `UPDATE`/`DELETE` against the
-table), not yet a database-level guarantee. A Postgres rule/trigger that
-rejects `UPDATE`/`DELETE` on `audit_log` outright (defense in depth beyond
-"the app just doesn't do it") is planned hardening (Plan 9 Task 2).
+"append-only" as an application-level discipline (every write goes through
+`db.add(AuditLog(...))`, never an `UPDATE`/`DELETE` against the table) is
+now also backed by a database-level guarantee (Plan 9 Task 2b, migration
+`b5e05cb2c761`): a `BEFORE UPDATE OR DELETE ... FOR EACH ROW` trigger plus a
+`BEFORE TRUNCATE ... FOR EACH STATEMENT` trigger, both RAISing, so direct
+SQL tampering (a bad manual query, a future bug, a compromised DB
+credential) fails loudly instead of silently. The two-trigger split exists
+because Postgres never fires a row-level trigger for `TRUNCATE` — only an
+explicitly-registered statement-level trigger for that event catches it;
+the first version of this migration only had the row-level trigger, which
+the task-2 re-review caught as a live gap (`TRUNCATE audit_log;` bypassed
+it entirely). `INSERT` and `SELECT` are untouched.
+
+**Residual risk, stated honestly:** the app connects as `pdm`, the table's
+*owner*. An owner can always run `ALTER TABLE audit_log DISABLE TRIGGER
+ALL;` before tampering, and no trigger can stop that — a compromised `pdm`
+credential that knows to disable triggers first still wins. These triggers
+raise the bar against the common cases (accidental UPDATE/DELETE/TRUNCATE,
+a naive tamper attempt that doesn't think to disable triggers) but don't
+fully close the same-role-compromise threat model. Full closure needs a
+separate, non-owner application role granted only `INSERT`/`SELECT` on
+`audit_log` — a larger change, tracked as follow-up, not yet done.
 
 Actions actually written to the audit log today, as implemented:
 

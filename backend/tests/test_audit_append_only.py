@@ -55,3 +55,32 @@ async def test_direct_delete_raises(db):
         await db.execute(select(AuditLog).where(AuditLog.action == "probe2"))
     ).scalar_one()
     assert row.action == "probe2"
+
+
+@pytest.mark.asyncio
+async def test_direct_truncate_raises(db):
+    """Regression for the task-2 re-review HIGH finding
+    (`.superpowers/sdd/task-2-rereview.md`): row-level `BEFORE UPDATE OR
+    DELETE ... FOR EACH ROW` triggers (covered by the two tests above) do
+    NOT fire for `TRUNCATE` — Postgres only fires a `TRUNCATE` on an
+    explicitly-registered `FOR EACH STATEMENT` trigger for that event.
+    Migration `b5e05cb2c761` now also installs
+    `audit_log_no_truncate BEFORE TRUNCATE ... FOR EACH STATEMENT`, so a
+    direct `TRUNCATE audit_log` (the exact bypass the compromised-credential
+    threat model in the migration's docstring calls out — the app's `pdm`
+    role owns the table, and an owner's row-level triggers don't block
+    TRUNCATE) must now also raise.
+    """
+    db.add(AuditLog(actor="tester", action="probe3", details={}))
+    await db.commit()
+
+    with pytest.raises(DBAPIError, match="append-only"):
+        await db.execute(text("TRUNCATE audit_log"))
+        await db.commit()
+    await db.rollback()
+
+    # row survives the blocked TRUNCATE
+    row = (
+        await db.execute(select(AuditLog).where(AuditLog.action == "probe3"))
+    ).scalar_one()
+    assert row.action == "probe3"

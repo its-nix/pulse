@@ -37,11 +37,26 @@ async def db(db_url: str) -> AsyncIterator[AsyncSession]:
     async with engine.begin() as conn:
         tables = await conn.execute(
             text("select tablename from pg_tables where schemaname='public' "
-                 "and tablename != 'alembic_version'")
+                 "and tablename not in ('alembic_version', 'audit_log')")
         )
         names = ", ".join(f'"{t[0]}"' for t in tables)
         if names:
             await conn.execute(text(f"TRUNCATE {names} CASCADE"))
+        # `audit_log` is excluded from the blanket TRUNCATE above: migration
+        # `b5e05cb2c761` (Plan 9 Task 2b, amended for the task-2 re-review
+        # HIGH finding) installs a `BEFORE TRUNCATE ... FOR EACH STATEMENT`
+        # guard trigger on it, and a single multi-table `TRUNCATE a, b,
+        # audit_log CASCADE` would abort the whole statement (rolling back
+        # every table's wipe, not just audit_log's) the moment Postgres hits
+        # that trigger. Reset it separately by disabling the table's
+        # user-defined triggers for the duration of the truncate — this is
+        # the exact "owner can always disable the trigger" residual risk the
+        # migration's docstring documents, deliberately exercised here (only
+        # in test teardown, never in application code) to keep tests
+        # isolated without weakening the guard itself.
+        await conn.execute(text("ALTER TABLE audit_log DISABLE TRIGGER USER"))
+        await conn.execute(text("TRUNCATE audit_log"))
+        await conn.execute(text("ALTER TABLE audit_log ENABLE TRIGGER USER"))
     await engine.dispose()
 
 

@@ -37,8 +37,23 @@ def _audit(db: AsyncSession, actor: str | None, action: str, **details: object) 
 async def login(
     db: AsyncSession, *, username: str, password: str, totp_code: str
 ) -> tuple[User, str]:
+    # `.with_for_update()`: closes the TOTP-replay TOCTOU window a plain
+    # read-then-write would otherwise leave (see
+    # `.superpowers/sdd/task-2-rereview.md`, HIGH finding — two concurrent
+    # logins presenting the same still-valid TOTP code could both read the
+    # same stale `last_totp_step`, both pass the `totp_step >
+    # last_totp_step` check below, and both commit). A matched row is
+    # locked for the rest of this transaction, so a second concurrent
+    # `login()` for the same user blocks on this same SELECT until the
+    # first commits/rolls back, then re-reads the now-updated
+    # `last_totp_step` under its own lock and correctly rejects the reused
+    # code. `FOR UPDATE` only takes effect on a matched row, so the
+    # unknown-user path (`user is None`) below is unaffected — the
+    # timing-equalizer dummy-hash branch still runs identically. Same
+    # pattern as `_scoped_insight(..., for_update=True)` in
+    # `app/api/insights.py`.
     user = (
-        await db.execute(select(User).where(User.username == username))
+        await db.execute(select(User).where(User.username == username).with_for_update())
     ).scalar_one_or_none()
 
     if user is None:

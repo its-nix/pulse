@@ -1,9 +1,11 @@
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 
 import pyotp
 import pytest
 from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.core.security import hash_password, hash_token, new_session_token, new_totp_secret
 from app.models.audit import AuditLog
@@ -173,6 +175,70 @@ async def test_totp_pm1_skew_still_works_for_fresh_step(db):
         db, username="admin", password=password, totp_code=prev_step_code
     )
     assert token
+
+
+@pytest.mark.asyncio
+async def test_totp_replay_concurrent_race_exactly_one_succeeds(db, db_url):
+    """Regression for the task-2 re-review HIGH finding
+    (`.superpowers/sdd/task-2-rereview.md`): two concurrent `login()` calls
+    presenting the SAME still-valid TOTP code must not both succeed — the
+    fix is a `SELECT ... FOR UPDATE` on the `User` row (see `login`'s
+    opening comment in `app/services/auth.py`), so exactly one caller wins
+    and the other blocks-then-rejects once it re-reads `last_totp_step`
+    under its own lock.
+
+    True concurrency, for real — not a monkeypatch simulation. Mirrors
+    `test_convert_concurrent_race_returns_409_not_second_work_order` in
+    `tests/test_insights_api.py`: calls `auth_svc.login` directly, twice,
+    each on its own independent `AsyncSession`/connection against the same
+    test database, scheduled together via `asyncio.gather`. Because both
+    calls are genuinely concurrent coroutines on separate connections, the
+    loser's own `FOR UPDATE` really blocks on Postgres's row lock until the
+    winner commits — not a simulated ordering.
+    """
+    user, password, secret = await make_user(db)
+    totp = pyotp.TOTP(secret)
+    now = datetime.now(UTC)
+    code = totp.at(now)
+    expected_step = totp.timecode(now)
+
+    engine = create_async_engine(db_url, poolclass=None)
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+
+    async def _login_on_own_session() -> tuple[str, str]:
+        async with maker() as session:
+            try:
+                _, token = await auth_svc.login(
+                    session, username="admin", password=password, totp_code=code
+                )
+                return "ok", token
+            except auth_svc.LoginError as exc:
+                return "error", exc.reason
+
+    results = await asyncio.gather(_login_on_own_session(), _login_on_own_session())
+    await engine.dispose()
+
+    statuses = sorted(r[0] for r in results)
+    assert statuses == ["error", "ok"]
+    winner = next(r for r in results if r[0] == "ok")
+    loser = next(r for r in results if r[0] == "error")
+    assert loser[1] == "bad_credentials"
+    assert winner[1]  # the winner's session token is a real, non-empty value
+
+    # exactly one AuthSession was created, and it belongs to the winner
+    sessions = (await db.execute(select(AuthSession))).scalars().all()
+    assert len(sessions) == 1
+    assert hash_token(winner[1]) == sessions[0].token_hash
+
+    # the user's `last_totp_step` reflects the single consumed step, not
+    # double-bumped or left stale. `user` is still tracked in `db`'s
+    # identity map from `make_user` above -- a plain `select` would return
+    # that same cached object without re-fetching attributes, masking the
+    # other session's committed write (same pitfall called out in
+    # `test_convert_concurrent_race_returns_409_not_second_work_order`).
+    # `refresh()` forces a real read.
+    await db.refresh(user)
+    assert user.last_totp_step == expected_step
 
 
 # --- expired-session purge job (Plan 9 Task 2d) -----------------------------
