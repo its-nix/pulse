@@ -43,6 +43,7 @@ from app.notify.engine import (
 )
 from app.notify.transport import dispatch_pending, push_warning_batch
 from app.scoring.snapshot import write_daily_snapshots
+from app.services.auth import purge_expired_sessions
 from app.simulator.overlay import load_active_runs
 from app.simulator.tick import run_tick
 
@@ -381,6 +382,27 @@ async def _run_insights_job() -> None:
         logger.exception("insight regeneration failed")
 
 
+async def _run_session_purge_job() -> None:
+    """Scheduler callback (Plan 9 Task 2d, spec §7.3): deletes `AuthSession`
+    rows past `expires_at` (`app.services.auth.purge_expired_sessions`).
+
+    Cron-triggered once/day (`settings.session_purge_hour`/`_minute`, Asia/
+    Jerusalem — same pattern as `_run_score_snapshot_job` and the digests)
+    rather than interval-based — housekeeping, not a fixed-cadence poll.
+    Revocation/expiry are already enforced at read time
+    (`app.services.auth.get_session_user`), so this job only reclaims
+    storage; a missed or doubled run is harmless (deletes only rows already
+    unusable). Gated the same way as every other job. Never raises.
+    """
+    try:
+        now = datetime.now(UTC)
+        async with SessionLocal() as db:
+            purged = await purge_expired_sessions(db, now=now)
+        logger.info("session purge: deleted=%d", purged)
+    except Exception:
+        logger.exception("session purge job failed")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # Plan 5 final review F3: a skipped runbook step (deploy/README step 8)
@@ -474,6 +496,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             CronTrigger(
                 hour=settings.insights_regenerate_hour,
                 minute=settings.insights_regenerate_minute,
+                timezone=IL_TZ,
+            ),
+            max_instances=1,
+            coalesce=True,
+        )
+        scheduler.add_job(
+            _run_session_purge_job,
+            CronTrigger(
+                hour=settings.session_purge_hour,
+                minute=settings.session_purge_minute,
                 timezone=IL_TZ,
             ),
             max_instances=1,

@@ -48,7 +48,7 @@ import logging
 import time
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
-from sqlalchemy import select
+from sqlalchemy import ColumnElement, select
 
 from app.api.deps import SESSION_COOKIE
 from app.api.live import CLOSE_UNAUTHENTICATED
@@ -81,7 +81,7 @@ async def _reauth_user(token: str) -> User | None:
         return await auth_svc.get_session_user(session, token)
 
 
-async def _scoped_open_count(scope: str | None) -> int:
+async def _scoped_open_count(scope: ColumnElement[bool] | None) -> int:
     """Plan 6 final review I-1 (deliberate asymmetry): strictly
     `status==OPEN`, unlike `GET /api/alerts?filter=open` (which also
     includes `service_call_created` so a handled alert stays visible in the
@@ -94,7 +94,7 @@ async def _scoped_open_count(scope: str | None) -> int:
             Alert.status == AlertStatus.OPEN
         )
         if scope is not None:
-            stmt = stmt.where(Branch.region == scope)
+            stmt = stmt.where(scope)
         return len((await session.execute(stmt)).all())
 
 

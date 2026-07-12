@@ -31,6 +31,12 @@ class User(Base):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     failed_attempts: Mapped[int] = mapped_column(Integer, default=0)
     locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    # TOTP replay guard (Plan 9 Task 2c, spec §7.3): the last TOTP timestep
+    # (Unix time // 30s) successfully consumed by this user. A ±1-step clock
+    # skew window is still honored on verify (`app.core.security
+    # .totp_step_for`), but a step, once used, can never be reused — see
+    # `app.services.auth.login`.
+    last_totp_step: Mapped[int | None] = mapped_column(Integer, default=None)
     # Web Push subscription (Plan 5 Task 7, spec §4.4): the browser
     # `PushSubscription.toJSON()` shape, i.e. `{"endpoint": ..., "keys":
     # {"p256dh": ..., "auth": ...}}` — stored verbatim, validated minimally

@@ -1,6 +1,6 @@
 """Shared test fixtures: containerized TimescaleDB + migrated schema + API client."""
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Generator
 
 import httpx
 import pytest
@@ -10,7 +10,7 @@ from testcontainers.postgres import PostgresContainer
 
 
 @pytest.fixture(scope="session")
-def db_url() -> str:
+def db_url() -> Generator[str, None, None]:
     with PostgresContainer("timescale/timescaledb:latest-pg16", driver=None) as pg:
         host, port = pg.get_container_host_ip(), pg.get_exposed_port(5432)
         url = f"postgresql+asyncpg://{pg.username}:{pg.password}@{host}:{port}/{pg.dbname}"

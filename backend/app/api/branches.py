@@ -49,7 +49,7 @@ async def list_branches(
     )
     scope = region_filter(user)
     if scope is not None:
-        stmt = stmt.where(Branch.region == scope)
+        stmt = stmt.where(scope)
 
     rows = (await db.execute(stmt)).all()
     return [
@@ -74,7 +74,7 @@ async def list_branch_points(
     branch_stmt = select(Branch).where(Branch.id == branch_id)
     scope = region_filter(user)
     if scope is not None:
-        branch_stmt = branch_stmt.where(Branch.region == scope)
+        branch_stmt = branch_stmt.where(scope)
     branch = (await db.execute(branch_stmt)).scalar_one_or_none()
     if branch is None:
         raise HTTPException(status_code=404, detail="not_found")

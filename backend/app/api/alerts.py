@@ -167,7 +167,7 @@ async def list_alerts(
     )
     scope = region_filter(user)
     if scope is not None:
-        base_stmt = base_stmt.where(Branch.region == scope)
+        base_stmt = base_stmt.where(scope)
 
     if filter == "open":
         # Plan 6 final review I-1: "open" here means "in the active queue",
@@ -219,7 +219,7 @@ async def _scoped_alert(db: AsyncSession, alert_id: int, user: User) -> tuple[Al
     )
     scope = region_filter(user)
     if scope is not None:
-        stmt = stmt.where(Branch.region == scope)
+        stmt = stmt.where(scope)
     row = (await db.execute(stmt)).first()
     if row is None:
         raise HTTPException(status_code=404, detail="not_found")
@@ -278,7 +278,7 @@ async def alerts_badge(
     )
     scope = region_filter(user)
     if scope is not None:
-        stmt = stmt.where(Branch.region == scope)
+        stmt = stmt.where(scope)
     count = len((await db.execute(stmt)).all())
     return BadgeOut(open=count)
 
@@ -292,7 +292,7 @@ async def _scoped_equipment(db: AsyncSession, equipment_id: int, user: User) -> 
     )
     scope = region_filter(user)
     if scope is not None:
-        stmt = stmt.where(Branch.region == scope)
+        stmt = stmt.where(scope)
     equipment = (await db.execute(stmt)).scalar_one_or_none()
     if equipment is None:
         raise HTTPException(status_code=404, detail="not_found")

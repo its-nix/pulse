@@ -23,8 +23,9 @@ class Settings(BaseSettings):
     # scheduler doesn't call `run_forecast` alone -- `_run_forecast_job`
     # (app/main.py) chains it with `sync_alerts`, `notify_new_alerts`,
     # `dispatch_pending`, and `narrate_new_alerts` in the same job, and
-    # `narrate_new_alerts` has a documented worst case of up to ~80s wall
-    # clock (see app/llm/narrate.py) when the LLM provider is slow. A bare
+    # `narrate_new_alerts`'s per-call worst case is bounded by the
+    # env-driven `OPENCODE_TIMEOUT_S` (default 60s, see below; measured
+    # live-VPS worst case ~40s) when the LLM provider is slow. A bare
     # duty-cycle argument ("this chain is always fast") does not hold at a
     # 2-minute cadence. What actually makes 2 minutes safe is that this job
     # (like every scheduler job here) is registered with `max_instances=1`
@@ -114,6 +115,17 @@ class Settings(BaseSettings):
     # a scheduler restart/coalesced retry the same day is harmless.
     insights_regenerate_hour: int = 23
     insights_regenerate_minute: int = 58
+
+    # Expired session purge (Plan 9 Task 2d, spec §7.3): daily reclaim of
+    # `auth_sessions` rows past `expires_at`. Revocation/expiry are already
+    # enforced at read time (`app.services.auth.get_session_user`); this is
+    # pure housekeeping. Cron-triggered (Asia/Jerusalem) like
+    # `score_snapshot_*`/the digests/insights — a purge is a
+    # once-per-calendar-day artifact, not a fixed-cadence poll. 03:15,
+    # off-peak and clear of the other daily jobs clustered around
+    # 23:55-23:58 and the 07:00 digests.
+    session_purge_hour: int = 3
+    session_purge_minute: int = 15
 
 
 settings = Settings()

@@ -1,8 +1,9 @@
 """Authentication: login with throttling, DB-backed sessions, audit trail."""
 
 from datetime import UTC, datetime, timedelta
+from typing import cast
 
-from sqlalchemy import select
+from sqlalchemy import CursorResult, delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -10,8 +11,8 @@ from app.core.security import (
     hash_password,
     hash_token,
     new_session_token,
+    totp_step_for,
     verify_password,
-    verify_totp,
 )
 from app.models.audit import AuditLog
 from app.models.user import AuthSession, User
@@ -56,9 +57,16 @@ async def login(
         await db.commit()
         raise LoginError("inactive")
 
-    credentials_ok = verify_password(user.password_hash, password) and verify_totp(
-        user.totp_secret, totp_code
+    # TOTP replay guard (Plan 9 Task 2c): `totp_step_for` matches `totp_code`
+    # against the same ±1-step clock-skew window `verify_totp` used to, but
+    # also returns WHICH step matched. A step already recorded as consumed
+    # (<= `user.last_totp_step`) is rejected here even though the code is
+    # still cryptographically valid — each step is usable at most once.
+    totp_step = totp_step_for(user.totp_secret, totp_code, now=now)
+    totp_ok = totp_step is not None and (
+        user.last_totp_step is None or totp_step > user.last_totp_step
     )
+    credentials_ok = verify_password(user.password_hash, password) and totp_ok
     if not credentials_ok:
         user.failed_attempts += 1
         if user.failed_attempts >= MAX_FAILED_ATTEMPTS:
@@ -72,6 +80,7 @@ async def login(
 
     user.failed_attempts = 0
     user.locked_until = None
+    user.last_totp_step = totp_step
     token = new_session_token()
     db.add(
         AuthSession(
@@ -112,3 +121,18 @@ async def logout(db: AsyncSession, token: str) -> None:
         session.revoked_at = datetime.now(UTC)
         _audit(db, None, "logout", session_id=session.id)
         await db.commit()
+
+
+async def purge_expired_sessions(db: AsyncSession, *, now: datetime) -> int:
+    """Delete `AuthSession` rows past `expires_at` (Plan 9 Task 2d, spec
+    §7.3). Revocation and expiry are already enforced at read time
+    (`get_session_user` above rejects an expired/revoked session on every
+    request); this is pure housekeeping so the table doesn't grow
+    unbounded — safe to run repeatedly, deletes only rows already unusable.
+    Returns the number of rows deleted.
+    """
+    result = cast(
+        CursorResult, await db.execute(delete(AuthSession).where(AuthSession.expires_at <= now))
+    )
+    await db.commit()
+    return result.rowcount or 0

@@ -56,7 +56,7 @@ async def _scoped_branch(db: AsyncSession, branch_id: int, user: User) -> Branch
     stmt = select(Branch).where(Branch.id == branch_id)
     scope = region_filter(user)
     if scope is not None:
-        stmt = stmt.where(Branch.region == scope)
+        stmt = stmt.where(scope)
     branch = (await db.execute(stmt)).scalar_one_or_none()
     if branch is None:
         raise HTTPException(status_code=404, detail="not_found")
@@ -67,7 +67,7 @@ async def _scoped_branch_ids(db: AsyncSession, user: User) -> list[int]:
     stmt = select(Branch.id)
     scope = region_filter(user)
     if scope is not None:
-        stmt = stmt.where(Branch.region == scope)
+        stmt = stmt.where(scope)
     return list((await db.execute(stmt)).scalars().all())
 
 
@@ -258,7 +258,7 @@ async def get_energy_comparison(
     stmt = select(Branch)
     scope = region_filter(user)
     if scope is not None:
-        stmt = stmt.where(Branch.region == scope)
+        stmt = stmt.where(scope)
     branches = (await db.execute(stmt)).scalars().all()
     branch_ids = [b.id for b in branches]
     if not branch_ids:

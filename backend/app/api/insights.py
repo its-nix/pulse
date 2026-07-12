@@ -253,7 +253,7 @@ async def _scoped_insight(
     )
     scope = region_filter(user)
     if scope is not None:
-        stmt = stmt.where(or_(InsightCard.branch_id.is_(None), Branch.region == scope))
+        stmt = stmt.where(or_(InsightCard.branch_id.is_(None), scope))
     if for_update:
         stmt = stmt.with_for_update(of=InsightCard)
     row = (await db.execute(stmt)).first()
@@ -319,7 +319,7 @@ async def list_insights(
     )
     scope = region_filter(user)
     if scope is not None:
-        stmt = stmt.where(or_(InsightCard.branch_id.is_(None), Branch.region == scope))
+        stmt = stmt.where(or_(InsightCard.branch_id.is_(None), scope))
     stmt = stmt.order_by(InsightCard.generated_at.desc())
     rows = (await db.execute(stmt)).all()
 
@@ -498,8 +498,8 @@ async def insights_sla(
         .where(WorkOrder.status != WorkOrderStatus.DONE)
     )
     if scope is not None:
-        done_stmt = done_stmt.where(Branch.region == scope)
-        open_stmt = open_stmt.where(Branch.region == scope)
+        done_stmt = done_stmt.where(scope)
+        open_stmt = open_stmt.where(scope)
 
     done_by_assignee: dict[int, int] = {}
     on_time_by_assignee: dict[int, int] = {}

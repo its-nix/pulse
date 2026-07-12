@@ -86,7 +86,7 @@ async def load_branch_points(branch_id: int, user: User) -> list[Point] | None:
         branch_stmt = select(Branch.id).where(Branch.id == branch_id)
         scope = region_filter(user)
         if scope is not None:
-            branch_stmt = branch_stmt.where(Branch.region == scope)
+            branch_stmt = branch_stmt.where(scope)
         branch_id_found = (await session.execute(branch_stmt)).scalar_one_or_none()
         if branch_id_found is None:
             return None

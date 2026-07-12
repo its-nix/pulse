@@ -165,7 +165,7 @@ async def _scoped_branch(db: AsyncSession, branch_id: int, user: User) -> Branch
     stmt = select(Branch).where(Branch.id == branch_id)
     scope = region_filter(user)
     if scope is not None:
-        stmt = stmt.where(Branch.region == scope)
+        stmt = stmt.where(scope)
     branch = (await db.execute(stmt)).scalar_one_or_none()
     if branch is None:
         raise HTTPException(status_code=404, detail="not_found")
@@ -184,7 +184,7 @@ async def _scoped_open_alert(
     )
     scope = region_filter(user)
     if scope is not None:
-        stmt = stmt.where(Branch.region == scope)
+        stmt = stmt.where(scope)
     row = (await db.execute(stmt)).first()
     if row is None:
         raise HTTPException(status_code=404, detail="not_found")

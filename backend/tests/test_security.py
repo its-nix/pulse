@@ -1,3 +1,5 @@
+from datetime import UTC, datetime, timedelta
+
 import pyotp
 
 from app.core.security import (
@@ -6,6 +8,7 @@ from app.core.security import (
     new_session_token,
     new_totp_secret,
     totp_provisioning_uri,
+    totp_step_for,
     verify_password,
     verify_totp,
 )
@@ -49,3 +52,36 @@ def test_verify_password_malformed_hash_returns_false():
 def test_verify_totp_malformed_secret_returns_false():
     assert verify_totp("not base32 !!!", "123456") is False
     assert verify_totp("", "123456") is False
+
+
+def test_totp_step_for_matches_current_step():
+    secret = new_totp_secret()
+    now = datetime.now(UTC)
+    code = pyotp.TOTP(secret).at(now)
+    step = totp_step_for(secret, code, now=now)
+    assert step == pyotp.TOTP(secret).timecode(now)
+
+
+def test_totp_step_for_honors_clock_skew_window():
+    secret = new_totp_secret()
+    now = datetime.now(UTC)
+    totp = pyotp.TOTP(secret)
+    base_step = totp.timecode(now)
+
+    prev_code = totp.at(now - timedelta(seconds=totp.interval))
+    next_code = totp.at(now + timedelta(seconds=totp.interval))
+    assert totp_step_for(secret, prev_code, now=now) == base_step - 1
+    assert totp_step_for(secret, next_code, now=now) == base_step + 1
+
+
+def test_totp_step_for_rejects_out_of_window_code():
+    secret = new_totp_secret()
+    now = datetime.now(UTC)
+    totp = pyotp.TOTP(secret)
+    far_future_code = totp.at(now + timedelta(seconds=totp.interval * 5))
+    assert totp_step_for(secret, far_future_code, now=now) is None
+
+
+def test_totp_step_for_malformed_secret_returns_none():
+    assert totp_step_for("not base32 !!!", "123456") is None
+    assert totp_step_for("", "123456") is None

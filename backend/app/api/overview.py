@@ -83,7 +83,7 @@ async def get_overview(
     branch_stmt = select(Branch)
     scope = region_filter(user)
     if scope is not None:
-        branch_stmt = branch_stmt.where(Branch.region == scope)
+        branch_stmt = branch_stmt.where(scope)
     branches = (await db.execute(branch_stmt)).scalars().all()
 
     branch_ids = [b.id for b in branches]
@@ -167,7 +167,7 @@ async def get_overview(
         .where(Alert.status == AlertStatus.OPEN)
     )
     if scope is not None:
-        recent_stmt = recent_stmt.where(Branch.region == scope)
+        recent_stmt = recent_stmt.where(scope)
     recent_stmt = recent_stmt.order_by(Alert.opened_at.desc()).limit(_RECENT_ALERTS_LIMIT)
     recent_rows = (await db.execute(recent_stmt)).all()
     recent_alerts = [
