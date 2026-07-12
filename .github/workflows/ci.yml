@@ -31,9 +31,24 @@ jobs:
           node-version: 22
       - run: npm ci
       - run: npm run lint
-      - run: npx tsc --noEmit
+      - run: npx tsc -b --noEmit
       - run: npm test
       - run: npm run build
+
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v3
+      - name: backend dependency audit (pip-audit)
+        working-directory: backend
+        run: uv run --with pip-audit pip-audit
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: frontend dependency audit (npm audit)
+        working-directory: frontend
+        run: npm ci && npm audit --omit=dev
 
   docker:
     runs-on: ubuntu-latest

@@ -213,13 +213,33 @@ server-generated timestamp — enough to reconstruct the full chain from
   --frozen` in the Dockerfile build); the frontend uses `package-lock.json`
   (`npm ci`) — both CI and container builds use pinned, reproducible
   dependency graphs rather than floating version ranges.
-- **CI** (`.github/workflows/ci.yml`, already in place): on every push/PR,
-  a backend job runs `ruff check`, `mypy app`, and the full `pytest` suite;
-  a frontend job runs `oxlint`, `tsc --noEmit`, `vitest`, and a production
-  build; a docker job builds the backend image. **Dependency vulnerability
-  scanning (`pip-audit`, `npm audit`) is not yet wired into CI** — that is
-  scoped as Plan 9 Task 3, which will also triage and either patch or
-  document any findings here.
+- **CI** (`.github/workflows/ci.yml`): on every push/PR, a backend job runs
+  `ruff check`, `mypy app`, and the full `pytest` suite (against a
+  `testcontainers`-provisioned `timescale/timescaledb:latest-pg16`
+  container — the GitHub Actions `ubuntu-latest` runner has Docker
+  available by default, so no separate service container is declared); a
+  frontend job runs `oxlint`, `tsc -b --noEmit`, `vitest`, and a production
+  build; an **audit job** runs `pip-audit` against the backend's `uv`
+  environment and `npm audit --omit=dev` against the frontend's production
+  dependency tree; a docker job builds the backend image.
+
+### Audit findings
+
+Run locally (also wired into CI as the `audit` job, `.github/workflows/ci.yml`):
+
+- **Backend** — `uv run --with pip-audit pip-audit` (scans all 91 resolved
+  packages in the `uv`-managed environment, including transitive
+  dependencies, against the PyPI/OSV advisory databases): **no known
+  vulnerabilities found.**
+- **Frontend** — `npm audit --omit=dev` (production dependency tree only:
+  `echarts`, `react`, `react-dom`, `react-router-dom` and their
+  transitives): **0 vulnerabilities.** (`npm audit` including devDependencies
+  is likewise clean: 0 vulnerabilities.)
+
+No lockfile changes were required. This is a point-in-time result (checked
+2026-07-12) — re-run both commands periodically (the CI `audit` job does
+this on every push/PR) since new advisories are published continuously
+against unchanged code.
 - **Backups**: not yet automated. A nightly `pg_dump`, compressed and
   shipped off the VPS with rotation, is planned (Plan 9 Task 5); the restore
   procedure will be documented in this section once the job exists.
