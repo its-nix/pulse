@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { useAuth } from "../auth/AuthContext";
-import { NATIONAL_MANAGER_ROLE } from "../demo/DemoPage";
+import { NATIONAL_MANAGER_ROLE } from "../demo/roles";
 import TabNav from "./TabNav";
 
 const SECURITY_BADGE_TEXT =

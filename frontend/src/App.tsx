@@ -1,16 +1,29 @@
+import { lazy, Suspense } from "react";
 import { BrowserRouter, Route, Routes } from "react-router-dom";
-import AlertsPage from "./alerts/AlertsPage";
 import { AuthProvider, useAuth } from "./auth/AuthContext";
 import LoginPage from "./auth/LoginPage";
-import BranchPage from "./branch/BranchPage";
-import DemoPage from "./demo/DemoPage";
-import EnergyPage from "./energy/EnergyPage";
-import InsightsPage from "./insights/InsightsPage";
 import { NotificationsProvider, useNotifications } from "./notifications/NotificationsContext";
 import PushSubscribeBanner from "./notifications/PushSubscribeBanner";
 import ToastHost from "./notifications/ToastHost";
-import OverviewPage from "./overview/OverviewPage";
 import Header from "./shell/Header";
+
+// Plan 9 Task 4: route-level code-splitting — each top-level screen becomes its own chunk,
+// loaded on navigation, so the initial bundle stays under the 500KB warning threshold. The
+// app shell (Header/TabNav via Header, auth context, login page) stays eager for instant login.
+const OverviewPage = lazy(() => import("./overview/OverviewPage"));
+const BranchPage = lazy(() => import("./branch/BranchPage"));
+const AlertsPage = lazy(() => import("./alerts/AlertsPage"));
+const InsightsPage = lazy(() => import("./insights/InsightsPage"));
+const EnergyPage = lazy(() => import("./energy/EnergyPage"));
+const DemoPage = lazy(() => import("./demo/DemoPage"));
+
+function RouteLoadingFallback() {
+  return (
+    <div className="flex justify-center py-16 text-slate-500" role="status">
+      טוען…
+    </div>
+  );
+}
 
 function ShellContent() {
   const { badgeCount } = useNotifications();
@@ -21,16 +34,18 @@ function ShellContent() {
       <PushSubscribeBanner />
       {/* pt-28 reserves space under the fixed header (title/badge/clock row + tab row) */}
       <main className="px-4 pb-8 pt-28">
-        <Routes>
-          <Route path="/" element={<OverviewPage />} />
-          <Route path="/branch" element={<BranchPage />} />
-          <Route path="/alerts" element={<AlertsPage />} />
-          <Route path="/insights" element={<InsightsPage />} />
-          <Route path="/energy" element={<EnergyPage />} />
-          {/* Plan 7 Task 5: national-manager-only, deliberately NOT in TabNav (spec §4.7) —
-              reached via Header's small "פאנל הדגמה" link or direct navigation. */}
-          <Route path="/demo" element={<DemoPage />} />
-        </Routes>
+        <Suspense fallback={<RouteLoadingFallback />}>
+          <Routes>
+            <Route path="/" element={<OverviewPage />} />
+            <Route path="/branch" element={<BranchPage />} />
+            <Route path="/alerts" element={<AlertsPage />} />
+            <Route path="/insights" element={<InsightsPage />} />
+            <Route path="/energy" element={<EnergyPage />} />
+            {/* Plan 7 Task 5: national-manager-only, deliberately NOT in TabNav (spec §4.7) —
+                reached via Header's small "פאנל הדגמה" link or direct navigation. */}
+            <Route path="/demo" element={<DemoPage />} />
+          </Routes>
+        </Suspense>
       </main>
     </div>
   );

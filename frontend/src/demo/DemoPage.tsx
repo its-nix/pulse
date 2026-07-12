@@ -7,10 +7,7 @@ import NotificationTools from "./NotificationTools";
 import OutagePanel from "./OutagePanel";
 import ResetPanel from "./ResetPanel";
 import TriggerScenarioForm from "./TriggerScenarioForm";
-
-/** The role gate for `/demo` (Plan 7 Task 5 brief, spec §4.7) — also the role `Header.tsx` checks
- * to show/hide the "פאנל הדגמה" link. */
-export const NATIONAL_MANAGER_ROLE = "national_manager";
+import { NATIONAL_MANAGER_ROLE } from "./roles";
 
 const POLL_MS = 5_000;
 
