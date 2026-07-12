@@ -174,19 +174,25 @@ present.
 Four roles, enforced **server-side on every route**, not just hidden in the
 UI (`app/models/user.py:Role`, `app/api/rbac.py`):
 
-- **`national_manager`** — full fleet visibility, can tune alert thresholds,
-  manage contractors, and open/close service calls anywhere.
-- **`regional_manager`** — same capabilities as national manager, scoped to
-  their own region only.
-- **`technician`** — sees and updates only work orders assigned to them
-  (status transitions, execution notes); cannot see fleet-wide data or
-  mutate thresholds.
+- **`national_manager`** — full fleet visibility; can tune alert thresholds,
+  manage contractors, run the demo panel, and open/close service calls
+  anywhere.
+- **`regional_manager`** — scoped to their own region: open service calls,
+  acknowledge/mute alerts, and approve the regional work plan. Threshold
+  tuning, contractor management, and the demo panel are **national-only** — a
+  regional manager gets `403` on those (verified in UAT 7.3).
+- **`technician`** — sees and updates only the work orders assigned to them
+  (`PATCH /api/work-orders/{id}`, restricted to `Assignee.user_id == user.id`:
+  status transitions + execution notes). A technician **cannot** acknowledge
+  or mute alerts, tune thresholds, convert insights, or see fleet-wide data —
+  alert ack/mute/unmute are manager-only (`_MANAGER_ROLES`, `app/api/alerts.py`).
 - **`executive`** — read-only everywhere. Every mutating route (opening a
-  service call, changing a work order's status, tuning a threshold, muting
-  an alert, etc.) is guarded with `require_roles(...)` that explicitly
-  excludes `executive`; the executive role cannot mutate any state through
-  the API, not merely through the UI (see e.g. `app/api/alerts.py`'s
-  `_NOT_EXECUTIVE` guard, mirrored across `workplan.py`, `thresholds.py`).
+  service call, changing a work order's status, tuning a threshold, acking or
+  muting an alert, converting an insight, running the demo panel) is guarded
+  with `require_roles(...)` that excludes `executive`; the executive role
+  cannot mutate any state through the API, not merely through the UI
+  (guards in `app/api/alerts.py` `_MANAGER_ROLES`, `workplan.py`,
+  `thresholds.py`, `insights.py`, `demo.py` — least-privilege per route).
 - **Region scoping** is applied as a SQL predicate at the query level
   (`region_filter(user)` in `app/api/rbac.py`, used consistently across
   `overview.py`, `branches.py`, `branch_detail.py`, `alerts.py`,
@@ -195,17 +201,14 @@ UI (`app/models/user.py:Role`, `app/api/rbac.py`):
   branch.region = <their region>` at the database, not filtered after the
   fact in application code.
 
-**Current vs. planned (stated honestly):** `region_filter` returns `None`
+**Fail-closed region scoping (implemented).** `region_filter` returns `None`
 (meaning "no restriction") for the national/executive roles by design, and
-otherwise returns the caller's `region` column. A regional/technician
-account whose `region` is unset (`NULL`) would today also get `None` back
-from that function and therefore see the *unrestricted* fleet instead of an
-*empty* scope — the opposite of fail-safe. In practice every seeded
-regional/technician account has a region assigned, so this has not
-manifested, but the guard should not depend on that discipline holding
-forever. An explicit "null region on a non-national role → empty scope, not
-all branches" guard is planned hardening (Plan 9 Task 2), tracked here
-rather than silently left implicit.
+otherwise returns a `WHERE branch.region = <region>` predicate. A
+regional/technician account whose `region` is unset (`NULL`) now resolves to
+an **empty** scope (a predicate matching no branches), never the unrestricted
+fleet — the fail-safe direction. This closes the earlier "null region falls
+open" gap (`app/api/rbac.py`; the guard no longer depends on every account
+happening to have a region assigned).
 
 ## 5. Auditability
 
