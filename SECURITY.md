@@ -41,13 +41,66 @@ application is never designed to answer requests from the open internet.
 
 **Current vs. planned:** the VPS also runs the customer's own public nginx
 on `0.0.0.0:80` for unrelated services — that is pre-existing infrastructure,
-untouched by this project, and does not expose any PdM component. A
-host-level firewall (allow-list SSH + the customer's existing nginx port +
-Tailscale, default-deny everything else) is planned hardening (tracked as
-Plan 9 Task 5); until it is applied and verified not to lock out SSH access,
-the network boundary above (no published ports for this app) is what
-actually protects it, not a host firewall. The exact recommended firewall
-commands will be documented here once verified safe to apply.
+untouched by this project, and does not expose any PdM component. The user
+also reaches the VPS over SSH via its public IP, so a host firewall is the
+riskiest piece of hardening on this box: a mistake can lock out both SSH and
+the customer's nginx. Because of that, **`ufw` has intentionally NOT been
+enabled** — the network boundary above (no published ports for this app; the
+DB has no host port; Caddy binds loopback-only) is what actually protects
+the PdM app today, independent of any host firewall.
+
+**Recommended `ufw` configuration (documented, NOT applied)** — the operator
+should run this manually, at a moment when a *second*, independent SSH
+session can be kept open to verify access survives before the first session
+is closed:
+
+```sh
+# 1. Baseline: default-deny inbound, default-allow outbound.
+ufw default deny incoming
+ufw default allow outgoing
+
+# 2. SSH — do this FIRST, before enabling ufw, or you can be locked out.
+ufw allow 22/tcp comment 'SSH'
+
+# 3. The customer's existing public nginx (untouched by this project).
+ufw allow 80/tcp comment 'existing public nginx'
+
+# 4. Tailscale: the WireGuard UDP port, plus trust the tailnet interface
+#    entirely (the PdM app's own traffic arrives only via tailscale0/
+#    tailscale serve, on loopback — this rule does not publish it further,
+#    it just lets tailnet peers reach whatever the interface carries).
+ufw allow 41641/udp comment 'Tailscale WireGuard'
+ufw allow in on tailscale0
+
+# 5. Review the rule set BEFORE enabling.
+ufw show added
+
+# 6. Enable. ufw will prompt "Command may disrupt existing ssh
+#    connections" — answer yes only after step 7 below is already true.
+ufw enable
+
+# 7. MANDATORY verification: from a DIFFERENT terminal/machine, open a
+#    brand-new `ssh vps` connection (do not reuse the session that ran
+#    `ufw enable`). Confirm it connects and the shell is usable, and
+#    confirm the customer's nginx still answers on port 80, BEFORE closing
+#    the original session. If the new connection fails, run
+#    `ufw disable` from the still-open original session immediately.
+ufw status verbose
+```
+
+Notes for the operator:
+- Docker manipulates `iptables` directly for published container ports and
+  can bypass `ufw`'s default INPUT chain rules for ports published to
+  `0.0.0.0`. This is not a concern for the PdM app specifically — Caddy
+  publishes only to `127.0.0.1:8080` (loopback, never reachable from outside
+  the host regardless of `ufw`) — but if any *other* container on this VPS
+  is later published to `0.0.0.0`, a bare `ufw allow`/`deny` rule may not
+  govern it; that needs `DOCKER-USER` iptables rules or `ufw-docker`,
+  outside this project's scope.
+- IPv6 (`eth0` also carries a public IPv6 address) — the same rules apply
+  via `ufw`'s IPv6 support (`IPV6=yes` in `/etc/default/ufw`, the default on
+  Ubuntu); confirm that's set before enabling, or IPv6 traffic will be
+  unfiltered.
 
 ## 2. Transport
 
@@ -265,14 +318,77 @@ No lockfile changes were required. This is a point-in-time result (checked
 2026-07-12) — re-run both commands periodically (the CI `audit` job does
 this on every push/PR) since new advisories are published continuously
 against unchanged code.
-- **Backups**: not yet automated. A nightly `pg_dump`, compressed and
-  shipped off the VPS with rotation, is planned (Plan 9 Task 5); the restore
-  procedure will be documented in this section once the job exists.
-- **OS patching**: `unattended-upgrades` for security updates is planned
-  (Plan 9 Task 5), not yet enabled.
-- **Read-only container root filesystems** (where the container doesn't
-  need a writable root — the database naturally excepted) are planned
-  (Plan 9 Task 5), not yet applied.
+- **Backups**: a nightly `pg_dump` runs on the VPS via root's crontab
+  (`/root/pdm-backups/backup.sh`, cron entry `17 3 * * *`), gzipped to
+  `/root/pdm-backups/pdm-YYYY-MM-DD.sql.gz`, rotating to keep the 7 most
+  recent daily dumps. The script only replaces the previous day's file if
+  the new dump is non-empty (a failed/short dump never overwrites a good
+  one). Verified 2026-07-12: a manual run produced
+  `pdm-2026-07-12.sql.gz` (~240 MB), `gzip -t` passed, and the decompressed
+  content is a well-formed `pg_dump` SQL script (`PostgreSQL database
+  dump` header, `CREATE EXTENSION timescaledb`, table DDL, ~46M lines).
+  Backups currently live on the VPS itself (`/root/pdm-backups`, mode
+  `700`, root-only) — they are **not yet shipped off-box**; if the VPS is
+  lost entirely the backups are lost with it. Shipping a copy off-VPS
+  (e.g. `rsync`/object storage) is a follow-up, not yet implemented.
+
+  **Restore procedure:**
+  ```sh
+  # On the VPS, from /root/pdm/deploy:
+  # 1. Stop the app so nothing writes to the DB during restore.
+  docker compose stop backend caddy
+
+  # 2. Restore into the running db container (drops and recreates data;
+  #    use a scratch DB first if you want to inspect before committing).
+  zcat /root/pdm-backups/pdm-<DATE>.sql.gz | \
+    docker compose exec -T db psql -U pdm -d pdm
+
+  # 3. Restart the app.
+  docker compose start backend caddy
+  ```
+  For a full disaster-recovery drill (new VPS/volume), instead `dropdb`/
+  `createdb pdm` first, or restore into a fresh `pgdata` volume, before
+  piping in the dump — restoring into a *populated* `pdm` DB, as above,
+  relies on the dump's own `CREATE`/`DROP` statements and TimescaleDB
+  extension bootstrapping working idempotently, which is normal `pg_dump`
+  behavior but hasn't been drilled end-to-end on a from-scratch VPS.
+- **OS patching**: `unattended-upgrades` (package `unattended-upgrades
+  2.9.1+nmu4ubuntu1`) is installed and enabled on the VPS —
+  `/etc/apt/apt.conf.d/20auto-upgrades` sets
+  `APT::Periodic::Update-Package-Lists "1"` and
+  `APT::Periodic::Unattended-Upgrade "1"`; `/etc/apt/apt.conf.d/
+  50unattended-upgrades` allows origins `${distro_id}:${distro_codename}`
+  and `${distro_id}:${distro_codename}-security` (plus ESM security
+  origins). `apt-daily.timer` and `apt-daily-upgrade.timer` are enabled,
+  and `/var/log/unattended-upgrades/unattended-upgrades.log` shows recent
+  runs. This predates this hardening pass (already present on the VPS) —
+  verified in place, not newly installed.
+- **Read-only container root filesystems**: `deploy/docker-compose.yml`
+  now sets `read_only: true` on `backend` (with a `tmpfs: [/tmp]` for
+  `UV_CACHE_DIR=/tmp/uv-cache`, its only runtime write target — app code
+  is baked into the image and never written to) and on `caddy` (with
+  `tmpfs: [/config, /tmp]`, since TLS/PKI state that must persist lives in
+  the separate `caddy_data` volume at `/data`, while `/config`'s autosave
+  state and `/tmp` buffering are fine to lose on restart). The `db`
+  service is intentionally left writable — Postgres/TimescaleDB need a
+  writable root beyond their data volume (temp files, Unix sockets,
+  init-time bootstrapping). Validated with a local, throwaway `docker
+  compose -p pdm_hardening_test up` cycle: all three services started
+  healthy, `/` and `/healthz` answered `200` through the loopback port,
+  `touch` inside `backend`'s and `caddy`'s root filesystems failed with
+  `Read-only file system` while their tmpfs paths accepted writes, and the
+  stack was torn down (`down -v`) afterward — this was a local test only,
+  never applied to the live VPS; it lands on the VPS at the Plan 9 Task 6
+  redeploy.
+- **Loopback-only port binding by default**: `deploy/docker-compose.yml`'s
+  `caddy` service now publishes `127.0.0.1:8080:80` directly (previously
+  `0.0.0.0:443`+`0.0.0.0:80`) — matching what `tailscale serve` expects and
+  what the VPS's (uncommitted) `docker-compose.override.yml` was already
+  overriding it to. A fresh `docker compose up` with no override can no
+  longer expose the app on a public interface even by operator mistake.
+- **Host firewall**: documented, not applied — see §1 for the exact
+  recommended `ufw` rules and the verification procedure required before
+  enabling.
 
 ## 8. LLM data-processing disclosure
 

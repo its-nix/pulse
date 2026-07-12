@@ -31,12 +31,21 @@ services:
       db:
         condition: service_healthy
     restart: always
+    # No writable path outside /tmp: app code is baked into the image,
+    # UV_CACHE_DIR=/tmp/uv-cache is the only runtime write target.
+    read_only: true
+    tmpfs:
+      - /tmp
 
   caddy:
     image: caddy:2-alpine
     ports:
-      - "443:443"
-      - "80:80"
+      # Loopback-only by default: `tailscale serve` proxies tailnet HTTPS
+      # traffic to 127.0.0.1:8080 -> container :80. A fresh `docker compose
+      # up` (no override) can therefore never expose the app on a public
+      # interface. Do not change this to 0.0.0.0 without an explicit
+      # firewall/exposure decision.
+      - "127.0.0.1:8080:80"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - ../frontend/dist:/srv/www:ro
@@ -44,6 +53,13 @@ services:
     depends_on:
       - backend
     restart: always
+    # /data (certs/PKI) is the named volume above; /config is Caddy's
+    # autosave/state dir (XDG_CONFIG_HOME) and /tmp is used for buffering —
+    # neither needs to persist across restarts, so tmpfs is sufficient.
+    read_only: true
+    tmpfs:
+      - /config
+      - /tmp
 
 volumes:
   pgdata:
