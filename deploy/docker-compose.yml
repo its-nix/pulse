@@ -27,6 +27,13 @@ services:
       VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
       VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
       VAPID_CLAIMS_EMAIL: ${VAPID_CLAIMS_EMAIL:-}
+      # Forecast cadence: 2min for warp-scenario demos (see deploy/README).
+      FORECAST_MINUTES: ${FORECAST_MINUTES:-10}
+      # LLM narration (OpenCode) — empty key => offline Hebrew templates.
+      OPENCODE_API_KEY: ${OPENCODE_API_KEY:-}
+      OPENCODE_BASE_URL: ${OPENCODE_BASE_URL:-}
+      OPENCODE_MODEL: ${OPENCODE_MODEL:-}
+      OPENCODE_TIMEOUT_S: ${OPENCODE_TIMEOUT_S:-60}
     depends_on:
       db:
         condition: service_healthy
