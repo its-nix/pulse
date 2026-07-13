@@ -250,6 +250,50 @@ async def test_post_allowed_again_after_revoke(client, db):
     assert r.status_code == 201
 
 
+@pytest.mark.asyncio
+async def test_reactivation_audit_records_previous_role_region(client, db):
+    """LOW fix (Task 4 re-review): reactivating a revoked entry at a
+    DIFFERENT role/region must record the grant it overwrote (before) on the
+    SAME audit row as the new grant (after) — the reactivation is fully
+    reconstructable from that one row, without digging up the entry's
+    earlier allowlist_added/allowlist_revoked rows."""
+    await _add_entry(
+        db, "was-regional@example.com", role=Role.REGIONAL_MANAGER, region="צפון", revoked=True,
+    )
+    await login_as(client, db, Role.NATIONAL_MANAGER, username="national")
+
+    r = await client.post(LIST, json={
+        "email": "was-regional@example.com", "role": "technician",
+    })
+    assert r.status_code == 201
+
+    audit = (
+        await db.execute(select(AuditLog).where(AuditLog.action == "allowlist_added"))
+    ).scalar_one()
+    assert audit.details["reactivated"] is True
+    assert audit.details["role"] == "technician"  # after
+    assert audit.details["region"] is None  # after
+    assert audit.details["previous_role"] == "regional_manager"  # before
+    assert audit.details["previous_region"] == "צפון"  # before
+
+
+@pytest.mark.asyncio
+async def test_fresh_add_audit_has_no_previous_role_region(client, db):
+    """A brand-new (never-before-seen) entry has no "previous" grant to
+    record — `previous_role`/`previous_region` must be absent, not present
+    with `None`/misleading values, on a non-reactivation add."""
+    await login_as(client, db, Role.NATIONAL_MANAGER, username="national")
+    r = await client.post(LIST, json={"email": "brand-new@example.com", "role": "technician"})
+    assert r.status_code == 201
+
+    audit = (
+        await db.execute(select(AuditLog).where(AuditLog.action == "allowlist_added"))
+    ).scalar_one()
+    assert audit.details["reactivated"] is False
+    assert "previous_role" not in audit.details
+    assert "previous_region" not in audit.details
+
+
 # ------------------------------------------------------------------ DELETE --
 
 

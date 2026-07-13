@@ -40,6 +40,17 @@ above is exactly that scenario, and it always resolves to provisioning a
 **Role/region source of truth:** JIT provisioning copies `role`/`region`
 verbatim from the matched `ApprovedEmail` entry — never inferred from the
 Google profile (Plan 11 Global Constraints) — see `_find_or_provision_user`.
+This is not a one-time snapshot: the allowlist entry is re-consulted and
+re-synced onto `User.role`/`User.region` on EVERY successful login, not just
+at first provisioning (`_sync_role_region`, called from both the
+found-by-`google_sub` and found-by-email-relink paths of
+`_find_or_provision_user`) — an admin revoking/reactivating a grant at a
+different role must have that change take effect the next time the person
+logs in, in both directions (upgrade and downgrade), not just at
+first-ever login. When a re-sync actually changes something, `google_callback`
+records it on that login's `oauth_login` audit row (`role_changed_from`/
+`to`, `region_changed_from`/`to`) so a privilege change effected purely by
+logging in stays traceable.
 
 **No TOTP, ever, on this path:** the session is issued directly via
 `app.services.auth.issue_session` (added by this task specifically so
@@ -86,7 +97,7 @@ import base64
 import hashlib
 import secrets
 from datetime import UTC, datetime, timedelta
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Cookie, Depends, HTTPException
 from fastapi.responses import RedirectResponse
@@ -207,16 +218,45 @@ async def _unique_username(db: AsyncSession, base: str) -> str:
     return candidate
 
 
+def _sync_role_region(user: User, entry: ApprovedEmail) -> dict[str, Any]:
+    """Re-sync `user.role`/`user.region` from the CURRENT active
+    `ApprovedEmail` entry — called on every login for an ALREADY-existing
+    user (see module docstring "Role/region source of truth"). The
+    allowlist is the live authority, not a first-login snapshot: a returning
+    user gets whatever the allowlist says right now, including a downgrade
+    (the HIGH this fixes: a revoked-then-reactivated-at-a-lower-role Google
+    user must actually lose the old, higher role on next login) or an
+    upgrade. Mutates `user` in place; returns an audit-detail dict with
+    `{role,region}_changed_{from,to}` keys ONLY for the fields that actually
+    changed (empty dict = no-op, so a same-role re-login writes no spurious
+    audit noise)."""
+    changes: dict[str, Any] = {}
+    if user.role != entry.role:
+        changes["role_changed_from"] = user.role.value
+        changes["role_changed_to"] = entry.role.value
+        user.role = entry.role
+    if user.region != entry.region:
+        changes["region_changed_from"] = user.region
+        changes["region_changed_to"] = entry.region
+        user.region = entry.region
+    return changes
+
+
 async def _find_or_provision_user(
     db: AsyncSession, *, claims: IDClaims, entry: ApprovedEmail
-) -> User:
+) -> tuple[User, dict[str, Any]]:
     """See module docstring's "Account-linking rule" for the full
-    reasoning — this is that rule's implementation, in the same order."""
+    reasoning — this is that rule's implementation, in the same order.
+    Returns `(user, role_region_changes)`: the resolved user (found or
+    newly-provisioned) plus an audit-detail dict describing any role/region
+    re-sync this call performed on an EXISTING user (empty for a
+    freshly-created one, whose role/region are already correct from `entry`
+    at creation — see `_sync_role_region`)."""
     user = (
         await db.execute(select(User).where(User.google_sub == claims.sub))
     ).scalar_one_or_none()
     if user is not None:
-        return user
+        return user, _sync_role_region(user, entry)
 
     email = normalize_email(claims.email)
     existing = (
@@ -234,7 +274,7 @@ async def _find_or_provision_user(
         # silently reassign an existing account's OAuth binding); fall
         # through to JIT-provisioning a separate user instead.
         existing.google_sub = claims.sub
-        return existing
+        return existing, _sync_role_region(existing, entry)
 
     # No existing user, OR an existing LOCAL user whose username happens
     # to equal this email — do not touch/link it (account-takeover
@@ -253,7 +293,7 @@ async def _find_or_provision_user(
         totp_secret=None,
     )
     db.add(new_user)
-    return new_user
+    return new_user, {}
 
 
 class EnabledResponse(BaseModel):
@@ -363,16 +403,21 @@ async def google_callback(
         _clear_oauth_state_cookie(redirect)
         return redirect
 
-    user = await _find_or_provision_user(db, claims=claims, entry=entry)
+    user, role_region_changes = await _find_or_provision_user(db, claims=claims, entry=entry)
     await db.flush()  # assigns user.id for a freshly-created user
 
     # Issue the SAME session mechanism `app.services.auth.login()` uses —
     # never `login()` itself (see module + `login()`'s own docstrings for
     # why a google user must never reach that function).
     token = auth_svc.issue_session(db, user)
+    audit_details: dict[str, Any] = {"email": email, "user_id": user.id}
+    # Only present when this login actually re-synced an existing user's
+    # role/region from the allowlist (see `_sync_role_region`) — a
+    # privilege change effected purely by logging in must be traceable.
+    audit_details.update(role_region_changes)
     db.add(AuditLog(
         actor=user.username, action="oauth_login",
-        details={"email": email, "user_id": user.id},
+        details=audit_details,
     ))
     await db.commit()
 

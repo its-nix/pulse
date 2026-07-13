@@ -19,6 +19,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from urllib.parse import parse_qs, urlparse
 
+import httpx
 import pytest
 from sqlalchemy import func, select
 
@@ -31,6 +32,7 @@ from app.models.audit import AuditLog
 from app.models.oauth_state import OAuthState
 from app.models.user import Role, User
 from app.services import auth as auth_svc
+from tests.helpers import login_as
 
 CALLBACK = "/api/auth/google/callback"
 START = "/api/auth/google/start"
@@ -439,6 +441,174 @@ async def test_existing_google_user_google_sub_not_overwritten(client, db):
         await db.execute(select(User).where(User.google_sub == "sub-different"))
     ).scalar_one()
     assert new_user.id != original.id
+
+
+# ------------------------ role/region re-sync from allowlist (Task 4 HIGH) --
+#
+# Plan 11 Task 4 re-review HIGH: an already-provisioned Google `User` was
+# returned UNCHANGED by `_find_or_provision_user`'s found-by-`google_sub`
+# path — role/region were only ever written at first JIT-provisioning, so a
+# national manager who revoked and reactivated the SAME email at a
+# DIFFERENT role via `app.api.allowlist`'s admin API got no actual change:
+# the returning Google user's stale role/region lived on forever. These
+# tests drive the full admin-API-revoke -> admin-API-reactivate -> re-login
+# cycle and assert the live allowlist entry wins, in both directions, with
+# no audit noise when nothing actually changed.
+
+
+async def _admin_client() -> httpx.AsyncClient:
+    """A separate `httpx.AsyncClient` (own cookie jar) for allowlist admin
+    actions, so the admin's session cookie never collides with the `client`
+    fixture's Google-user `pdm_session` cookie — same two-browsers pattern
+    `test_allowlist_api.py`'s `test_delete_kills_active_google_sessions`
+    uses. Both clients hit the SAME `app`/`get_db` override, so they share
+    the same `db` session/transaction (see `conftest.client`)."""
+    transport = httpx.ASGITransport(app=app)
+    return httpx.AsyncClient(transport=transport, base_url="http://test")
+
+
+@pytest.mark.asyncio
+async def test_returning_google_user_downgraded_on_reactivation(client, db):
+    """The load-bearing regression: first login provisions a
+    NATIONAL_MANAGER; the allowlist entry is then revoked and reactivated at
+    a LOWER role (REGIONAL_MANAGER, with a region) via this project's
+    allowlist admin API; the SAME Google identity logs in again. The
+    returning user must actually be downgraded (and region-synced) — not
+    stuck at the stale, higher role forever."""
+    entry = await _add_allowlist(db, "manager@example.com", role=Role.NATIONAL_MANAGER,
+                                  region=None)
+
+    state1 = await _seed_state(client, db, state="s-first", nonce="n-first", verifier="v-first")
+    _override_provider(FakeProvider(
+        enabled=True, claims=_claims(sub="sub-mgr", email="manager@example.com"),
+    ))
+    r1 = await client.get(CALLBACK, params={"code": "c", "state": state1}, follow_redirects=False)
+    assert r1.status_code == 302
+
+    user = (await db.execute(select(User).where(User.google_sub == "sub-mgr"))).scalar_one()
+    assert user.role == Role.NATIONAL_MANAGER
+    assert user.region is None
+
+    async with await _admin_client() as admin:
+        await login_as(admin, db, Role.NATIONAL_MANAGER, username="admin-1")
+        assert (await admin.delete(f"/api/allowlist/{entry.id}")).status_code == 200
+        r = await admin.post("/api/allowlist", json={
+            "email": "manager@example.com", "role": "regional_manager", "region": "צפון",
+        })
+        assert r.status_code == 201
+
+    state2 = await _seed_state(client, db, state="s-second", nonce="n-second", verifier="v-second")
+    r2 = await client.get(CALLBACK, params={"code": "c", "state": state2}, follow_redirects=False)
+    assert r2.status_code == 302
+
+    await db.refresh(user)
+    assert user.role == Role.REGIONAL_MANAGER  # downgraded — the bug this fixes
+    assert user.region == "צפון"  # region synced too
+
+    logins = (
+        await db.execute(
+            select(AuditLog).where(AuditLog.action == "oauth_login").order_by(AuditLog.id)
+        )
+    ).scalars().all()
+    assert len(logins) == 2
+    second = logins[-1].details
+    assert second["role_changed_from"] == "national_manager"
+    assert second["role_changed_to"] == "regional_manager"
+    assert second["region_changed_from"] is None
+    assert second["region_changed_to"] == "צפון"
+
+
+@pytest.mark.asyncio
+async def test_returning_google_user_upgraded_on_reactivation(client, db):
+    """The reverse direction: reactivating at a HIGHER role must also apply
+    on the next login (the pre-fix code never wrote role/region again after
+    first provisioning, in either direction)."""
+    entry = await _add_allowlist(db, "riser@example.com", role=Role.TECHNICIAN, region=None)
+
+    state1 = await _seed_state(client, db, state="u-first", nonce="un-first", verifier="uv-first")
+    _override_provider(FakeProvider(
+        enabled=True, claims=_claims(sub="sub-riser", email="riser@example.com"),
+    ))
+    r1 = await client.get(CALLBACK, params={"code": "c", "state": state1}, follow_redirects=False)
+    assert r1.status_code == 302
+
+    user = (await db.execute(select(User).where(User.google_sub == "sub-riser"))).scalar_one()
+    assert user.role == Role.TECHNICIAN
+
+    async with await _admin_client() as admin:
+        await login_as(admin, db, Role.NATIONAL_MANAGER, username="admin-2")
+        assert (await admin.delete(f"/api/allowlist/{entry.id}")).status_code == 200
+        r = await admin.post("/api/allowlist", json={
+            "email": "riser@example.com", "role": "national_manager",
+        })
+        assert r.status_code == 201
+
+    state2 = await _seed_state(
+        client, db, state="u-second", nonce="un-second", verifier="uv-second",
+    )
+    r2 = await client.get(CALLBACK, params={"code": "c", "state": state2}, follow_redirects=False)
+    assert r2.status_code == 302
+
+    await db.refresh(user)
+    assert user.role == Role.NATIONAL_MANAGER  # upgraded
+
+    logins = (
+        await db.execute(
+            select(AuditLog).where(AuditLog.action == "oauth_login").order_by(AuditLog.id)
+        )
+    ).scalars().all()
+    second = logins[-1].details
+    assert second["role_changed_from"] == "technician"
+    assert second["role_changed_to"] == "national_manager"
+
+
+@pytest.mark.asyncio
+async def test_returning_google_user_same_role_no_audit_noise(client, db):
+    """Reactivating at the SAME role/region must still work (login succeeds,
+    role/region unchanged) but must not write spurious
+    role_changed_from/to (or region_changed_from/to) audit noise — the
+    re-sync is a genuine no-op in this case."""
+    entry = await _add_allowlist(db, "steady@example.com", role=Role.TECHNICIAN, region=None)
+
+    state1 = await _seed_state(client, db, state="n-first", nonce="nn-first", verifier="nv-first")
+    _override_provider(FakeProvider(
+        enabled=True, claims=_claims(sub="sub-steady", email="steady@example.com"),
+    ))
+    r1 = await client.get(CALLBACK, params={"code": "c", "state": state1}, follow_redirects=False)
+    assert r1.status_code == 302
+
+    user = (await db.execute(select(User).where(User.google_sub == "sub-steady"))).scalar_one()
+    assert user.role == Role.TECHNICIAN
+
+    async with await _admin_client() as admin:
+        await login_as(admin, db, Role.NATIONAL_MANAGER, username="admin-3")
+        assert (await admin.delete(f"/api/allowlist/{entry.id}")).status_code == 200
+        r = await admin.post("/api/allowlist", json={
+            "email": "steady@example.com", "role": "technician",
+        })
+        assert r.status_code == 201
+
+    state2 = await _seed_state(
+        client, db, state="n-second", nonce="nn-second", verifier="nv-second",
+    )
+    r2 = await client.get(CALLBACK, params={"code": "c", "state": state2}, follow_redirects=False)
+    assert r2.status_code == 302
+
+    await db.refresh(user)
+    assert user.role == Role.TECHNICIAN  # unchanged, still works
+
+    logins = (
+        await db.execute(
+            select(AuditLog).where(AuditLog.action == "oauth_login").order_by(AuditLog.id)
+        )
+    ).scalars().all()
+    assert len(logins) == 2
+    second = logins[-1].details
+    assert "role_changed_from" not in second
+    assert "role_changed_to" not in second
+    assert "region_changed_from" not in second
+    assert "region_changed_to" not in second
+    assert second == {"email": "steady@example.com", "user_id": user.id}
 
 
 # ------------------------------------------------------- the crux mandate --

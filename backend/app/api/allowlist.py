@@ -184,6 +184,13 @@ async def add_allowlist_entry(
         raise HTTPException(status_code=409, detail="already_allowlisted")
 
     reactivated = existing is not None
+    # Capture the grant this reactivation overwrites BEFORE mutating it, so
+    # the audit row below can record before->after in one place (LOW fix:
+    # previously only the new grant was recorded, leaving the prior
+    # role/region reconstructable only by digging up the entry's earlier
+    # allowlist_added/allowlist_revoked rows).
+    previous_role = existing.role.value if existing is not None else None
+    previous_region = existing.region if existing is not None else None
     if existing is not None:
         entry = existing
         entry.role = body.role
@@ -196,18 +203,22 @@ async def add_allowlist_entry(
         db.add(entry)
     await db.flush()
 
+    details: dict[str, object] = {
+        "id": entry.id,
+        "email": email,
+        "role": body.role.value,
+        "region": body.region,
+        "reactivated": reactivated,
+    }
+    if reactivated:
+        details["previous_role"] = previous_role
+        details["previous_region"] = previous_region
     db.add(
         AuditLog(
             actor=user.username,
             action="allowlist_added",
             entity="approved_email",
-            details={
-                "id": entry.id,
-                "email": email,
-                "role": body.role.value,
-                "region": body.region,
-                "reactivated": reactivated,
-            },
+            details=details,
         )
     )
     await db.commit()
