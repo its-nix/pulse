@@ -317,3 +317,130 @@ async def test_exchange_code_raises_when_disabled(monkeypatch):
     provider = GoogleOIDCProvider()
     with pytest.raises(OIDCError):
         await provider.exchange_code(code="c", code_verifier="v", nonce="n")
+
+
+# --- exchange_code: nbf/iat completeness hardening -----------------------------
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_exchange_code_rejects_future_nbf(oidc_settings, signing_key):
+    respx.get(_DISCOVERY_URL).mock(return_value=_discovery_response())
+    respx.get(_JWKS_URL).mock(return_value=_jwks_response(signing_key))
+    now = int(time.time())
+    # Well beyond the bounded clock-skew allowance.
+    id_token = _make_id_token(signing_key, nbf=now + 3600)
+    _mock_token_endpoint(id_token)
+
+    provider = GoogleOIDCProvider()
+    with pytest.raises(OIDCError):
+        await provider.exchange_code(code="c", code_verifier="v", nonce="expected-nonce")
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_exchange_code_rejects_future_iat(oidc_settings, signing_key):
+    respx.get(_DISCOVERY_URL).mock(return_value=_discovery_response())
+    respx.get(_JWKS_URL).mock(return_value=_jwks_response(signing_key))
+    now = int(time.time())
+    id_token = _make_id_token(signing_key, iat=now + 3600)
+    _mock_token_endpoint(id_token)
+
+    provider = GoogleOIDCProvider()
+    with pytest.raises(OIDCError):
+        await provider.exchange_code(code="c", code_verifier="v", nonce="expected-nonce")
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_exchange_code_accepts_valid_nbf(oidc_settings, signing_key):
+    """A valid (past/present) `nbf` must not be rejected — this is a
+    completeness check, not a stricter gate on the normal happy path."""
+    respx.get(_DISCOVERY_URL).mock(return_value=_discovery_response())
+    respx.get(_JWKS_URL).mock(return_value=_jwks_response(signing_key))
+    now = int(time.time())
+    id_token = _make_id_token(signing_key, nbf=now)
+    _mock_token_endpoint(id_token)
+
+    provider = GoogleOIDCProvider()
+    claims = await provider.exchange_code(code="c", code_verifier="v", nonce="expected-nonce")
+
+    assert claims.sub == "google-sub-123"
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_exchange_code_accepts_absent_nbf(oidc_settings, signing_key):
+    """`nbf` is an OPTIONAL claim — its absence (the default in
+    `_make_id_token`, same as Google's real tokens) must not be rejected."""
+    respx.get(_DISCOVERY_URL).mock(return_value=_discovery_response())
+    respx.get(_JWKS_URL).mock(return_value=_jwks_response(signing_key))
+    id_token = _make_id_token(signing_key)
+    _mock_token_endpoint(id_token)
+
+    provider = GoogleOIDCProvider()
+    claims = await provider.exchange_code(code="c", code_verifier="v", nonce="expected-nonce")
+
+    assert "nbf" not in claims.raw
+    assert claims.sub == "google-sub-123"
+
+
+# --- exchange_code: discovery scheme + malformed-JSON fail-closed --------------
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_exchange_code_rejects_non_https_token_endpoint(oidc_settings, signing_key):
+    respx.get(_DISCOVERY_URL).mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "issuer": "https://accounts.google.com",
+                "authorization_endpoint": "https://accounts.google.com/o/oauth2/v2/auth",
+                "token_endpoint": "http://oauth2.example/token",
+                "jwks_uri": _JWKS_URL,
+            },
+        )
+    )
+
+    provider = GoogleOIDCProvider()
+    with pytest.raises(OIDCError):
+        await provider.exchange_code(code="c", code_verifier="v", nonce="expected-nonce")
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_exchange_code_rejects_non_https_jwks_uri(oidc_settings, signing_key):
+    respx.get(_DISCOVERY_URL).mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "issuer": "https://accounts.google.com",
+                "authorization_endpoint": "https://accounts.google.com/o/oauth2/v2/auth",
+                "token_endpoint": _TOKEN_URL,
+                "jwks_uri": "http://oauth2.example/jwks",
+            },
+        )
+    )
+    id_token = _make_id_token(signing_key)
+    _mock_token_endpoint(id_token)
+
+    provider = GoogleOIDCProvider()
+    with pytest.raises(OIDCError):
+        await provider.exchange_code(code="c", code_verifier="v", nonce="expected-nonce")
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_exchange_code_rejects_non_json_token_response(oidc_settings, signing_key):
+    respx.get(_DISCOVERY_URL).mock(return_value=_discovery_response())
+    respx.get(_JWKS_URL).mock(return_value=_jwks_response(signing_key))
+    respx.post(_TOKEN_URL).mock(
+        return_value=httpx.Response(
+            200, content=b"not json", headers={"content-type": "text/plain"}
+        )
+    )
+
+    provider = GoogleOIDCProvider()
+    with pytest.raises(OIDCError):
+        await provider.exchange_code(code="c", code_verifier="v", nonce="expected-nonce")

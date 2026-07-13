@@ -35,8 +35,24 @@ B / Plan 11 Global Constraints):
   5. `exp` must not have passed.
   6. `nonce` must match the value generated for this login attempt.
   7. `email_verified` must be `True` (not merely truthy/a string).
+  8. `nbf` (if present) must not be in the future, and `iat` (if present)
+     must not be unreasonably in the future — both allow a small bounded
+     clock-skew (`_CLOCK_SKEW_S`) applied consistently to both checks.
+     Google never actually sets a future `nbf`/`iat`, so this is
+     spec-completeness hardening (OIDC/JWT allow it in principle), not a
+     fix for an observed bypass. `exp` (step 5) intentionally keeps its
+     existing zero-skew comparison — that check is already approved and
+     is not touched by this hardening pass.
 Any failure at any step raises `OIDCError` — see `provider.py`'s module
 docstring for why this is a hard security invariant, not a style choice.
+
+Additional defense-in-depth (not part of the ID-token claim checklist
+above, but hardened alongside it): the discovery-sourced `token_endpoint`
+and `jwks_uri` are required to be `https://` before use (in case
+discovery is ever repointed), and every `response.json()` call (token
+endpoint, discovery document, JWKS) is wrapped so a malformed 200 body
+raises `OIDCError` instead of an uncaught `json.JSONDecodeError` —
+fail-closed with the module's own exception type.
 """
 
 from __future__ import annotations
@@ -62,6 +78,22 @@ _VALID_ISSUERS = frozenset({"https://accounts.google.com", "accounts.google.com"
 _SCOPES = "openid email profile"
 _ALGORITHMS = ["RS256"]
 _HTTP_TIMEOUT_S = 10.0
+_CLOCK_SKEW_S = 60.0
+"""Bounded leniency for the `nbf`/`iat` future-timestamp checks only (see
+module docstring step 8). `exp` (step 5) deliberately keeps its existing
+zero-skew comparison — that logic is already approved and unchanged."""
+
+
+def _require_https(url: Any, *, field: str) -> str:
+    """Defense-in-depth: discovery-sourced endpoint URLs must be `https://`
+    before we ever hand them to `httpx` (which would carry `client_secret`
+    to `token_endpoint`). `_DISCOVERY_URL` itself is a hardcoded HTTPS
+    constant, but `token_endpoint`/`jwks_uri` come verbatim from the parsed
+    discovery JSON, so this guards against a repointed/compromised
+    discovery response."""
+    if not isinstance(url, str) or not url.startswith("https://"):
+        raise OIDCError(f"discovery {field} is not a valid https:// URL: {url!r}")
+    return url
 
 
 class GoogleOIDCProvider:
@@ -110,7 +142,7 @@ class GoogleOIDCProvider:
         try:
             async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT_S) as client:
                 discovery = await self._discovery_doc(client)
-                token_endpoint = discovery["token_endpoint"]
+                token_endpoint = _require_https(discovery["token_endpoint"], field="token_endpoint")
                 data = {
                     "code": code,
                     "client_id": self._client_id,
@@ -121,7 +153,12 @@ class GoogleOIDCProvider:
                 }
                 response = await client.post(token_endpoint, data=data)
                 response.raise_for_status()
-                token_response = response.json()
+                try:
+                    token_response = response.json()
+                except ValueError as exc:
+                    raise OIDCError(
+                        f"Google token endpoint response is not valid JSON: {exc}"
+                    ) from exc
                 id_token = token_response.get("id_token")
                 if not isinstance(id_token, str) or not id_token:
                     raise OIDCError("token endpoint response missing id_token")
@@ -152,7 +189,10 @@ class GoogleOIDCProvider:
         if self._discovery is None:
             response = await client.get(_DISCOVERY_URL)
             response.raise_for_status()
-            self._discovery = response.json()
+            try:
+                self._discovery = response.json()
+            except ValueError as exc:
+                raise OIDCError(f"Google discovery document is not valid JSON: {exc}") from exc
         return self._discovery
 
     async def _jwks_keyset(
@@ -160,10 +200,14 @@ class GoogleOIDCProvider:
     ) -> KeySet:
         if self._jwks is None or force_refresh:
             discovery = await self._discovery_doc(client)
-            jwks_uri = discovery["jwks_uri"]
+            jwks_uri = _require_https(discovery["jwks_uri"], field="jwks_uri")
             response = await client.get(jwks_uri)
             response.raise_for_status()
-            self._jwks = KeySet.import_key_set(response.json())
+            try:
+                jwks_json = response.json()
+            except ValueError as exc:
+                raise OIDCError(f"JWKS response is not valid JSON: {exc}") from exc
+            self._jwks = KeySet.import_key_set(jwks_json)
         return self._jwks
 
     async def _verify_id_token(self, client: httpx.AsyncClient, id_token: str) -> dict[str, Any]:
@@ -186,7 +230,7 @@ class GoogleOIDCProvider:
         return dict(token.claims)
 
     def _validate_claims(self, claims: dict[str, Any], *, nonce: str) -> None:
-        """Steps 3-7 of the module docstring's validation checklist."""
+        """Steps 3-8 of the module docstring's validation checklist."""
         iss = claims.get("iss")
         if iss not in _VALID_ISSUERS:
             raise OIDCError(f"unexpected id_token issuer: {iss!r}")
@@ -204,6 +248,22 @@ class GoogleOIDCProvider:
 
         if claims.get("email_verified") is not True:
             raise OIDCError("Google account email is not verified")
+
+        # Step 8 (completeness hardening, see module docstring): both
+        # claims are OPTIONAL per OIDC/JWT — absent is fine, only a
+        # future value (beyond a small bounded skew) is rejected. Google
+        # never actually sets a future nbf/iat; this guards the spec gap
+        # rather than an observed bypass.
+        now = time.time()
+        nbf = claims.get("nbf")
+        if nbf is not None:
+            if not isinstance(nbf, int | float) or nbf > now + _CLOCK_SKEW_S:
+                raise OIDCError("id_token nbf (not-before) is in the future")
+
+        iat = claims.get("iat")
+        if iat is not None:
+            if not isinstance(iat, int | float) or iat > now + _CLOCK_SKEW_S:
+                raise OIDCError("id_token iat (issued-at) is unreasonably in the future")
 
 
 class _DisabledOIDCProvider:
