@@ -13,10 +13,15 @@ existing LOCAL account:
      Google user; it can never match a local account (only a
      `auth_provider='google'` user ever has `google_sub` set).
   2. Only if (1) misses: `User.username == normalize_email(claims.email)`
-     **AND** that user's `auth_provider == 'google'` — a defensive re-link
-     for the (should-not-happen-in-practice) case where a Google user's
+     **AND** that user's `auth_provider == 'google'` **AND** that user's
+     `google_sub` is currently `None` — a defensive re-link for the
+     (should-not-happen-in-practice) case where a Google user's
      `google_sub` lookup somehow missed. This still can never match a
      LOCAL user, because of the explicit `auth_provider == 'google'` guard.
+     If that user's `google_sub` is already set to a *different* subject,
+     it is never overwritten — case (3) below applies instead (JIT-provision
+     a separate user), since re-linking to a different Google identity would
+     silently reassign an existing account's OAuth binding.
   3. Anything else — no existing user, OR an existing user matched by
      username but it is `auth_provider='local'` — is **not linked**. A
      brand-new `auth_provider='google'` user is JIT-provisioned instead,
@@ -46,9 +51,23 @@ this invariant is ever violated by a future change.
 
 **Transient handshake state:** see `app.models.oauth_state.OAuthState`'s
 module docstring for the DB-table-vs-in-process-dict decision. `state` is
-single-use — deleted the instant it's read by `/callback`, before even
-checking whether it's expired, so a replayed `state` can never succeed
-twice regardless of how the rest of the callback turns out.
+single-use — consumed atomically (`DELETE ... RETURNING`, so two
+concurrent callbacks can never both consume the same row) the instant
+it's read by `/callback`, before even checking whether it's expired, so a
+replayed `state` can never succeed twice regardless of how the rest of
+the callback turns out.
+
+**Login-CSRF hardening (RFC 6749 §10.12):** the DB row alone only proves
+"some browser started a flow with this state" — it does not prove *this*
+request came from *that* browser. `/start` therefore also sets a
+short-lived `pdm_oauth_state` cookie (value = `state`) scoped to
+`/api/auth/google`, `SameSite=Lax` (not `Strict` — the callback is a
+cross-site top-level redirect from Google, which a `Strict` cookie would
+not be sent on). `/callback` requires that cookie to be present and equal
+to the `state` query param *before* it ever touches the DB row; a missing
+or mismatched cookie is rejected as CSRF (400, nothing consumed, no
+session created) without needing a DB round-trip to tell attacker from
+victim.
 
 **Provider caching:** `GoogleOIDCProvider` caches Google's discovery
 document/JWKS on the INSTANCE, not globally (Task 2 report) — so this
@@ -69,7 +88,7 @@ import secrets
 from datetime import UTC, datetime, timedelta
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Cookie, Depends, HTTPException
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
 from sqlalchemy import delete, select
@@ -89,6 +108,10 @@ from app.services import auth as auth_svc
 router = APIRouter(prefix="/api/auth/google")
 
 _STATE_TTL = timedelta(minutes=10)
+
+# Login-CSRF binding cookie (RFC 6749 §10.12) — see module docstring. Scoped
+# to this router's own prefix so it never leaks onto unrelated requests.
+_OAUTH_STATE_COOKIE = "pdm_oauth_state"
 
 # Module-level singleton so `GoogleOIDCProvider`'s discovery/JWKS cache
 # persists across login attempts (see module docstring). `None` until the
@@ -135,6 +158,33 @@ def _cookie_kwargs() -> dict:
     }
 
 
+def _oauth_state_cookie_kwargs() -> dict:
+    """Login-CSRF binding cookie (RFC 6749 §10.12) — see module docstring.
+
+    `SameSite=Lax`, deliberately NOT `Strict`: `/callback` arrives as a
+    cross-site top-level navigation (Google's redirect back to us), and a
+    `Strict` cookie is dropped on exactly that request, which would break
+    every real login. `Lax` still withholds the cookie from cross-site
+    XHR/iframe/subrequests, which is all this binding needs to defeat.
+    `Max-Age` matches `_STATE_TTL` — the cookie and the DB row it binds to
+    go stale together. `Path` is scoped to this router's own prefix so it
+    is only ever sent to `/start`/`/callback`, never other endpoints.
+    """
+    return {
+        "httponly": True,
+        "samesite": "lax",
+        "secure": settings.env != "dev",
+        "max_age": int(_STATE_TTL.total_seconds()),
+        "path": "/api/auth/google",
+    }
+
+
+def _clear_oauth_state_cookie(response: RedirectResponse) -> None:
+    """Expire the binding cookie on the terminal redirect — it is single-use,
+    same as the DB row it's tied to."""
+    response.delete_cookie(_OAUTH_STATE_COOKIE, path="/api/auth/google")
+
+
 def _username_base(email: str) -> str:
     local_part = email.split("@", 1)[0].strip()
     return local_part[:56] or "google-user"
@@ -172,9 +222,17 @@ async def _find_or_provision_user(
     existing = (
         await db.execute(select(User).where(User.username == email))
     ).scalar_one_or_none()
-    if existing is not None and existing.auth_provider == "google":
+    if (
+        existing is not None
+        and existing.auth_provider == "google"
+        and existing.google_sub is None
+    ):
         # Defensive re-link only — see module docstring case 2. Cannot
-        # match a local user: guarded by `auth_provider == "google"`.
+        # match a local user: guarded by `auth_provider == "google"`. Only
+        # re-link when `google_sub` is currently unset — if it's already
+        # bound to a DIFFERENT subject, do not overwrite it (that would
+        # silently reassign an existing account's OAuth binding); fall
+        # through to JIT-provisioning a separate user instead.
         existing.google_sub = claims.sub
         return existing
 
@@ -232,7 +290,9 @@ async def google_start(
     await db.commit()
 
     url = provider.authorization_url(state=state, nonce=nonce, code_challenge=code_challenge)
-    return RedirectResponse(url=url, status_code=302)
+    redirect = RedirectResponse(url=url, status_code=302)
+    redirect.set_cookie(_OAUTH_STATE_COOKIE, state, **_oauth_state_cookie_kwargs())
+    return redirect
 
 
 @router.get("/callback")
@@ -241,23 +301,36 @@ async def google_callback(
     state: str,
     provider: Annotated[OIDCProvider, Depends(_get_provider)],
     db: Annotated[AsyncSession, Depends(get_db)],
+    oauth_state_cookie: Annotated[str | None, Cookie(alias=_OAUTH_STATE_COOKIE)] = None,
 ) -> RedirectResponse:
     if not provider.enabled():
         raise HTTPException(status_code=404)
 
-    stored = (
-        await db.execute(select(OAuthState).where(OAuthState.state == state))
-    ).scalar_one_or_none()
-    if stored is None:
+    # Login-CSRF binding check (RFC 6749 §10.12) — see module docstring.
+    # Must hold BEFORE we ever touch the DB row: a missing/mismatched
+    # cookie means this request did not originate from the browser that
+    # called `/start`, so we reject it without consuming anything or
+    # creating a session. The row stays intact for the legitimate browser
+    # (the one actually holding the matching cookie) to still complete.
+    if oauth_state_cookie is None or oauth_state_cookie != state:
         raise HTTPException(status_code=400, detail="invalid_state")
 
-    nonce, code_verifier = stored.nonce, stored.code_verifier
-    expired = stored.created_at < datetime.now(UTC) - _STATE_TTL
-    # Single-use regardless of outcome (CSRF/replay hardening): consume now,
-    # before even checking expiry, so a retried request with this state can
-    # never succeed twice.
-    await db.delete(stored)
+    # Atomic single-use consume: `DELETE ... RETURNING` in one statement so
+    # two concurrent callbacks for the same `state` can never both read a
+    # live row before either delete commits (the select-then-delete this
+    # replaces was a genuine, if narrow, TOCTOU).
+    result = await db.execute(
+        delete(OAuthState)
+        .where(OAuthState.state == state)
+        .returning(OAuthState.nonce, OAuthState.code_verifier, OAuthState.created_at)
+    )
+    row = result.first()
     await db.commit()
+    if row is None:
+        raise HTTPException(status_code=400, detail="invalid_state")
+
+    nonce, code_verifier, created_at = row
+    expired = created_at < datetime.now(UTC) - _STATE_TTL
     if expired:
         raise HTTPException(status_code=400, detail="invalid_state")
 
@@ -266,7 +339,9 @@ async def google_callback(
     except OIDCError:
         # No PII beyond "an OIDC exchange failed" — never log/audit the code
         # or any claim contents on this path.
-        return RedirectResponse(url="/?auth_error=oidc", status_code=302)
+        redirect = RedirectResponse(url="/?auth_error=oidc", status_code=302)
+        _clear_oauth_state_cookie(redirect)
+        return redirect
 
     if not claims.email_verified:
         # Defense-in-depth only: `GoogleOIDCProvider.exchange_code` (Task 2)
@@ -275,14 +350,18 @@ async def google_callback(
         # kept so a differently-behaved `OIDCProvider` can never bypass it.
         db.add(AuditLog(action="oauth_login_denied", details={"reason": "email_not_verified"}))
         await db.commit()
-        return RedirectResponse(url="/?auth_error=denied", status_code=302)
+        redirect = RedirectResponse(url="/?auth_error=denied", status_code=302)
+        _clear_oauth_state_cookie(redirect)
+        return redirect
 
     email = normalize_email(claims.email)
     entry = await find_active(db, email)
     if entry is None:
         db.add(AuditLog(actor=email, action="oauth_login_denied", details={"email": email}))
         await db.commit()
-        return RedirectResponse(url="/?auth_error=denied", status_code=302)
+        redirect = RedirectResponse(url="/?auth_error=denied", status_code=302)
+        _clear_oauth_state_cookie(redirect)
+        return redirect
 
     user = await _find_or_provision_user(db, claims=claims, entry=entry)
     await db.flush()  # assigns user.id for a freshly-created user
@@ -299,4 +378,5 @@ async def google_callback(
 
     redirect = RedirectResponse(url="/", status_code=302)
     redirect.set_cookie(SESSION_COOKIE, token, **_cookie_kwargs())
+    _clear_oauth_state_cookie(redirect)
     return redirect
