@@ -138,5 +138,19 @@ class Settings(BaseSettings):
     # VAPID/OpenCode above).
     oauth_seed_emails: str = ""
 
+    # Google OIDC provider (Plan 11 Task 2, spec Track B): auth-code + PKCE
+    # sign-in against Google's discovery doc + JWKS (app.auth.google
+    # .GoogleOIDCProvider). Empty client id -> the provider is disabled
+    # (GoogleOIDCProvider.enabled() False, app.auth.google.get_oidc_provider
+    # returns a disabled sentinel) — same optional-feature pattern as
+    # VAPID/OpenCode above: the demo never requires a real Google OAuth
+    # client, and Task 3's endpoints/Task 5's button stay hidden/404 until
+    # these are set. `google_oauth_redirect_uri` must be an exact HTTPS
+    # origin match of the client registered in Google Cloud Console (Plan
+    # 11 Global Constraints: HTTPS-only redirect).
+    google_oauth_client_id: str = ""
+    google_oauth_client_secret: str = ""
+    google_oauth_redirect_uri: str = ""
+
 
 settings = Settings()
