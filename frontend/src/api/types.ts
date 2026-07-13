@@ -214,6 +214,11 @@ export interface VapidKeyResponse {
   key: string;
 }
 
+/** `GET /api/auth/google/enabled` (Plan 11 Task 3/5). `false` hides the Google sign-in button. */
+export interface GoogleEnabledResponse {
+  enabled: boolean;
+}
+
 /** Work-plan module shapes (Plan 6 Task 2/3/4, PRD §4.3). */
 export type WorkOrderStatus = "planned" | "in_progress" | "done";
 export type WorkOrderType = "preventive" | "inspection" | "ai";
