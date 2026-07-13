@@ -66,6 +66,13 @@ export default function Header({ alertsCount = 0 }: HeaderProps) {
               פאנל הדגמה
             </Link>
           )}
+          {/* Plan 11 Task 6: subtle, national-manager-only entry point to the allowlist admin
+              screen — same pattern as the demo panel link above. */}
+          {user?.role === NATIONAL_MANAGER_ROLE && (
+            <Link to="/admin/allowlist" className="text-xs text-slate-400 hover:text-slate-600">
+              ניהול הרשאות
+            </Link>
+          )}
         </div>
       </div>
 

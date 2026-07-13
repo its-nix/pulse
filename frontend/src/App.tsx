@@ -16,6 +16,7 @@ const AlertsPage = lazy(() => import("./alerts/AlertsPage"));
 const InsightsPage = lazy(() => import("./insights/InsightsPage"));
 const EnergyPage = lazy(() => import("./energy/EnergyPage"));
 const DemoPage = lazy(() => import("./demo/DemoPage"));
+const AllowlistPage = lazy(() => import("./admin/AllowlistPage"));
 
 function RouteLoadingFallback() {
   return (
@@ -44,6 +45,9 @@ function ShellContent() {
             {/* Plan 7 Task 5: national-manager-only, deliberately NOT in TabNav (spec §4.7) —
                 reached via Header's small "פאנל הדגמה" link or direct navigation. */}
             <Route path="/demo" element={<DemoPage />} />
+            {/* Plan 11 Task 6: national-manager-only allowlist admin screen, reached via
+                Header's "ניהול הרשאות" link or direct navigation. */}
+            <Route path="/admin/allowlist" element={<AllowlistPage />} />
           </Routes>
         </Suspense>
       </main>

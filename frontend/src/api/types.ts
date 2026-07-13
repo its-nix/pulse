@@ -219,6 +219,32 @@ export interface GoogleEnabledResponse {
   enabled: boolean;
 }
 
+/** Allowlist admin screen (Plan 11 Task 6, `/admin/allowlist`, national-manager-only). Mirrors
+ * `backend/app/models/user.py`'s `Role` StrEnum values verbatim. */
+export type AllowlistRole = "national_manager" | "regional_manager" | "technician" | "executive";
+
+/** `GET /api/allowlist` item / `POST /api/allowlist` and `DELETE /api/allowlist/{id}` response
+ * (`backend/app/api/allowlist.py`'s `AllowlistOut`, verbatim field-for-field). */
+export interface AllowlistEntry {
+  id: number;
+  email: string;
+  role: AllowlistRole;
+  role_label_he: string;
+  region: string | null;
+  added_by_username: string | null;
+  added_at: string;
+  revoked_at: string | null;
+  active: boolean;
+}
+
+/** `POST /api/allowlist` body (`backend/app/api/allowlist.py`'s `AllowlistCreateIn`). `region` is
+ * omitted/null for every role except `regional_manager`, which requires it (422 otherwise). */
+export interface AllowlistCreateBody {
+  email: string;
+  role: AllowlistRole;
+  region?: string | null;
+}
+
 /** Work-plan module shapes (Plan 6 Task 2/3/4, PRD §4.3). */
 export type WorkOrderStatus = "planned" | "in_progress" | "done";
 export type WorkOrderType = "preventive" | "inspection" | "ai";

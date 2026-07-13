@@ -86,3 +86,16 @@ test("hides the demo panel link for every other role", async () => {
   await screen.findByText("אריק — מנהל אחזקה ארצי");
   expect(screen.queryByRole("link", { name: "פאנל הדגמה" })).not.toBeInTheDocument();
 });
+
+// Plan 11 Task 6: the allowlist admin screen's header entry point is national-manager-only too.
+test("shows the allowlist admin link for a national manager, pointing at /admin/allowlist", async () => {
+  renderHeader();
+  const link = await screen.findByRole("link", { name: "ניהול הרשאות" });
+  expect(link.getAttribute("href")).toBe("/admin/allowlist");
+});
+
+test("hides the allowlist admin link for every other role", async () => {
+  renderHeader(["/"], "regional_manager");
+  await screen.findByText("אריק — מנהל אחזקה ארצי");
+  expect(screen.queryByRole("link", { name: "ניהול הרשאות" })).not.toBeInTheDocument();
+});
