@@ -72,6 +72,20 @@ async def login(
         await db.commit()
         raise LoginError("inactive")
 
+    # Plan 11 Task 3 mandate: this function is the LOCAL password+TOTP path
+    # only. A `auth_provider='google'` user (Plan 11) has neither
+    # `password_hash` nor `totp_secret` set — without this guard, the
+    # `cast(str, ...)`s below would hand a real `None` to
+    # `verify_password`/`totp_step_for` at runtime and raise an unhandled
+    # `AttributeError`/crash (a 500), not a clean login rejection. Reject
+    # here instead, the same way an unknown/locked/inactive user is
+    # rejected. Every `auth_provider='local'` user still has both fields
+    # set (unchanged invariant) — this does not weaken the local path.
+    if user.auth_provider != "local" or user.password_hash is None or user.totp_secret is None:
+        _audit(db, username, "login_failed", why="not_local_auth")
+        await db.commit()
+        raise LoginError("bad_credentials")
+
     # TOTP replay guard (Plan 9 Task 2c): `totp_step_for` matches `totp_code`
     # against the same ±1-step clock-skew window `verify_totp` used to, but
     # also returns WHICH step matched. A step already recorded as consumed
@@ -106,6 +120,25 @@ async def login(
     user.failed_attempts = 0
     user.locked_until = None
     user.last_totp_step = totp_step
+    token = issue_session(db, user, now=now)
+    _audit(db, username, "login_success")
+    await db.commit()
+    return user, token
+
+
+def issue_session(db: AsyncSession, user: User, *, now: datetime | None = None) -> str:
+    """Create + stage a `pdm_session` `AuthSession` row for `user` (caller
+    commits). No credential/TOTP check happens here — the caller has
+    already established trust (this module's own `login()` after its
+    password+TOTP check, or Plan 11 Task 3's `app/api/oauth.py` callback
+    after a validated Google identity + allowlist match). Returns the raw
+    token (never persisted itself; only its sha256 hash is, same as
+    `login()`'s prior inline version of this same logic, which this
+    function replaces — Task 3's OAuth callback reuses this exact
+    session-creation rather than duplicating or weakening it).
+    """
+    if now is None:
+        now = datetime.now(UTC)
     token = new_session_token()
     db.add(
         AuthSession(
@@ -114,9 +147,7 @@ async def login(
             expires_at=now + timedelta(minutes=settings.session_ttl_minutes),
         )
     )
-    _audit(db, username, "login_success")
-    await db.commit()
-    return user, token
+    return token
 
 
 async def get_session_user(db: AsyncSession, token: str) -> User | None:

@@ -14,6 +14,7 @@ from app.models.fleet import (
 )
 from app.models.insight import INSIGHT_ICONS, INSIGHT_LABELS, InsightCard, InsightCategory
 from app.models.notification import MuteRule, NotificationDelivery, OutboxMessage
+from app.models.oauth_state import OAuthState
 from app.models.reading import Reading
 from app.models.scenario import ScenarioRun, ScenarioStatus
 from app.models.score_snapshot import ScoreSnapshot
@@ -52,6 +53,7 @@ __all__ = [
     "MonitoringPoint",
     "MuteRule",
     "NotificationDelivery",
+    "OAuthState",
     "OutboxMessage",
     "Reading",
     "Region",

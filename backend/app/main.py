@@ -21,6 +21,7 @@ from app.api.energy import router as energy_router
 from app.api.insights import router as insights_router
 from app.api.live import router as live_router
 from app.api.notify_ws import router as notify_ws_router
+from app.api.oauth import router as oauth_router
 from app.api.overview import router as overview_router
 from app.api.push import router as push_router
 from app.api.thresholds import router as thresholds_router
@@ -526,6 +527,7 @@ app = FastAPI(
     lifespan=lifespan,
 )
 app.include_router(auth_router)
+app.include_router(oauth_router)
 app.include_router(branches_router)
 app.include_router(branch_detail_router)
 app.include_router(overview_router)
