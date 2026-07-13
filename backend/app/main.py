@@ -13,6 +13,7 @@ from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.alerts import router as alerts_router
+from app.api.allowlist import router as allowlist_router
 from app.api.auth import router as auth_router
 from app.api.branch_detail import router as branch_detail_router
 from app.api.branches import router as branches_router
@@ -528,6 +529,7 @@ app = FastAPI(
 )
 app.include_router(auth_router)
 app.include_router(oauth_router)
+app.include_router(allowlist_router)
 app.include_router(branches_router)
 app.include_router(branch_detail_router)
 app.include_router(overview_router)
