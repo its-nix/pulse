@@ -9,11 +9,14 @@ discipline × region combination (`SEED_ASSIGNEES` below).
 
 import asyncio
 import os
+from typing import cast
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.security import hash_password, new_totp_secret, totp_provisioning_uri
+from app.models.approved_email import ApprovedEmail, normalize_email
 from app.models.fleet import Region
 from app.models.user import Role, User
 from app.models.workorder import Assignee, AssigneeKind, Discipline
@@ -87,7 +90,12 @@ async def seed(db: AsyncSession) -> list[tuple[str, str]]:
     users = (
         await db.execute(select(User).where(User.username.in_(demo_usernames)))
     ).scalars()
-    return [(u.username, totp_provisioning_uri(u.totp_secret, u.username)) for u in users]
+    # Demo users are always `auth_provider='local'` with a freshly-generated
+    # secret (`new_totp_secret()` above) — `totp_secret` is `str | None` at
+    # the type level only because of Plan 11's Google-OAuth nullable columns.
+    return [
+        (u.username, totp_provisioning_uri(cast(str, u.totp_secret), u.username)) for u in users
+    ]
 
 
 async def seed_assignees(db: AsyncSession) -> int:
@@ -130,6 +138,83 @@ async def seed_assignees(db: AsyncSession) -> int:
     return inserted
 
 
+_REGION_BY_VALUE = {r.value: r for r in Region}
+_REGIONAL_ROLES = {Role.REGIONAL_MANAGER, Role.TECHNICIAN}
+
+
+def _parse_oauth_seed_emails(csv: str) -> list[dict]:
+    """Parse `OAUTH_SEED_EMAILS` (`email:role[:region]`, comma-separated)
+    into `ApprovedEmail`-ready specs. Raises `ValueError` on a malformed
+    entry (unknown role/region, or a region mismatch — required for
+    `REGIONAL_MANAGER`/`TECHNICIAN`, forbidden for
+    `NATIONAL_MANAGER`/`EXECUTIVE`, same rule Task 4's admin API validates)
+    — fail loud at startup rather than silently skip a typo'd config entry.
+    """
+    specs: list[dict] = []
+    for raw in csv.split(","):
+        entry = raw.strip()
+        if not entry:
+            continue
+        parts = entry.split(":")
+        if len(parts) not in (2, 3):
+            raise ValueError(f"OAUTH_SEED_EMAILS: malformed entry {entry!r}")
+        email, role_str = parts[0], parts[1]
+        region_str: str | None = parts[2] if len(parts) == 3 else None
+        try:
+            role = Role(role_str)
+        except ValueError as exc:
+            raise ValueError(f"OAUTH_SEED_EMAILS: unknown role {role_str!r} in {entry!r}") from exc
+        region: str | None = None
+        if region_str:
+            if region_str not in _REGION_BY_VALUE:
+                raise ValueError(
+                    f"OAUTH_SEED_EMAILS: unknown region {region_str!r} in {entry!r}"
+                )
+            region = region_str
+        if role in _REGIONAL_ROLES and region is None:
+            raise ValueError(f"OAUTH_SEED_EMAILS: {role.value} requires a region in {entry!r}")
+        if role not in _REGIONAL_ROLES and region is not None:
+            raise ValueError(
+                f"OAUTH_SEED_EMAILS: {role.value} must not carry a region in {entry!r}"
+            )
+        specs.append({"email": normalize_email(email), "role": role, "region": region})
+    return specs
+
+
+async def seed_approved_emails(db: AsyncSession) -> int:
+    """Idempotent (check-before-insert by normalized email, same pattern as
+    `seed`/`seed_assignees`) provisioning of `OAUTH_SEED_EMAILS`-configured
+    allowlist entries. `added_by` is left `None` — no acting admin at
+    startup (see `app.models.approved_email.ApprovedEmail` docstring).
+    Returns the number of rows inserted; no-ops (returns 0) when
+    `settings.oauth_seed_emails` is empty (the default — never required for
+    the demo to boot).
+    """
+    if not settings.oauth_seed_emails.strip():
+        return 0
+
+    specs = _parse_oauth_seed_emails(settings.oauth_seed_emails)
+    if not specs:
+        return 0
+
+    existing_emails = set(
+        (await db.execute(select(ApprovedEmail.email))).scalars().all()
+    )
+
+    inserted = 0
+    for spec in specs:
+        if spec["email"] in existing_emails:
+            continue
+        db.add(ApprovedEmail(
+            email=spec["email"], role=spec["role"], region=spec["region"], added_by=None,
+        ))
+        existing_emails.add(spec["email"])
+        inserted += 1
+
+    await db.commit()
+    return inserted
+
+
 async def _main() -> None:
     from app.core.db import SessionLocal
 
@@ -138,6 +223,8 @@ async def _main() -> None:
             print(f"{username}: {uri}")
         inserted = await seed_assignees(db)
         print(f"Assignees inserted: {inserted}")
+        allowlist_inserted = await seed_approved_emails(db)
+        print(f"Approved emails inserted: {allowlist_inserted}")
 
 
 if __name__ == "__main__":

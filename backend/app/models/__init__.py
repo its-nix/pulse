@@ -1,6 +1,7 @@
 """ORM models. Import all model modules here so Alembic sees them."""
 
 from app.models.alert import Alert, AlertSeverity, AlertStatus
+from app.models.approved_email import ApprovedEmail
 from app.models.audit import AuditLog
 from app.models.finding import Finding, FindingKind, FindingSeverity
 from app.models.fleet import (
@@ -31,6 +32,7 @@ __all__ = [
     "Alert",
     "AlertSeverity",
     "AlertStatus",
+    "ApprovedEmail",
     "Assignee",
     "AssigneeKind",
     "AuditLog",

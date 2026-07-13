@@ -1,12 +1,14 @@
 import pytest
 from sqlalchemy import func, select
 
+from app.core.config import settings
 from app.engine.seed_thresholds import DEFAULT_THRESHOLDS, seed_if_empty
+from app.models.approved_email import ApprovedEmail
 from app.models.fleet import Region
 from app.models.threshold import ThresholdConfig
 from app.models.user import Role, User
 from app.models.workorder import Assignee, AssigneeKind, Discipline
-from app.seed import SEED_ASSIGNEES, seed, seed_assignees
+from app.seed import SEED_ASSIGNEES, seed, seed_approved_emails, seed_assignees
 
 DEMO_USER_COUNT = 8  # arik, dana.north, yossi.center, avi.south, noa.jerusalem,
 # rami.tech, moshe.tech, galit.exec
@@ -171,6 +173,79 @@ async def test_seed_if_empty_seeds_defaults_when_table_empty(db):
 
     count = (await db.execute(select(func.count()).select_from(ThresholdConfig))).scalar_one()
     assert count == 13
+
+
+# --- Plan 11 Task 1: OAUTH_SEED_EMAILS allowlist seed hook --------------------
+
+
+@pytest.mark.asyncio
+async def test_seed_approved_emails_noop_when_config_empty(db, monkeypatch):
+    monkeypatch.setattr(settings, "oauth_seed_emails", "")
+    inserted = await seed_approved_emails(db)
+    assert inserted == 0
+    count = (await db.execute(select(func.count()).select_from(ApprovedEmail))).scalar_one()
+    assert count == 0
+
+
+@pytest.mark.asyncio
+async def test_seed_approved_emails_parses_role_and_region(db, monkeypatch):
+    monkeypatch.setattr(
+        settings, "oauth_seed_emails",
+        "arik@example.com:national_manager,"
+        f"dana@example.com:regional_manager:{Region.NORTH.value}",
+    )
+    inserted = await seed_approved_emails(db)
+    assert inserted == 2
+
+    rows = {r.email: r for r in (await db.execute(select(ApprovedEmail))).scalars().all()}
+    assert rows["arik@example.com"].role == Role.NATIONAL_MANAGER
+    assert rows["arik@example.com"].region is None
+    assert rows["arik@example.com"].added_by is None
+    assert rows["dana@example.com"].role == Role.REGIONAL_MANAGER
+    assert rows["dana@example.com"].region == Region.NORTH.value
+
+
+@pytest.mark.asyncio
+async def test_seed_approved_emails_lowercases_email(db, monkeypatch):
+    monkeypatch.setattr(settings, "oauth_seed_emails", "Arik@Example.com:executive")
+    await seed_approved_emails(db)
+    row = (await db.execute(select(ApprovedEmail))).scalar_one()
+    assert row.email == "arik@example.com"
+
+
+@pytest.mark.asyncio
+async def test_seed_approved_emails_is_idempotent(db, monkeypatch):
+    monkeypatch.setattr(settings, "oauth_seed_emails", "arik@example.com:national_manager")
+    first = await seed_approved_emails(db)
+    assert first == 1
+    second = await seed_approved_emails(db)
+    assert second == 0
+    count = (await db.execute(select(func.count()).select_from(ApprovedEmail))).scalar_one()
+    assert count == 1
+
+
+@pytest.mark.asyncio
+async def test_seed_approved_emails_rejects_regional_role_without_region(db, monkeypatch):
+    monkeypatch.setattr(settings, "oauth_seed_emails", "dana@example.com:regional_manager")
+    with pytest.raises(ValueError, match="requires a region"):
+        await seed_approved_emails(db)
+
+
+@pytest.mark.asyncio
+async def test_seed_approved_emails_rejects_national_role_with_region(db, monkeypatch):
+    monkeypatch.setattr(
+        settings, "oauth_seed_emails",
+        f"arik@example.com:national_manager:{Region.NORTH.value}",
+    )
+    with pytest.raises(ValueError, match="must not carry a region"):
+        await seed_approved_emails(db)
+
+
+@pytest.mark.asyncio
+async def test_seed_approved_emails_rejects_unknown_role(db, monkeypatch):
+    monkeypatch.setattr(settings, "oauth_seed_emails", "arik@example.com:superadmin")
+    with pytest.raises(ValueError, match="unknown role"):
+        await seed_approved_emails(db)
 
 
 @pytest.mark.asyncio

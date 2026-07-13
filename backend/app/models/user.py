@@ -23,8 +23,25 @@ class User(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     username: Mapped[str] = mapped_column(String(64), unique=True, index=True)
-    password_hash: Mapped[str] = mapped_column(String(256))
-    totp_secret: Mapped[str] = mapped_column(String(64))
+    # Nullable as of Plan 11 Task 1 (Google OAuth): a `auth_provider='google'`
+    # JIT-provisioned user (Task 3) has neither — Google SSO satisfies 2FA on
+    # its own (Plan 11 Global Constraints), so there is no app TOTP secret,
+    # and there is no local password at all. `auth_provider='local'` accounts
+    # (the existing/only path through v0.1) keep both set and keep mandatory
+    # TOTP unchanged — that path is not weakened by this change.
+    password_hash: Mapped[str | None] = mapped_column(String(256), default=None)
+    totp_secret: Mapped[str | None] = mapped_column(String(64), default=None)
+    # 'local' | 'google'. Plain `str` (not a PG `Enum`) — this project's
+    # documented convention for small, closed, code-validated value sets
+    # (see `app.models.notification` module docstring, project memory
+    # `alembic-enum-downgrade-pitfall`): one fewer enum type an Alembic
+    # downgrade must explicitly `.drop()`.
+    auth_provider: Mapped[str] = mapped_column(String(16), server_default="local")
+    # Google's stable per-account subject id (`sub` claim). Unique + nullable:
+    # only `auth_provider='google'` users ever have one; Task 3 looks up an
+    # existing Google user by this column first (falling back to email, then
+    # JIT-creating) so a re-login never creates a duplicate user.
+    google_sub: Mapped[str | None] = mapped_column(String(255), unique=True, default=None)
     role: Mapped[Role] = mapped_column(Enum(Role, values_callable=lambda e: [m.value for m in e]))
     region: Mapped[str | None] = mapped_column(String(32), default=None)
     display_name: Mapped[str] = mapped_column(String(128))

@@ -127,5 +127,16 @@ class Settings(BaseSettings):
     session_purge_hour: int = 3
     session_purge_minute: int = 15
 
+    # Google OAuth allowlist demo seed (Plan 11 Task 1, spec Track B): the
+    # owner adds real allowlist entries via the national-manager-only admin
+    # screen (Task 4) — this is only a convenience for provisioning a demo's
+    # initial entries without that screen. CSV of `email:role[:region]`
+    # (region required for regional_manager/technician, forbidden for
+    # national_manager/executive — same rule Task 4's admin API validates).
+    # Empty string (default) -> `app.seed.seed_approved_emails` is a no-op;
+    # never required for the demo to boot (same optional-feature pattern as
+    # VAPID/OpenCode above).
+    oauth_seed_emails: str = ""
+
 
 settings = Settings()

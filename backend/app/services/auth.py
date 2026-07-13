@@ -77,11 +77,21 @@ async def login(
     # also returns WHICH step matched. A step already recorded as consumed
     # (<= `user.last_totp_step`) is rejected here even though the code is
     # still cryptographically valid — each step is usable at most once.
-    totp_step = totp_step_for(user.totp_secret, totp_code, now=now)
+    #
+    # `totp_secret`/`password_hash` are `str | None` at the type level as of
+    # Plan 11 Task 1 (Google OAuth users have neither — see
+    # `app.models.user.User` docstring). This login function is the LOCAL
+    # (`auth_provider='local'`) path only, and every local user still has
+    # both set (unchanged invariant); the `cast`s below document that, not
+    # weaken it. A `google` user reaching this endpoint would `cast` a
+    # `None` and crash on the TOTP/hash call rather than silently
+    # succeed — Task 3 is responsible for keeping such a user off this path
+    # entirely (its own login endpoint dispatches by `auth_provider`).
+    totp_step = totp_step_for(cast(str, user.totp_secret), totp_code, now=now)
     totp_ok = totp_step is not None and (
         user.last_totp_step is None or totp_step > user.last_totp_step
     )
-    credentials_ok = verify_password(user.password_hash, password) and totp_ok
+    credentials_ok = verify_password(cast(str, user.password_hash), password) and totp_ok
     if not credentials_ok:
         user.failed_attempts += 1
         if user.failed_attempts >= MAX_FAILED_ATTEMPTS:
