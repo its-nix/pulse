@@ -18,7 +18,7 @@ from app.models.oauth_state import OAuthState
 from app.models.reading import Reading
 from app.models.scenario import ScenarioRun, ScenarioStatus
 from app.models.score_snapshot import ScoreSnapshot
-from app.models.signup import EmailVerificationCode, SignupSession
+from app.models.signup import EmailVerificationCode, PasswordResetSession, SignupSession
 from app.models.threshold import ThresholdConfig
 from app.models.user import AuthSession, Role, User
 from app.models.workorder import (
@@ -57,6 +57,7 @@ __all__ = [
     "NotificationDelivery",
     "OAuthState",
     "OutboxMessage",
+    "PasswordResetSession",
     "Reading",
     "Region",
     "Role",

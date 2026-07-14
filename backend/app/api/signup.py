@@ -106,6 +106,7 @@ from app.models.signup import (
     CODE_TTL_MINUTES,
     MAX_CODE_ATTEMPTS,
     MAX_SIGNUP_TOTP_ATTEMPTS,
+    PURPOSE_SIGNUP,
     SIGNUP_SESSION_TTL_MINUTES,
     EmailVerificationCode,
     SignupSession,
@@ -183,6 +184,7 @@ async def _recently_requested(db: AsyncSession, email: str, *, now: datetime) ->
         select(EmailVerificationCode.id)
         .where(
             EmailVerificationCode.email == email,
+            EmailVerificationCode.purpose == PURPOSE_SIGNUP,
             EmailVerificationCode.consumed_at.is_(None),
             EmailVerificationCode.expires_at > now,
             EmailVerificationCode.created_at > cutoff,
@@ -280,6 +282,7 @@ async def signup_request(
                 update(EmailVerificationCode)
                 .where(
                     EmailVerificationCode.email == email,
+                    EmailVerificationCode.purpose == PURPOSE_SIGNUP,
                     EmailVerificationCode.consumed_at.is_(None),
                 )
                 .values(consumed_at=now)
@@ -288,6 +291,7 @@ async def signup_request(
             db.add(
                 EmailVerificationCode(
                     email=email,
+                    purpose=PURPOSE_SIGNUP,
                     code_hash=hash_code(code),
                     expires_at=now + timedelta(minutes=CODE_TTL_MINUTES),
                 )
@@ -335,6 +339,7 @@ async def signup_verify(
         select(EmailVerificationCode)
         .where(
             EmailVerificationCode.email == email,
+            EmailVerificationCode.purpose == PURPOSE_SIGNUP,
             EmailVerificationCode.consumed_at.is_(None),
             EmailVerificationCode.expires_at > now,
             EmailVerificationCode.attempts < MAX_CODE_ATTEMPTS,

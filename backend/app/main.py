@@ -24,6 +24,7 @@ from app.api.live import router as live_router
 from app.api.notify_ws import router as notify_ws_router
 from app.api.oauth import router as oauth_router
 from app.api.overview import router as overview_router
+from app.api.password_reset import router as password_reset_router
 from app.api.push import router as push_router
 from app.api.signup import router as signup_router
 from app.api.situation import router as situation_router
@@ -533,6 +534,7 @@ app.include_router(auth_router)
 app.include_router(oauth_router)
 app.include_router(allowlist_router)
 app.include_router(signup_router)
+app.include_router(password_reset_router)
 app.include_router(branches_router)
 app.include_router(branch_detail_router)
 app.include_router(overview_router)

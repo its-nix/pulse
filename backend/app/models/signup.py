@@ -35,7 +35,7 @@ import secrets
 from datetime import datetime
 from typing import Final
 
-from sqlalchemy import DateTime, Integer, String, func
+from sqlalchemy import DateTime, ForeignKey, Integer, String, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.db import Base
@@ -43,6 +43,19 @@ from app.core.db import Base
 CODE_TTL_MINUTES: Final[int] = 10
 MAX_CODE_ATTEMPTS: Final[int] = 5
 SIGNUP_SESSION_TTL_MINUTES: Final[int] = 15
+# A verified reset flow's `reset_token` is short-lived — long enough to type
+# a new password, no longer (mirrors `SIGNUP_SESSION_TTL_MINUTES`).
+PASSWORD_RESET_SESSION_TTL_MINUTES: Final[int] = 15
+
+# `EmailVerificationCode.purpose` values. The SAME table serves both the
+# self-service signup flow and the password-reset flow, but a code minted for
+# one MUST be invisible to the other — every query in either flow filters on
+# its own purpose, so a `signup` code can never be redeemed to reset a
+# password and a `reset` code can never complete a signup. New rows default to
+# `PURPOSE_SIGNUP` (column server_default), so the pre-existing signup path is
+# unchanged by the addition of the column.
+PURPOSE_SIGNUP: Final[str] = "signup"
+PURPOSE_RESET: Final[str] = "reset"
 # Cap on wrong `totp_code` guesses at `/complete` (spec invariant #4). Without
 # this a stolen/leaked `signup_token` could brute-force the confirmation TOTP
 # for the full 15-min session TTL; `/complete` increments `totp_attempts` on
@@ -77,6 +90,13 @@ class EmailVerificationCode(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     email: Mapped[str] = mapped_column(String(256), index=True)
     code_hash: Mapped[str] = mapped_column(String(64))
+    # Which flow this code belongs to (`PURPOSE_SIGNUP` | `PURPOSE_RESET`).
+    # server_default keeps every pre-existing row (and every signup INSERT
+    # that omits it) a `'signup'` code; the reset flow sets `'reset'`
+    # explicitly. Both flows filter on it so the two can never cross.
+    purpose: Mapped[str] = mapped_column(
+        String(16), default=PURPOSE_SIGNUP, server_default=PURPOSE_SIGNUP
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
@@ -112,6 +132,34 @@ class SignupSession(Base):
     # touches this counter; `/complete` increments+persists it under the
     # session's `SELECT ... FOR UPDATE` lock and consumes the session on cap.
     totp_attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+
+    def is_active(self, now: datetime) -> bool:
+        return self.consumed_at is None and now < self.expires_at
+
+
+class PasswordResetSession(Base):
+    """The bridge between a successful password-reset `/verify` and the final
+    `/complete`, mirroring `SignupSession`. Unlike `SignupSession` it binds to
+    a `user_id` resolved AT VERIFY TIME (the email->user mapping is done once,
+    under the code's row lock), so `/complete` sets the new password on exactly
+    that user without re-resolving the email — a re-map after verify (e.g. the
+    account being linked to Google meanwhile) can't redirect the reset.
+
+    `token_hash` mirrors `SignupSession.token_hash` / `AuthSession.token_hash`
+    exactly: the raw `reset_token` is returned to the client once (at `/verify`)
+    and only its sha256 is ever persisted.
+    """
+
+    __tablename__ = "password_reset_sessions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    token_hash: Mapped[str] = mapped_column(String(128), unique=True, index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
 
     def is_active(self, now: datetime) -> bool:
