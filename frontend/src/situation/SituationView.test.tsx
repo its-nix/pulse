@@ -80,6 +80,7 @@ function makeFeedItem(overrides: Partial<FeedItemOut> = {}): FeedItemOut {
     target_scope: null,
     evidence: null,
     primary_action: null,
+    lens: null,
     ...overrides,
   };
 }
@@ -344,6 +345,56 @@ test("a feed item's evidence link opens the EvidenceDrawer with the item's Evide
 
   fireEvent.click(screen.getByText("סגור־stub"));
   expect(screen.queryByTestId("evidence-drawer-stub")).not.toBeInTheDocument();
+});
+
+test("a pattern item's הצג פירוט link navigates to /insights when lens is \"insights\"", async () => {
+  mockApi({
+    situation: makeSituation({
+      feed: [
+        makeFeedItem({
+          id: "insight:3",
+          kind: "pattern",
+          severity: "info",
+          title: "רכש מרוכז למסננים",
+          context: "רכישה מרוכזת · רכש",
+          value_ils: 18000,
+          primary_action: { kind: "convert_insight", label: "המר לתוכנית עבודה", insight_id: 3 },
+          lens: "insights",
+        }),
+      ],
+    }),
+  });
+  renderPage(["/situation?scope=national"]);
+
+  await screen.findByText("רכש מרוכז למסננים");
+  fireEvent.click(screen.getByText("הצג פירוט ↗"));
+
+  expect(screen.getByTestId("location").textContent).toBe("/insights");
+});
+
+test("an energy-lens pattern item's הצג פירוט link navigates to /energy, not /insights", async () => {
+  mockApi({
+    situation: makeSituation({
+      feed: [
+        makeFeedItem({
+          id: "insight:9",
+          kind: "pattern",
+          severity: "info",
+          title: "חיסכון באנרגיה",
+          context: "המלצת ייעול אנרגטי · אנרגיה",
+          value_ils: 30000,
+          primary_action: { kind: "convert_insight", label: "המר לתוכנית עבודה", insight_id: 9 },
+          lens: "energy",
+        }),
+      ],
+    }),
+  });
+  renderPage(["/situation?scope=national"]);
+
+  await screen.findByText("חיסכון באנרגיה");
+  fireEvent.click(screen.getByText("הצג פירוט ↗"));
+
+  expect(screen.getByTestId("location").textContent).toBe("/energy");
 });
 
 test("branch scope: scope.id (\"branch:5\", not a bare numeric id) resolves to a real branchId, not NaN", async () => {

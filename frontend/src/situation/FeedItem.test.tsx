@@ -19,6 +19,7 @@ function makeItem(overrides: Partial<FeedItemOut> = {}): FeedItemOut {
     target_scope: null,
     evidence: null,
     primary_action: null,
+    lens: null,
     ...overrides,
   };
 }
@@ -104,15 +105,21 @@ test("pattern item renders ₪value and calls onAction (convert) on the purple b
     context: "רכישה מרוכזת של מסנני HVAC בכל הצי · רכש",
     value_ils: 18000,
     primary_action: { kind: "convert_insight", label: "המר לתוכנית עבודה", insight_id: 3 },
+    lens: "insights",
   });
   render(<FeedItem item={item} onDrill={vi.fn()} onAction={onAction} onEvidence={vi.fn()} />);
 
   expect(screen.getByText("₪18000")).toBeInTheDocument();
   screen.getByText("המר לתוכנית עבודה").click();
-  expect(onAction).toHaveBeenCalledWith({ kind: "convert_insight", label: "המר לתוכנית עבודה", insight_id: 3 });
+  expect(onAction).toHaveBeenCalledWith({
+    kind: "convert_insight",
+    label: "המר לתוכנית עבודה",
+    insight_id: 3,
+    lens: "insights",
+  });
 });
 
-test("pattern item's הצג פירוט link calls onAction with kind open_insight_lens", () => {
+test("pattern item's הצג פירוט link calls onAction with kind open_insight_lens and the item's lens", () => {
   const onAction = vi.fn();
   const item = makeItem({
     id: "insight:3",
@@ -120,11 +127,38 @@ test("pattern item's הצג פירוט link calls onAction with kind open_insigh
     severity: "info",
     title: "רכש מרוכז למסננים",
     primary_action: { kind: "convert_insight", label: "המר לתוכנית עבודה", insight_id: 3 },
+    lens: "insights",
   });
   render(<FeedItem item={item} onDrill={vi.fn()} onAction={onAction} onEvidence={vi.fn()} />);
 
   screen.getByText("הצג פירוט ↗").click();
-  expect(onAction).toHaveBeenCalledWith({ kind: "open_insight_lens", label: "פירוט", insight_id: 3 });
+  expect(onAction).toHaveBeenCalledWith({
+    kind: "open_insight_lens",
+    label: "פירוט",
+    insight_id: 3,
+    lens: "insights",
+  });
+});
+
+test("energy-category pattern item's הצג פירוט link carries lens=energy", () => {
+  const onAction = vi.fn();
+  const item = makeItem({
+    id: "insight:9",
+    kind: "pattern",
+    severity: "info",
+    title: "חיסכון באנרגיה",
+    primary_action: { kind: "convert_insight", label: "המר לתוכנית עבודה", insight_id: 9 },
+    lens: "energy",
+  });
+  render(<FeedItem item={item} onDrill={vi.fn()} onAction={onAction} onEvidence={vi.fn()} />);
+
+  screen.getByText("הצג פירוט ↗").click();
+  expect(onAction).toHaveBeenCalledWith({
+    kind: "open_insight_lens",
+    label: "פירוט",
+    insight_id: 9,
+    lens: "energy",
+  });
 });
 
 test("pattern item with null primary_action still exposes the הצג פירוט deep-link", () => {
@@ -135,12 +169,18 @@ test("pattern item with null primary_action still exposes the הצג פירוט 
     severity: "info",
     title: "רכש מרוכז למסננים",
     primary_action: null,
+    lens: "insights",
   });
   render(<FeedItem item={item} onDrill={vi.fn()} onAction={onAction} onEvidence={vi.fn()} />);
 
   expect(screen.queryByText("המר לתוכנית עבודה")).not.toBeInTheDocument();
   screen.getByText("הצג פירוט ↗").click();
-  expect(onAction).toHaveBeenCalledWith({ kind: "open_insight_lens", label: "פירוט", insight_id: null });
+  expect(onAction).toHaveBeenCalledWith({
+    kind: "open_insight_lens",
+    label: "פירוט",
+    insight_id: null,
+    lens: "insights",
+  });
 });
 
 // --- data-testid ------------------------------------------------------------------

@@ -95,8 +95,9 @@ export default function SituationView() {
         case "convert_insight":
         case "open_insight_lens":
           // T11 scope: the full inline ConvertDialog is out of scope for this task — routing to
-          // the Insights lens satisfies the bidirectional deep-link requirement (spec A.4).
-          navigate("/insights");
+          // the item's lens satisfies the bidirectional deep-link requirement (spec A.4): energy-
+          // category insights deep-link to the Energy lens, every other insight to Insights.
+          navigate(action.lens === "energy" ? "/energy" : "/insights");
           break;
         case "work_order":
           if (action.branch_id != null) {

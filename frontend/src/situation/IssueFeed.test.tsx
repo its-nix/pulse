@@ -19,6 +19,7 @@ function makeItem(overrides: Partial<FeedItemOut> = {}): FeedItemOut {
     target_scope: null,
     evidence: null,
     primary_action: null,
+    lens: null,
     ...overrides,
   };
 }

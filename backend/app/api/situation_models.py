@@ -77,6 +77,11 @@ class FeedItemOut(BaseModel):
     target_scope: str | None = None
     evidence: EvidenceRef | None = None
     primary_action: ActionRef | None = None
+    # Deep-link target lens for a `kind="pattern"` item's "הצג פירוט"/convert actions (Plan 10
+    # review A.4): "energy" for an `InsightCategory.ENERGY` card, "insights" for every other
+    # insight pattern-item, `None` for non-pattern (`scope`/leaf) items, which don't deep-link
+    # to a lens at all.
+    lens: str | None = None
 
 
 class ChildTileOut(BaseModel):

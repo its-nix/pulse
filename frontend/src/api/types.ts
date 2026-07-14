@@ -573,6 +573,10 @@ export interface ActionRef {
   alert_id?: number | null;
   insight_id?: number | null;
   branch_id?: number | null;
+  // Deep-link target lens, threaded from the originating FeedItemOut.lens (client-side only —
+  // never sent by the backend on an ActionRef itself) so SituationView's handleAction can route
+  // "open_insight_lens"/"convert_insight" to the right lens (see FeedItemOut.lens below).
+  lens?: string | null;
 }
 
 /** GET /api/situation — one action-feed row (leaf alert/forecast or aggregate scope/pattern item). */
@@ -591,6 +595,10 @@ export interface FeedItemOut {
   target_scope: string | null;
   evidence: EvidenceRef | null;
   primary_action: ActionRef | null;
+  // Deep-link target lens for a `kind="pattern"` item's "הצג פירוט"/convert actions: "energy"
+  // for an ENERGY-category insight, "insights" for every other insight, `null` for non-pattern
+  // items (see `app.api.situation_models.FeedItemOut.lens`).
+  lens: string | null;
 }
 
 /** GET /api/situation — one child-scope tile in the secondary rail. */

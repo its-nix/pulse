@@ -153,9 +153,10 @@ function ScopeBody({ item, onDrill }: { item: FeedItemOut; onDrill: (targetScope
 }
 
 /** pattern aggregate variant: AI insight card — title + "תובנת AI" tag, context (body ·
- * category), ₪ value, a purple convert-to-work-plan button, and a deep-link into the Insights
- * lens (represented as an `open_insight_lens` action kind — `SituationView`/T11 routes it to
- * `/insights`). */
+ * category), ₪ value, a purple convert-to-work-plan button, and a deep-link into the item's
+ * `lens` (represented as an `open_insight_lens` action kind carrying `item.lens` —
+ * `SituationView`/T11 routes "energy" items to `/energy` and everything else to `/insights`,
+ * per Plan 10 review A.4). */
 function PatternBody({ item, onAction }: { item: FeedItemOut; onAction: (action: ActionRef) => void }) {
   return (
     <div>
@@ -171,7 +172,7 @@ function PatternBody({ item, onAction }: { item: FeedItemOut; onAction: (action:
         {item.primary_action && (
           <button
             type="button"
-            onClick={() => onAction(item.primary_action as ActionRef)}
+            onClick={() => onAction({ ...item.primary_action, lens: item.lens } as ActionRef)}
             className="rounded-lg bg-purple-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-purple-700 disabled:opacity-50"
           >
             {item.primary_action.label}
@@ -184,6 +185,7 @@ function PatternBody({ item, onAction }: { item: FeedItemOut; onAction: (action:
               kind: "open_insight_lens",
               label: "פירוט",
               insight_id: item.primary_action?.insight_id ?? null,
+              lens: item.lens,
             })
           }
           className="text-sm text-blue-700 underline hover:text-blue-900"

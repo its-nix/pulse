@@ -237,6 +237,24 @@ async def test_pattern_item_carries_value_and_convert_action_none_for_executive(
 
 
 @pytest.mark.asyncio
+async def test_pattern_item_lens_is_energy_for_energy_category_else_insights(db):
+    """Plan 10 review A.4: an ENERGY-category card's pattern item deep-links
+    to the ENERGY lens; every other category still deep-links to Insights.
+    """
+    branch = await make_branch(db)
+    make_card(db, branch_id=None, category=InsightCategory.ENERGY, title="תובנת אנרגיה")
+    make_card(db, branch_id=None, category=InsightCategory.BULK_PROCUREMENT, title="תובנת רכש")
+    user = await make_user(db, Role.NATIONAL_MANAGER)
+    await db.commit()
+
+    items = await build_aggregate_feed(db, Scope(level=ScopeLevel.NATIONAL), [branch.id], user)
+    pattern_items = {i.title: i for i in items if i.kind == "pattern"}
+
+    assert pattern_items["תובנת אנרגיה"].lens == "energy"
+    assert pattern_items["תובנת רכש"].lens == "insights"
+
+
+@pytest.mark.asyncio
 async def test_dismissed_and_converted_cards_excluded(db):
     branch = await make_branch(db)
     user = await make_user(db, Role.NATIONAL_MANAGER)

@@ -52,7 +52,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.situation_models import ActionRef, FeedItemOut
 from app.models.fleet import Branch
-from app.models.insight import INSIGHT_LABELS, InsightCard
+from app.models.insight import INSIGHT_LABELS, InsightCard, InsightCategory
 from app.models.user import Role, User
 from app.scoring.health import branch_scores
 from app.situation.feed_leaf import branch_top_issue
@@ -117,6 +117,8 @@ def _pattern_item(card: InsightCard) -> FeedItemOut:
         primary_action=ActionRef(
             kind="convert_insight", label="המר לתוכנית עבודה", insight_id=card.id
         ),
+        # A.4 review follow-up: energy-category cards deep-link to the ENERGY lens, not Insights.
+        lens="energy" if card.category == InsightCategory.ENERGY else "insights",
     )
 
 
