@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import { apiFetch } from "../api/client";
 import type { BranchListItem, Insight, InsightsListResponse, SlaGroup } from "../api/types";
 import { useAuth } from "../auth/AuthContext";
@@ -85,6 +86,12 @@ export default function InsightsPage() {
 
   return (
     <div className="space-y-4">
+      {/* Plan 10 Task 12: bidirectional lens deep-link (spec A.4/A.5) — the situation feed links
+          into this lens (a pattern-item's "הצג פירוט ↗"), so the loop closes back here. */}
+      <Link to="/situation" className="text-sm text-blue-600 hover:underline">
+        ← חזרה לתמונת מצב
+      </Link>
+
       <div className="rounded-xl bg-slate-900 p-5 text-white shadow-sm">
         <p className="text-2xl font-bold">
           {data ? data.weekly_summary.actionable_count : 0} תובנות פעולה

@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type {
   BranchListItem,
@@ -7,6 +8,16 @@ import type {
   EnergyProfile,
 } from "../api/types";
 import EnergyPage from "./EnergyPage";
+
+// Plan 10 Task 12: EnergyPage now renders a `<Link to="/situation">` back-link, which requires
+// a Router context — wrap in MemoryRouter (same convention as insights.test.tsx).
+function renderPage() {
+  return render(
+    <MemoryRouter>
+      <EnergyPage />
+    </MemoryRouter>,
+  );
+}
 
 // jsdom has no canvas support (see branch.test.tsx's identical rationale) — the pure option
 // builders are exercised for real in energyOptions.test.ts; here only the wrapping page (data
@@ -97,7 +108,7 @@ test("renders KPI tiles from the overview response", async () => {
     throw new Error(`unexpected url: ${url}`);
   });
 
-  render(<EnergyPage />);
+  renderPage();
   await flush();
 
   expect(screen.getByText("1,235 kWh")).toBeInTheDocument();
@@ -119,7 +130,7 @@ test("explanation text is shown only when non-null (off-hours excess > 0)", asyn
     throw new Error(`unexpected url: ${url}`);
   });
 
-  render(<EnergyPage />);
+  renderPage();
   await flush();
 
   expect(screen.getByText("צריכה עודפת של 12.4 kWh מחוץ לשעות הפעילות")).toBeInTheDocument();
@@ -135,7 +146,7 @@ test("no explanation text when off_hours_excess_kw is 0 (explanation null)", asy
     throw new Error(`unexpected url: ${url}`);
   });
 
-  render(<EnergyPage />);
+  renderPage();
   await flush();
 
   expect(screen.getAllByTestId("echart-stub").length).toBeGreaterThan(0);
@@ -158,7 +169,7 @@ test("branch selector change refetches and a stale slow response from the previo
     throw new Error(`unexpected url: ${url}`);
   });
 
-  render(<EnergyPage />);
+  renderPage();
   await flush();
 
   // Default branch (1) loaded.
@@ -210,7 +221,7 @@ test("empty/zero data renders zeros without crashing", async () => {
     throw new Error(`unexpected url: ${url}`);
   });
 
-  render(<EnergyPage />);
+  renderPage();
   await flush();
 
   expect(screen.getByText("0 kWh")).toBeInTheDocument();
@@ -229,7 +240,7 @@ test("polls every 60s and stops after unmount", async () => {
     throw new Error(`unexpected url: ${url}`);
   });
 
-  const { unmount } = render(<EnergyPage />);
+  const { unmount } = renderPage();
   await flush();
 
   // 1 x /api/branches + 1 x load() batch (overview+comparison+profile) = 4 calls initially.

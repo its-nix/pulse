@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import { apiFetch } from "../api/client";
 import type {
   BranchListItem,
@@ -94,6 +95,11 @@ export default function EnergyPage() {
 
   return (
     <div className="space-y-6">
+      {/* Plan 10 Task 12: bidirectional lens deep-link (spec A.4/A.5) back to the situation view. */}
+      <Link to="/situation" className="text-sm text-blue-600 hover:underline">
+        ← חזרה לתמונת מצב
+      </Link>
+
       <EnergyKpiRow overview={overview} />
 
       <EnergyProfileChart

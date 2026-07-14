@@ -1,6 +1,6 @@
-import { render, screen } from "@testing-library/react";
-import { vi } from "vitest";
-import type { Overview } from "./api/types";
+import { render, screen, waitFor } from "@testing-library/react";
+import { afterEach, expect, test, vi } from "vitest";
+import type { SituationOut } from "./api/types";
 import App from "./App";
 
 function stubFetch({
@@ -24,8 +24,8 @@ function stubFetch({
 /**
  * Routes each fetch() call to a fresh Response based on the request URL. A single shared
  * Response (as `stubFetch` above uses) can only have its body read once — reusing it across
- * `/api/me` and `/api/overview` calls made the second `.json()` throw silently, so
- * OverviewPage never rendered its data even though the test passed via Header assertions alone.
+ * `/api/me` and `/api/situation` calls made the second `.json()` throw silently, so
+ * SituationView never rendered its data even though the test passed via Header assertions alone.
  */
 function stubFetchByUrl(handlers: Record<string, { status: number; body: unknown }>) {
   vi.stubGlobal(
@@ -45,25 +45,41 @@ function stubFetchByUrl(handlers: Record<string, { status: number; body: unknown
   );
 }
 
-function emptyOverview(): Overview {
+const NATIONAL_MANAGER_ME = {
+  username: "arik",
+  display_name: "אריק — מנהל אחזקה ארצי",
+  role: "national_manager",
+  region: null,
+};
+
+function makeSituation(overrides: Partial<SituationOut> = {}): SituationOut {
   return {
-    kpis: {
-      national_score: 0,
-      national_band: "green",
-      open_critical: 0,
-      open_warning: 0,
-      gateways_online: 0,
-      gateways_total: 100,
-      realized_savings_ils: 0,
+    scope: { level: "national", id: "national" },
+    breadcrumb: [{ label: "תמונת מצב ארצית", scope: "national" }],
+    verdict: {
+      title: "הצי הארצי",
+      score: 91.4,
+      band: "green",
+      trend_delta: null,
+      trend_label: "יציב",
+      sentence: "הצי הארצי תקין.",
+      meta: { branches: "42" },
+      kpis: [],
     },
-    regions: [],
-    priority_branches: [],
-    recent_alerts: [],
+    feed: [],
+    rail: { children_title: "פירוק לפי אזור", children: [], work: { open: 0, in_progress: 0, done: 0, mode: "aggregate" } },
+    ...overrides,
   };
+}
+
+/** Sets the browser's starting URL before `<App />` mounts its (real, non-Memory) BrowserRouter. */
+function setInitialUrl(path: string) {
+  window.history.pushState({}, "", path);
 }
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  window.history.pushState({}, "", "/");
 });
 
 test("unauthenticated: renders the login form", async () => {
@@ -75,18 +91,10 @@ test("unauthenticated: renders the login form", async () => {
   ).toBeInTheDocument();
 });
 
-test("authenticated: renders the shell with display name, logout, and the overview data", async () => {
+test("authenticated: renders the shell with display name, logout, and the situation data", async () => {
   stubFetchByUrl({
-    "/api/me": {
-      status: 200,
-      body: {
-        username: "arik",
-        display_name: "אריק — מנהל אחזקה ארצי",
-        role: "national_manager",
-        region: null,
-      },
-    },
-    "/api/overview": { status: 200, body: emptyOverview() },
+    "/api/me": { status: 200, body: NATIONAL_MANAGER_ME },
+    "/api/situation": { status: 200, body: makeSituation() },
     "/api/alerts/badge": { status: 200, body: { open: 0 } },
   });
   render(<App />);
@@ -96,9 +104,54 @@ test("authenticated: renders the shell with display name, logout, and the overvi
   expect(screen.getByText(/סניפי בנק הפועלים/)).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "התנתקות" })).toBeInTheDocument();
 
-  // Proves the shell + OverviewPage integration actually renders (not just the Header),
-  // which the previous single-Response mock silently skipped.
-  expect(await screen.findByText(/עודכן לאחרונה/)).toBeInTheDocument();
+  // Plan 10 Task 12: `/` now redirects into the situation view rather than rendering the
+  // retired OverviewPage — proves the shell + SituationView integration actually renders.
+  expect(await screen.findByText("הצי הארצי תקין.")).toBeInTheDocument();
+  expect(window.location.pathname).toBe("/situation");
+});
+
+test("/branch?id=5 redirects to /situation?scope=branch:5", async () => {
+  setInitialUrl("/branch?id=5");
+  stubFetchByUrl({
+    "/api/me": { status: 200, body: NATIONAL_MANAGER_ME },
+    "/api/situation": { status: 200, body: makeSituation({ scope: { level: "branch", id: "5" } }) },
+    "/api/alerts/badge": { status: 200, body: { open: 0 } },
+  });
+  render(<App />);
+
+  await waitFor(() => {
+    expect(window.location.pathname).toBe("/situation");
+    expect(window.location.search).toBe(`?scope=${encodeURIComponent("branch:5")}`);
+  });
+});
+
+test("/branch with no ?id= redirects to /situation (role-defaulted landing)", async () => {
+  setInitialUrl("/branch");
+  stubFetchByUrl({
+    "/api/me": { status: 200, body: NATIONAL_MANAGER_ME },
+    "/api/situation": { status: 200, body: makeSituation() },
+    "/api/alerts/badge": { status: 200, body: { open: 0 } },
+  });
+  render(<App />);
+
+  await waitFor(() => {
+    expect(window.location.pathname).toBe("/situation");
+  });
+});
+
+test("/alerts redirects to /situation (the feed subsumes the alerts center)", async () => {
+  setInitialUrl("/alerts");
+  stubFetchByUrl({
+    "/api/me": { status: 200, body: NATIONAL_MANAGER_ME },
+    "/api/situation": { status: 200, body: makeSituation() },
+    "/api/alerts/badge": { status: 200, body: { open: 0 } },
+  });
+  render(<App />);
+
+  await waitFor(() => {
+    expect(window.location.pathname).toBe("/situation");
+  });
+  expect(await screen.findByText("הצי הארצי תקין.")).toBeInTheDocument();
 });
 
 test("document direction is RTL", () => {
