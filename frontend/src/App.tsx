@@ -21,6 +21,9 @@ const SituationPage = lazy(() => import("./situation/SituationView"));
 // Plan 12 Task 4: self-service allowlisted registration — reachable while logged OUT (see
 // `Shell` below, which checks the path before the `!user` gate) as well as logged in.
 const SignupPage = lazy(() => import("./signup/SignupPage"));
+// Forgot-password flow (email → code → new password) — also reachable while logged OUT (see
+// `Shell` below, which checks the path before the `!user` gate) as well as logged in.
+const ResetPasswordPage = lazy(() => import("./reset/ResetPasswordPage"));
 
 /**
  * Plan 10 Task 12: `/branch?id=<n>` deep-links (still emitted by `InsightCardView`'s
@@ -82,12 +85,12 @@ function Shell() {
   const { user, loading } = useAuth();
   const location = useLocation();
   if (loading) return null;
-  // The sign-up flow (Plan 12) must be reachable by a logged-OUT visitor, so it's checked before
-  // the `!user` gate below rather than being one of `ShellContent`'s authenticated routes.
-  if (location.pathname === "/signup") {
+  // The sign-up and forgot-password flows must be reachable by a logged-OUT visitor, so they're
+  // checked before the `!user` gate below rather than being `ShellContent`'s authenticated routes.
+  if (location.pathname === "/signup" || location.pathname === "/reset-password") {
     return (
       <Suspense fallback={<RouteLoadingFallback />}>
-        <SignupPage />
+        {location.pathname === "/signup" ? <SignupPage /> : <ResetPasswordPage />}
       </Suspense>
     );
   }

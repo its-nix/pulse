@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { apiFetch, ApiError } from "../api/client";
 import auniteLogo from "../assets/aunite-logo.png";
-import type { GoogleEnabledResponse, SignupEnabled } from "../api/types";
+import type { GoogleEnabledResponse, PasswordResetEnabled, SignupEnabled } from "../api/types";
 import { useAuth } from "./AuthContext";
 
 /** Hebrew messages for `?auth_error=` landings from the Google OAuth callback (Plan 11 Task 3). */
@@ -45,6 +45,7 @@ export default function LoginPage() {
   const [busy, setBusy] = useState(false);
   const [googleEnabled, setGoogleEnabled] = useState(false);
   const [signupEnabled, setSignupEnabled] = useState(false);
+  const [resetEnabled, setResetEnabled] = useState(false);
   const [authErrorMessage, setAuthErrorMessage] = useState<string | null>(null);
 
   // Optional-feature pattern (same as push/VAPID): the button only renders when the backend has
@@ -74,6 +75,23 @@ export default function LoginPage() {
       })
       .catch(() => {
         if (!cancelled) setSignupEnabled(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Same config-gated pattern, independent of the gates above: the "שכחתי סיסמה?" link only
+  // renders when the backend has SMTP configured (`SMTP_HOST` non-empty), see
+  // `/api/auth/password-reset/enabled`.
+  useEffect(() => {
+    let cancelled = false;
+    apiFetch<PasswordResetEnabled>("/api/auth/password-reset/enabled")
+      .then((result) => {
+        if (!cancelled) setResetEnabled(result.enabled);
+      })
+      .catch(() => {
+        if (!cancelled) setResetEnabled(false);
       });
     return () => {
       cancelled = true;
@@ -149,6 +167,17 @@ export default function LoginPage() {
                   className="w-full rounded bg-blue-700 p-2 text-white disabled:opacity-50">
             התחברות
           </button>
+          {resetEnabled && (
+            <div className="mt-3 text-center">
+              <button
+                type="button"
+                onClick={() => navigate("/reset-password")}
+                className="text-sm text-blue-700 hover:underline"
+              >
+                שכחתי סיסמה?
+              </button>
+            </div>
+          )}
         </form>
         {googleEnabled && (
           <>

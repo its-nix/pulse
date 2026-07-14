@@ -248,6 +248,25 @@ export interface SignupCompleteOut {
   username: string;
 }
 
+/** `GET /api/auth/password-reset/enabled` (SMTP-gated, same as signup). `false` hides the
+ * "שכחתי סיסמה?" login link and the `/reset-password` route shows a "not available" notice. */
+export interface PasswordResetEnabled {
+  enabled: boolean;
+}
+
+/** `POST /api/auth/password-reset/verify` response. `reset_token` is the raw, single-use token
+ * passed to `/password-reset/complete`. A failed verify is a generic `400 {detail:"invalid_code"}`,
+ * not this shape. */
+export interface PasswordResetVerifyOut {
+  reset_token: string;
+}
+
+/** `POST /api/auth/password-reset/complete` response. Unlike signup, reset does NOT auto-login —
+ * on success the user is sent back to the login screen to sign in with the new password + TOTP. */
+export interface PasswordResetCompleteOut {
+  username: string;
+}
+
 /** Allowlist admin screen (Plan 11 Task 6, `/admin/allowlist`, national-manager-only). Mirrors
  * `backend/app/models/user.py`'s `Role` StrEnum values verbatim. */
 export type AllowlistRole = "national_manager" | "regional_manager" | "technician" | "executive";

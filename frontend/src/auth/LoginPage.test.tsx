@@ -48,6 +48,7 @@ test("shows Hebrew error on bad credentials", async () => {
     "/api/me": [{ status: 401, body: { detail: "not_authenticated" } }],
     "/api/auth/google/enabled": [{ status: 200, body: { enabled: false } }],
     "/api/auth/signup/enabled": [{ status: 200, body: { enabled: false } }],
+    "/api/auth/password-reset/enabled": [{ status: 200, body: { enabled: false } }],
     "/api/auth/login": [{ status: 401, body: { detail: "bad_credentials" } }],
   });
   renderLogin();
@@ -67,6 +68,7 @@ test("renders the Google button when enabled, and it full-page-navigates on clic
     "/api/me": [{ status: 401, body: { detail: "not_authenticated" } }],
     "/api/auth/google/enabled": [{ status: 200, body: { enabled: true } }],
     "/api/auth/signup/enabled": [{ status: 200, body: { enabled: false } }],
+    "/api/auth/password-reset/enabled": [{ status: 200, body: { enabled: false } }],
   });
 
   // jsdom's `window.location` can't be reassigned directly (and its own `href` accessor isn't
@@ -92,6 +94,7 @@ test("does not render the Google button when disabled", async () => {
     "/api/me": [{ status: 401, body: { detail: "not_authenticated" } }],
     "/api/auth/google/enabled": [{ status: 200, body: { enabled: false } }],
     "/api/auth/signup/enabled": [{ status: 200, body: { enabled: false } }],
+    "/api/auth/password-reset/enabled": [{ status: 200, body: { enabled: false } }],
   });
   renderLogin();
   // Give the mount-time fetches a tick to resolve before asserting absence.
@@ -104,6 +107,7 @@ test("shows the denied message for ?auth_error=denied", async () => {
     "/api/me": [{ status: 401, body: { detail: "not_authenticated" } }],
     "/api/auth/google/enabled": [{ status: 200, body: { enabled: false } }],
     "/api/auth/signup/enabled": [{ status: 200, body: { enabled: false } }],
+    "/api/auth/password-reset/enabled": [{ status: 200, body: { enabled: false } }],
   });
   renderLogin(["/?auth_error=denied"]);
   await waitFor(() =>
@@ -118,6 +122,7 @@ test("shows the oidc-failure message for ?auth_error=oidc", async () => {
     "/api/me": [{ status: 401, body: { detail: "not_authenticated" } }],
     "/api/auth/google/enabled": [{ status: 200, body: { enabled: false } }],
     "/api/auth/signup/enabled": [{ status: 200, body: { enabled: false } }],
+    "/api/auth/password-reset/enabled": [{ status: 200, body: { enabled: false } }],
   });
   renderLogin(["/?auth_error=oidc"]);
   await waitFor(() =>
@@ -130,6 +135,7 @@ test("local form still renders and works alongside the Google button", async () 
     "/api/me": [{ status: 401, body: { detail: "not_authenticated" } }],
     "/api/auth/google/enabled": [{ status: 200, body: { enabled: true } }],
     "/api/auth/signup/enabled": [{ status: 200, body: { enabled: false } }],
+    "/api/auth/password-reset/enabled": [{ status: 200, body: { enabled: false } }],
     "/api/auth/login": [
       {
         status: 200,
@@ -152,6 +158,7 @@ test("does not render the הרשמה button when signup is disabled", async () =
     "/api/me": [{ status: 401, body: { detail: "not_authenticated" } }],
     "/api/auth/google/enabled": [{ status: 200, body: { enabled: false } }],
     "/api/auth/signup/enabled": [{ status: 200, body: { enabled: false } }],
+    "/api/auth/password-reset/enabled": [{ status: 200, body: { enabled: false } }],
   });
   renderLogin();
   await waitFor(() => expect(screen.getByLabelText("שם משתמש")).toBeInTheDocument());
@@ -163,6 +170,7 @@ test("renders the הרשמה button when enabled, and it navigates to /signup on
     "/api/me": [{ status: 401, body: { detail: "not_authenticated" } }],
     "/api/auth/google/enabled": [{ status: 200, body: { enabled: false } }],
     "/api/auth/signup/enabled": [{ status: 200, body: { enabled: true } }],
+    "/api/auth/password-reset/enabled": [{ status: 200, body: { enabled: false } }],
   });
   render(
     <MemoryRouter initialEntries={["/"]}>
@@ -177,4 +185,38 @@ test("renders the הרשמה button when enabled, and it navigates to /signup on
   const signupButton = await screen.findByRole("button", { name: "הרשמה" });
   await userEvent.click(signupButton);
   await waitFor(() => expect(screen.getByText("signup-route-marker")).toBeInTheDocument());
+});
+
+test("does not render the שכחתי סיסמה link when password reset is disabled", async () => {
+  mockFetchRoutes({
+    "/api/me": [{ status: 401, body: { detail: "not_authenticated" } }],
+    "/api/auth/google/enabled": [{ status: 200, body: { enabled: false } }],
+    "/api/auth/signup/enabled": [{ status: 200, body: { enabled: false } }],
+    "/api/auth/password-reset/enabled": [{ status: 200, body: { enabled: false } }],
+  });
+  renderLogin();
+  await waitFor(() => expect(screen.getByLabelText("שם משתמש")).toBeInTheDocument());
+  expect(screen.queryByRole("button", { name: "שכחתי סיסמה?" })).not.toBeInTheDocument();
+});
+
+test("renders the שכחתי סיסמה link when enabled, and it navigates to /reset-password on click", async () => {
+  mockFetchRoutes({
+    "/api/me": [{ status: 401, body: { detail: "not_authenticated" } }],
+    "/api/auth/google/enabled": [{ status: 200, body: { enabled: false } }],
+    "/api/auth/signup/enabled": [{ status: 200, body: { enabled: false } }],
+    "/api/auth/password-reset/enabled": [{ status: 200, body: { enabled: true } }],
+  });
+  render(
+    <MemoryRouter initialEntries={["/"]}>
+      <AuthProvider>
+        <Routes>
+          <Route path="/" element={<LoginPage />} />
+          <Route path="/reset-password" element={<div>reset-route-marker</div>} />
+        </Routes>
+      </AuthProvider>
+    </MemoryRouter>,
+  );
+  const resetLink = await screen.findByRole("button", { name: "שכחתי סיסמה?" });
+  await userEvent.click(resetLink);
+  await waitFor(() => expect(screen.getByText("reset-route-marker")).toBeInTheDocument());
 });
