@@ -232,6 +232,54 @@ deployment that does not configure a Google client behaves exactly as v0.1.
   guessed usernames — so revocation takes effect immediately, not only at the
   next login.
 
+### 3b. Self-service registration — allowlisted email + SMTP code (Plan 12)
+
+A second door onto the same allowlist: an invited person self-provisions a
+**local** account (password + self-enrolled TOTP) instead of the admin
+minting credentials. Config-gated (empty `SMTP_HOST` → the flow is disabled,
+the "הרשמה" button hidden, `/api/auth/signup/*` refuse) — same optional-feature
+pattern as Google OAuth. Flow: `POST /api/auth/signup/request` → emailed code
+→ `POST /api/auth/signup/verify` → set password + confirm TOTP via `POST
+/api/auth/signup/complete` (`app/api/signup.py`).
+
+- **Ownership proof is the emailed code.** The allowlist says *who* is invited;
+  a single-use code delivered to the address proves the registrant *owns* it —
+  closing the "preempt a colleague's account" hole. The code is 8-char
+  high-entropy, stored **sha256-hashed** (never plaintext), single-use, ~10-min
+  TTL, and bounded to **5 verify attempts** under a `SELECT ... FOR UPDATE` row
+  lock before it dies; a `signup_token` returned by `/verify` is likewise
+  stored hashed (mirrors `AuthSession`).
+- **Enumeration-safe.** `/signup/request` returns a byte-identical generic 200
+  whether or not the email is allowlisted, already-registered, or the mailer is
+  off — it is never a membership oracle. Critically, the SMTP send runs in a
+  **background task** (not awaited inline), so response *latency* doesn't leak
+  eligibility either (a timing side-channel caught in review). A per-email
+  `pg_advisory_xact_lock(hashtext(email))` serializes concurrent requests so
+  the rate-limiter can't be raced into mail-bombing a victim.
+- **Role/region from the allowlist, never self-selected.** The `/complete`
+  payload has no role/region field; they are copied verbatim from the active
+  `ApprovedEmail` entry, which is **re-checked** at completion (a revoke
+  mid-flow blocks the account).
+- **Confirmed TOTP before activation.** No account exists until the user proves
+  a working code against the server-held pending secret; `last_totp_step` is
+  seeded to that step so the confirmation code can't be replayed at first
+  login. Local accounts keep mandatory TOTP (v0.1 invariant).
+- **One email → one account.** A per-email advisory lock + an audit-trail
+  account check (`app/services/accounts.py`) serialize local `/complete` and
+  the Google callback against each other, so the two doors can never both mint
+  an account for one email; a Google sign-in for a self-registered address
+  links `google_sub` onto the existing local user rather than duplicating it.
+- **SMTP secret is outbound-only** (VPS → relay), kept out of git; every step
+  is audited (`signup_requested` with the true `allowlisted`/`sent`,
+  `signup_verify_failed`, `signup_completed`).
+- **Current vs. planned:** throttling is **per-email** (the advisory-lock
+  serialized 60-second window + the 5-attempt code cap). A **per-IP** throttle
+  is deferred — the residual exposure is bounded (the `/request` surface is
+  enumeration-generic regardless of source, and `/verify` is capped at 5
+  attempts against a high-entropy single-use code), so it is a hardening
+  follow-up, not a hole. On the tailnet the source is already an authorized
+  network peer.
+
 ## 4. Authorization
 
 Four roles, enforced **server-side on every route**, not just hidden in the

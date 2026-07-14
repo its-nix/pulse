@@ -76,6 +76,37 @@ national-manager account and add the emails there. Role and region come
 re-synced from it on every login (revoking then re-adding an email at a lower
 role downgrades that user on their next sign-in).
 
+## Self-service sign-up (optional — Plan 12)
+
+Lets an allowlisted person onboard themselves with a **local** account (their
+own password + their own TOTP) so the admin never provisions credentials or
+manages 2FA tokens — the admin curates only the allowlist. It's opt-in: leave
+`SMTP_HOST` blank and the flow is disabled (the "הרשמה" button is hidden, the
+`/api/auth/signup/*` endpoints refuse); local + Google login are unaffected.
+
+To enable it you only need **SMTP send** (the app never receives mail):
+1. Pick an SMTP relay — a Gmail/Google-Workspace account (create an **app
+   password**, host `smtp.gmail.com`, port `587`) or **the bank's own SMTP
+   server**. Set in `deploy/.env`:
+   ```
+   SMTP_HOST=smtp.gmail.com
+   SMTP_PORT=587
+   SMTP_USERNAME=<smtp user>
+   SMTP_PASSWORD=<app password / relay secret>
+   SMTP_FROM=no-reply@your-domain
+   SMTP_STARTTLS=true
+   ```
+   For good deliverability, the `SMTP_FROM` domain should publish SPF/DKIM.
+2. Recreate the backend: `docker compose up -d --force-recreate --no-deps backend`.
+
+An invited person then: enters their email → receives a code → sets a password
+and scans/enters the TOTP secret into an authenticator → done. Role and region
+come only from their allowlist entry. An email that self-registers locally and
+one that signs in with Google resolve to a **single** account (no duplicates).
+**Note:** enabling this feature's *code* only requires the redeploy's DB
+migration (`alembic upgrade head` — adds the signup tables); the SMTP env is
+what turns the flow on.
+
 ## Reset demo state
 Later plans add a snapshot-based reset; for now: `docker compose down -v && ` first-boot steps again.
 
