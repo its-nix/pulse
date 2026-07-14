@@ -263,6 +263,21 @@ UI (`app/models/user.py:Role`, `app/api/rbac.py`):
   the savings model) — a regional manager's queries are `WHERE
   branch.region = <their region>` at the database, not filtered after the
   fact in application code.
+- **The `/api/situation` composition endpoint (Plan 10)** — the recursive
+  situation view's single read-only endpoint (`app/api/situation.py`,
+  composing scores/alerts/forecasts/insights/work-orders into
+  `{verdict, feed, rail, breadcrumb}`) — routes ALL scope resolution through
+  one chokepoint (`app/situation/scope.py` `resolve_branch_ids`, called
+  before any data read) that ANDs the same `region_filter(user)` and applies
+  the **identical-404** guard (`_scoped_branch`: an out-of-region OR
+  nonexistent `branch:`/`equipment:` scope returns a byte-identical
+  `404 {"detail":"not_found"}`, never a distinguishable 403, so scope
+  existence never leaks). `region_filter` is imported ONLY in `scope.py`
+  within that module; the downstream verdict/feed/rail builders consume the
+  already-resolved, region-filtered branch-id set and never re-query it, so
+  there is no path to widen a regional caller's visibility. The endpoint is
+  read-only (no `AuditLog`, no mutation) and nulls every action button for
+  the `executive` role (both Codex-reviewed).
 
 **Fail-closed region scoping (implemented).** `region_filter` returns `None`
 (meaning "no restriction") for the national/executive roles by design, and
