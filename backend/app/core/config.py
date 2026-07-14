@@ -152,5 +152,26 @@ class Settings(BaseSettings):
     google_oauth_client_secret: str = ""
     google_oauth_redirect_uri: str = ""
 
+    # SMTP mailer (Plan 12 Task 1, spec: self-service allowlisted
+    # registration): stdlib `smtplib`/`email.message` seam
+    # (`app.mail.mailer`), NOT a new dependency — sends the emailed
+    # verification code that proves ownership of an allowlisted address.
+    # Empty `smtp_host` (default) -> `app.mail.mailer.get_mailer()` returns
+    # `DisabledMailer` and `signup_enabled()` is False, which gates
+    # `GET /api/auth/signup/enabled` and hides the sign-up button/endpoints
+    # — same optional-feature pattern as `google_oauth_client_id`/
+    # `opencode_api_key`/`vapid_private_key` above: the demo never requires
+    # a real SMTP account, and the whole self-service flow stays off until
+    # these are set. `smtp_starttls` defaults True (the common case for
+    # port 587 submission); `smtp_username`/`smtp_password` empty means the
+    # relay accepts unauthenticated submission (`.login()` is skipped) —
+    # some internal relays are configured that way.
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_username: str = ""
+    smtp_password: str = ""
+    smtp_from: str = ""
+    smtp_starttls: bool = True
+
 
 settings = Settings()

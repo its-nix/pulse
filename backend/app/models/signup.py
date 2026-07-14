@@ -1,0 +1,107 @@
+"""Email-verification codes + signup sessions (Plan 12 Task 1, spec:
+self-service allowlisted registration).
+
+Two tables carry the two-phase self-service flow (Global Constraints):
+allowlist membership is *authorization*, the emailed code is *ownership
+proof* of the email address, and only after both plus a confirmed working
+TOTP code does Task 3 ever create a `User`.
+
+`EmailVerificationCode` mirrors `app.models.oauth_state.OAuthState`'s
+single-use/TTL discipline but needs more state than that table (a code is
+re-enterable up to `MAX_CODE_ATTEMPTS` times, not consumed on first read),
+so it is a full row with `attempts`/`consumed_at` rather than a delete-on-
+use primary-keyed row. The code itself is NEVER stored in plaintext —
+`hash_code` sha256-hashes it (case/space-normalized so `"abc123XY"` and
+`" ABC123xy "` hash identically, tolerating a user's copy-paste/typing
+variance) exactly like `app.core.security.hash_token` hashes session
+tokens.
+
+`SignupSession` is the bridge between a successful `/verify` and the final
+`/complete` (Task 2/3): it carries the `pending_totp_secret` generated at
+verify time so `/complete` can validate the user's confirmation TOTP code
+against it before ever creating the account. `token_hash` mirrors
+`app.models.user.AuthSession.token_hash` exactly — the raw token is
+returned to the client once (at `/verify`) and only its sha256 is ever
+persisted.
+
+`CODE_ALPHABET` deliberately excludes `0/O/1/I/L` (visually ambiguous in
+many fonts) since the code is read off an email and typed back by hand.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import secrets
+from datetime import datetime
+from typing import Final
+
+from sqlalchemy import DateTime, Integer, String, func
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.core.db import Base
+
+CODE_TTL_MINUTES: Final[int] = 10
+MAX_CODE_ATTEMPTS: Final[int] = 5
+SIGNUP_SESSION_TTL_MINUTES: Final[int] = 15
+CODE_ALPHABET: Final[str] = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
+_CODE_LENGTH: Final[int] = 8
+
+
+def generate_code() -> str:
+    """An 8-char high-entropy code drawn from `CODE_ALPHABET` via
+    `secrets.choice` (cryptographically strong, one char at a time —
+    matches `app.core.security.new_session_token`'s use of the `secrets`
+    module rather than `random`)."""
+    return "".join(secrets.choice(CODE_ALPHABET) for _ in range(_CODE_LENGTH))
+
+
+def hash_code(code: str) -> str:
+    """sha256 hex digest of the case/space-normalized code — the ONLY form
+    ever persisted (mirrors `app.core.security.hash_token`). Normalizing
+    before hashing means a user's code entry is compared tolerant of
+    stray whitespace or lowercase typing without weakening the code's
+    entropy (the alphabet itself is already uppercase-only)."""
+    normalized = code.strip().upper()
+    return hashlib.sha256(normalized.encode()).hexdigest()
+
+
+class EmailVerificationCode(Base):
+    __tablename__ = "email_verification_codes"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    email: Mapped[str] = mapped_column(String(256), index=True)
+    code_hash: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+
+    def is_active(self, now: datetime) -> bool:
+        """Verifiable right now: not yet consumed, not expired, and still
+        under the attempt cap. Task 2's `/verify` is expected to increment
+        `attempts` BEFORE checking this (so a brute-force run is bounded
+        even on the attempt that trips the cap)."""
+        return (
+            self.consumed_at is None
+            and now < self.expires_at
+            and self.attempts < MAX_CODE_ATTEMPTS
+        )
+
+
+class SignupSession(Base):
+    __tablename__ = "signup_sessions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    token_hash: Mapped[str] = mapped_column(String(128), unique=True, index=True)
+    email: Mapped[str] = mapped_column(String(256), index=True)
+    pending_totp_secret: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+
+    def is_active(self, now: datetime) -> bool:
+        return self.consumed_at is None and now < self.expires_at
