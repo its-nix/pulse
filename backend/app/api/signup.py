@@ -81,12 +81,12 @@ import secrets
 from datetime import UTC, datetime, timedelta
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from pydantic import BaseModel
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.db import get_db
+from app.core.db import SessionLocal, get_db
 from app.core.security import hash_token, new_totp_secret, totp_provisioning_uri
 from app.mail.mailer import get_mailer
 from app.models.approved_email import find_active, normalize_email
@@ -170,6 +170,46 @@ async def _recently_requested(db: AsyncSession, email: str, *, now: datetime) ->
     return (await db.execute(stmt)).scalar_one_or_none() is not None
 
 
+async def _send_code_email(email: str, code: str) -> None:
+    """Deliver the verification code OFF the request/response path.
+
+    Runs as a FastAPI `BackgroundTask` — i.e. AFTER the HTTP response has
+    already been returned. This closes a timing oracle that would otherwise
+    defeat `/request`'s enumeration safety: `SMTPMailer.send` does a full
+    blocking SMTP connect/starttls/login/send round-trip (via
+    `asyncio.to_thread`, 100s of ms), so awaiting it INLINE made an eligible
+    (allowlisted + unregistered + mailer-on) email's response block on SMTP
+    while every ineligible email returned instantly. The JSON body was
+    byte-identical, but LATENCY leaked allowlist/registration membership; an
+    attacker could probe distinct emails (per-email rate-limit is no help)
+    and read membership off response time. With the send here, eligible and
+    ineligible requests do the same INLINE work and return the same generic
+    200 at the same speed. The only residual inline asymmetry for an eligible
+    email is a single extra INSERT — negligible next to an SMTP round-trip.
+
+    The request-scoped db session is closed by the time this runs, so a send
+    failure is audited on a FRESH `SessionLocal` session (never the request's
+    `db`). That audit is best-effort: a failure to even record it is logged
+    and swallowed, so the background task never crashes unhandled.
+    """
+    try:
+        await get_mailer().send(
+            to=email,
+            subject="קוד אימות — אחזקה חזויה",
+            text=f"קוד האימות שלך: {code}\nהקוד תקף ל-{CODE_TTL_MINUTES} דקות.",
+        )
+    except Exception:
+        logger.exception("signup verification email send failed")
+        try:
+            async with SessionLocal() as session:
+                session.add(
+                    AuditLog(action="signup_email_failed", details={"email": email})
+                )
+                await session.commit()
+        except Exception:
+            logger.exception("failed to audit signup_email_failed")
+
+
 @router.get("/auth/signup/enabled", response_model=EnabledResponse)
 async def signup_enabled_endpoint() -> EnabledResponse:
     return EnabledResponse(enabled=get_mailer().enabled())
@@ -179,6 +219,7 @@ async def signup_enabled_endpoint() -> EnabledResponse:
 async def signup_request(
     body: SignupRequestIn,
     db: Annotated[AsyncSession, Depends(get_db)],
+    background: BackgroundTasks,
 ) -> SignupRequestOut:
     now = datetime.now(UTC)
     email = normalize_email(body.email)
@@ -190,43 +231,51 @@ async def signup_request(
     allowlisted = await find_active(db, email) is not None
     already_registered = await _email_has_account(db, email)
     eligible = mailer.enabled() and allowlisted and not already_registered
-    rate_limited = eligible and await _recently_requested(db, email, now=now)
 
-    sent = False
-    if eligible and not rate_limited:
-        # A new request supersedes any prior unconsumed code for this
-        # email (Global Constraints) — invalidate before issuing the new
-        # one so at most one code is ever verifiable at a time.
-        await db.execute(
-            update(EmailVerificationCode)
-            .where(
-                EmailVerificationCode.email == email,
-                EmailVerificationCode.consumed_at.is_(None),
+    rate_limited = False
+    queued = False
+    if eligible:
+        # Serialize concurrent `/request` for the SAME email (the pdm
+        # check-then-act TOCTOU pattern the review consistently flags):
+        # `email` is a NON-unique index and `_recently_requested` is a
+        # lock-free SELECT, so without this N concurrent requests would all
+        # read "not recently requested", all INSERT a code, and all queue a
+        # send — a mail-bomb plus multiple simultaneously-live codes. A
+        # transaction-level advisory lock keyed on `hashtext(email)` forces
+        # them through one at a time and auto-releases at commit/rollback;
+        # the second waiter then sees the first's committed code and
+        # rate-limits. Acquire it BEFORE the recently-requested check.
+        # Collisions between different emails hashing to the same bigint only
+        # cause rare, harmless extra serialization — never a wrong answer.
+        await db.execute(select(func.pg_advisory_xact_lock(func.hashtext(email))))
+        if await _recently_requested(db, email, now=now):
+            rate_limited = True
+        else:
+            # A new request supersedes any prior unconsumed code for this
+            # email (Global Constraints) — invalidate before issuing the new
+            # one so at most one code is ever verifiable at a time.
+            await db.execute(
+                update(EmailVerificationCode)
+                .where(
+                    EmailVerificationCode.email == email,
+                    EmailVerificationCode.consumed_at.is_(None),
+                )
+                .values(consumed_at=now)
             )
-            .values(consumed_at=now)
-        )
-        code = generate_code()
-        db.add(
-            EmailVerificationCode(
-                email=email,
-                code_hash=hash_code(code),
-                expires_at=now + timedelta(minutes=CODE_TTL_MINUTES),
+            code = generate_code()
+            db.add(
+                EmailVerificationCode(
+                    email=email,
+                    code_hash=hash_code(code),
+                    expires_at=now + timedelta(minutes=CODE_TTL_MINUTES),
+                )
             )
-        )
-        try:
-            await mailer.send(
-                to=email,
-                subject="קוד אימות — אחזקה חזויה",
-                text=f"קוד האימות שלך: {code}\nהקוד תקף ל-{CODE_TTL_MINUTES} דקות.",
-            )
-            sent = True
-        except Exception:
-            # Never let an SMTP failure 500 this request (module docstring:
-            # the response must stay generic and 200 regardless) — but
-            # never swallow it invisibly either: log + audit distinctly so
-            # a misconfigured relay is diagnosable from the audit trail.
-            logger.exception("signup verification email send failed")
-            db.add(AuditLog(action="signup_email_failed", details={"email": email}))
+            # Move the SMTP send OFF the response path (see `_send_code_email`):
+            # it runs only AFTER this response returns, so an eligible email no
+            # longer blocks its response on a blocking SMTP round-trip while
+            # ineligible ones return instantly — the timing oracle is closed.
+            background.add_task(_send_code_email, email, code)
+            queued = True
 
     if rate_limited:
         db.add(AuditLog(action="signup_rate_limited", details={"email": email}))
@@ -234,7 +283,11 @@ async def signup_request(
     db.add(
         AuditLog(
             action="signup_requested",
-            details={"email": email, "allowlisted": allowlisted, "sent": sent},
+            # `sent` now means "a code was issued and its send was QUEUED" —
+            # the send itself happens post-response in the background task, so
+            # its actual success/failure is recorded separately as
+            # `signup_email_failed`, never folded back into this row.
+            details={"email": email, "allowlisted": allowlisted, "sent": queued},
         )
     )
     await db.commit()
@@ -299,6 +352,25 @@ async def signup_verify(
             AuditLog(
                 action="signup_verify_failed",
                 details={"email": email, "reason": reason},
+            )
+        )
+        await db.commit()
+        raise HTTPException(status_code=400, detail="invalid_code")
+
+    # Defense-in-depth (FIX3): the allowlist entry can be revoked in the
+    # window between `/request` and `/verify` (a code lives ~10 min). The
+    # code above is otherwise valid, so re-check `find_active` HERE before
+    # issuing a signup_token; if the entry is no longer active, reject with
+    # the SAME generic 400 and consume the code — no distinguishable error,
+    # no oracle. Task 3's `/complete` re-checks `find_active` as the
+    # authoritative creation-time guard; this is the earlier best-effort
+    # block so a revoked holder cannot even obtain a signup_token.
+    if await find_active(db, email) is None:
+        row.consumed_at = now
+        db.add(
+            AuditLog(
+                action="signup_verify_failed",
+                details={"email": email, "reason": "revoked"},
             )
         )
         await db.commit()

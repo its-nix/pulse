@@ -25,11 +25,14 @@ controls the enabled-gate, the send, and any captured messages uniformly.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from fastapi import BackgroundTasks
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 import app.api.signup as signup_module
 from app.core.security import hash_token
@@ -248,27 +251,42 @@ async def test_request_new_code_supersedes_prior_unconsumed_code(client, db, mon
 
 
 @pytest.mark.asyncio
-async def test_request_mailer_send_failure_still_returns_generic_200(client, db, monkeypatch):
+async def test_request_mailer_send_failure_still_returns_generic_200(
+    client, db, db_url, monkeypatch
+):
     await _add_allowlist(db, "smtpdown@example.com")
     mailer = FakeMailer(enabled=True, raise_on_send=True)
     _install_mailer(monkeypatch, mailer)
+    # The send is now backgrounded (FIX1) and audits `signup_email_failed`
+    # on a FRESH session (the request session is closed post-response), so
+    # point that module-level `SessionLocal` at the test container for this
+    # test — otherwise the best-effort audit would target the app default
+    # DB and silently no-op.
+    engine = create_async_engine(db_url, poolclass=None)
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    monkeypatch.setattr(signup_module, "SessionLocal", maker)
 
     r = await client.post(REQUEST, json={"email": "smtpdown@example.com"})
     assert r.status_code == 200
     assert r.json() == {"message": GENERIC_MESSAGE}
 
+    # The background task ran (httpx's ASGITransport runs FastAPI background
+    # tasks after the response) and recorded the delivery failure.
     failed_rows = (
         await db.execute(select(AuditLog).where(AuditLog.action == "signup_email_failed"))
     ).scalars().all()
     assert len(failed_rows) == 1
     assert failed_rows[0].details["email"] == "smtpdown@example.com"
 
-    # `sent` in the truthful signup_requested audit row reflects the failure.
+    # `sent` now means "code issued + send QUEUED" (FIX1) — a code WAS issued
+    # here, so it is True; the post-response SMTP failure is recorded
+    # separately as `signup_email_failed` above, not folded back into this row.
     requested = (
         await db.execute(select(AuditLog).where(AuditLog.action == "signup_requested"))
     ).scalar_one()
-    assert requested.details["sent"] is False
+    assert requested.details["sent"] is True
     assert requested.details["allowlisted"] is True
+    await engine.dispose()
 
 
 @pytest.mark.asyncio
@@ -300,6 +318,88 @@ async def test_request_audit_records_allowlisted_truthfully(client, db, monkeypa
     assert rows[0].details == {
         "email": "truthful@example.com", "allowlisted": True, "sent": True,
     }
+
+
+@pytest.mark.asyncio
+async def test_request_send_is_backgrounded_not_awaited_inline(db, monkeypatch):
+    """FIX1 (timing oracle): the SMTP send MUST NOT be awaited inline in the
+    request path. An inline `await mailer.send(...)` made an eligible email's
+    response block on a full SMTP round-trip while ineligible emails returned
+    instantly — identical body, but latency leaked allowlist/registration
+    membership. Assert the handler returns having only QUEUED the send as a
+    FastAPI BackgroundTask (which runs AFTER the response), with nothing sent
+    inline; running the task then sends exactly once."""
+    await _add_allowlist(db, "bg@example.com")
+    mailer = FakeMailer(enabled=True)
+    _install_mailer(monkeypatch, mailer)
+
+    background = BackgroundTasks()
+    resp = await signup_module.signup_request(
+        signup_module.SignupRequestIn(email="bg@example.com"), db, background
+    )
+    # Response is ready and the code row already committed — but the SMTP
+    # send has NOT happened inline; it is only queued.
+    assert resp.message == GENERIC_MESSAGE
+    assert mailer.sent == []
+    assert len(background.tasks) == 1
+    code_row = (
+        await db.execute(
+            select(EmailVerificationCode).where(EmailVerificationCode.email == "bg@example.com")
+        )
+    ).scalar_one()
+    assert code_row.consumed_at is None
+
+    # Running the background task (as FastAPI does post-response) sends once.
+    await background()
+    assert len(mailer.sent) == 1
+    assert mailer.sent[0][0] == "bg@example.com"
+
+
+@pytest.mark.asyncio
+async def test_request_concurrent_same_email_issues_exactly_one_code(db, db_url, monkeypatch):
+    """FIX2 (rate-limit TOCTOU, the pdm check-then-act pattern): two GENUINELY
+    concurrent `/request` for the same allowlisted email, each on its own
+    independent AsyncSession/connection and scheduled together via
+    `asyncio.gather`, must produce EXACTLY ONE code row and ONE queued send.
+    The per-email transaction advisory lock serializes them, so the loser
+    sees the winner's committed code and rate-limits. Mirrors the true-
+    concurrency TOTP-replay test in `test_auth_service.py` (real DB row
+    contention, not a monkeypatch-simulated ordering)."""
+    await _add_allowlist(db, "race@example.com")
+    mailer = FakeMailer(enabled=True)
+    _install_mailer(monkeypatch, mailer)
+
+    engine = create_async_engine(db_url, poolclass=None)
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+
+    async def _request_on_own_session() -> BackgroundTasks:
+        async with maker() as session:
+            background = BackgroundTasks()
+            await signup_module.signup_request(
+                signup_module.SignupRequestIn(email="race@example.com"), session, background
+            )
+            return background
+
+    bg1, bg2 = await asyncio.gather(
+        _request_on_own_session(), _request_on_own_session()
+    )
+    await engine.dispose()
+
+    # Exactly one code row across both concurrent requests.
+    rows = (
+        await db.execute(
+            select(EmailVerificationCode).where(EmailVerificationCode.email == "race@example.com")
+        )
+    ).scalars().all()
+    assert len(rows) == 1
+
+    # Exactly one send queued across the two requests; the other rate-limited.
+    assert len(bg1.tasks) + len(bg2.tasks) == 1
+    rate_limited = (
+        await db.execute(select(AuditLog).where(AuditLog.action == "signup_rate_limited"))
+    ).scalars().all()
+    assert len(rate_limited) == 1
+    assert rate_limited[0].details["email"] == "race@example.com"
 
 
 # ----------------------------------------------------------------- verify --
@@ -441,3 +541,46 @@ async def test_verify_failed_attempts_are_audited(client, db, monkeypatch):
     assert len(rows) == 1
     assert rows[0].details["email"] == email
     assert rows[0].details["reason"] == "mismatch"
+
+
+@pytest.mark.asyncio
+async def test_verify_after_allowlist_revoked_is_generic_400(client, db, monkeypatch):
+    """FIX3 (defense-in-depth): if the admin revokes the allowlist entry in
+    the window between `/request` and `/verify` (a code lives ~10 min), the
+    still-valid code must NOT verify. `/verify` re-checks `find_active` and
+    rejects with the SAME generic 400 — no signup_token issued, code consumed,
+    no distinguishable error."""
+    email = "revoke-mid-flow@example.com"
+    entry = await _add_allowlist(db, email)
+    mailer = FakeMailer(enabled=True)
+    _install_mailer(monkeypatch, mailer)
+    r = await client.post(REQUEST, json={"email": email})
+    assert r.status_code == 200
+    code = _extract_code(mailer.sent[0][2])
+
+    # Admin revokes the allowlist entry while the code is still valid.
+    entry.revoked_at = datetime.now(UTC)
+    await db.commit()
+
+    r = await client.post(VERIFY, json={"email": email, "code": code})
+    assert r.status_code == 400
+    assert r.json() == {"detail": "invalid_code"}
+
+    # No signup session was issued and the code was consumed.
+    assert (await db.execute(select(SignupSession))).scalar_one_or_none() is None
+    code_row = (
+        await db.execute(
+            select(EmailVerificationCode).where(EmailVerificationCode.email == email)
+        )
+    ).scalar_one()
+    assert code_row.consumed_at is not None
+
+    revoked_audit = (
+        await db.execute(
+            select(AuditLog).where(
+                AuditLog.action == "signup_verify_failed",
+                AuditLog.details["reason"].astext == "revoked",
+            )
+        )
+    ).scalars().all()
+    assert len(revoked_audit) == 1
