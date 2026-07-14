@@ -68,7 +68,7 @@ flow (local password+TOTP login is unaffected). To enable it:
 **Authorize the emails that may sign in.** Google authenticates identity; the
 **approved-email allowlist authorizes** it — a verified Google email not on
 the active allowlist is rejected. A national manager adds/removes approved
-emails (each with a role, and a region for regional managers) in-app at
+emails (each with a role, and a region for regional managers and technicians) in-app at
 **`/admin/allowlist`** ("ניהול הרשאות" in the header, national-only). For a
 first bootstrap before any Google user exists, sign in with a seeded local
 national-manager account and add the emails there. Role and region come

@@ -126,7 +126,9 @@ async def test_non_national_403_on_all_routes(client, db):
 async def test_national_manager_can_use_all_routes(client, db):
     await login_as(client, db, Role.NATIONAL_MANAGER, username="national")
     assert (await client.get(LIST)).status_code == 200
-    r = await client.post(LIST, json={"email": "ok@example.com", "role": "technician"})
+    r = await client.post(
+        LIST, json={"email": "ok@example.com", "role": "technician", "region": "צפון"}
+    )
     assert r.status_code == 201
     entry_id = r.json()["id"]
     assert (await client.delete(f"{LIST}/{entry_id}")).status_code == 200
@@ -186,11 +188,25 @@ async def test_post_creates_entry_and_audits(client, db):
 
 
 @pytest.mark.asyncio
-async def test_post_technician_no_region_required(client, db):
+async def test_post_technician_without_region_422(client, db):
+    """Region is REQUIRED for technician (Plan 11 whole-plan re-review MED
+    fix): `region_filter` scopes technicians by `User.region` exactly like a
+    regional manager, so a region-less technician would fail closed to zero
+    visible branches and get no notifications (see the module docstring)."""
     await login_as(client, db, Role.NATIONAL_MANAGER, username="national")
     r = await client.post(LIST, json={"email": "tech@example.com", "role": "technician"})
+    assert r.status_code == 422
+    assert r.json()["detail"] == "region_required"
+
+
+@pytest.mark.asyncio
+async def test_post_technician_with_region_201_persists_region(client, db):
+    await login_as(client, db, Role.NATIONAL_MANAGER, username="national")
+    r = await client.post(
+        LIST, json={"email": "tech@example.com", "role": "technician", "region": "צפון"}
+    )
     assert r.status_code == 201
-    assert r.json()["region"] is None
+    assert r.json()["region"] == "צפון"
 
 
 @pytest.mark.asyncio
@@ -224,19 +240,29 @@ async def test_post_regional_with_invalid_region_422(client, db):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("role", ["national_manager", "executive", "technician"])
+@pytest.mark.parametrize("role", ["national_manager", "executive"])
 async def test_post_non_regional_with_region_422(client, db, role):
+    """`national_manager`/`executive` already see the whole fleet — a region
+    is meaningless for them. `technician` is deliberately NOT in this list
+    (it moved to the region-REQUIRED side, see
+    `test_post_technician_without_region_422`/`test_post_regional_without_region_422`-
+    style tests above)."""
     await login_as(client, db, Role.NATIONAL_MANAGER, username="national")
     r = await client.post(LIST, json={"email": "a@b.com", "role": role, "region": "צפון"})
     assert r.status_code == 422
+    assert r.json()["detail"] == "region_not_allowed_for_role"
 
 
 @pytest.mark.asyncio
 async def test_post_dup_active_409(client, db):
     await login_as(client, db, Role.NATIONAL_MANAGER, username="national")
-    r1 = await client.post(LIST, json={"email": "dup@example.com", "role": "technician"})
+    r1 = await client.post(
+        LIST, json={"email": "dup@example.com", "role": "technician", "region": "צפון"}
+    )
     assert r1.status_code == 201
-    r2 = await client.post(LIST, json={"email": "DUP@Example.com", "role": "technician"})
+    r2 = await client.post(
+        LIST, json={"email": "DUP@Example.com", "role": "technician", "region": "צפון"}
+    )
     assert r2.status_code == 409
 
 
@@ -246,7 +272,9 @@ async def test_post_allowed_again_after_revoke(client, db):
     active one — only an ACTIVE duplicate 409s."""
     await _add_entry(db, "again@example.com", revoked=True)
     await login_as(client, db, Role.NATIONAL_MANAGER, username="national")
-    r = await client.post(LIST, json={"email": "again@example.com", "role": "technician"})
+    r = await client.post(
+        LIST, json={"email": "again@example.com", "role": "technician", "region": "צפון"}
+    )
     assert r.status_code == 201
 
 
@@ -263,7 +291,7 @@ async def test_reactivation_audit_records_previous_role_region(client, db):
     await login_as(client, db, Role.NATIONAL_MANAGER, username="national")
 
     r = await client.post(LIST, json={
-        "email": "was-regional@example.com", "role": "technician",
+        "email": "was-regional@example.com", "role": "technician", "region": "מרכז",
     })
     assert r.status_code == 201
 
@@ -272,7 +300,7 @@ async def test_reactivation_audit_records_previous_role_region(client, db):
     ).scalar_one()
     assert audit.details["reactivated"] is True
     assert audit.details["role"] == "technician"  # after
-    assert audit.details["region"] is None  # after
+    assert audit.details["region"] == "מרכז"  # after
     assert audit.details["previous_role"] == "regional_manager"  # before
     assert audit.details["previous_region"] == "צפון"  # before
 
@@ -283,7 +311,9 @@ async def test_fresh_add_audit_has_no_previous_role_region(client, db):
     record — `previous_role`/`previous_region` must be absent, not present
     with `None`/misleading values, on a non-reactivation add."""
     await login_as(client, db, Role.NATIONAL_MANAGER, username="national")
-    r = await client.post(LIST, json={"email": "brand-new@example.com", "role": "technician"})
+    r = await client.post(
+        LIST, json={"email": "brand-new@example.com", "role": "technician", "region": "צפון"}
+    )
     assert r.status_code == 201
 
     audit = (

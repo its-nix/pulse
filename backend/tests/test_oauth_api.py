@@ -568,7 +568,7 @@ async def test_returning_google_user_same_role_no_audit_noise(client, db):
     role/region unchanged) but must not write spurious
     role_changed_from/to (or region_changed_from/to) audit noise — the
     re-sync is a genuine no-op in this case."""
-    entry = await _add_allowlist(db, "steady@example.com", role=Role.TECHNICIAN, region=None)
+    entry = await _add_allowlist(db, "steady@example.com", role=Role.TECHNICIAN, region="צפון")
 
     state1 = await _seed_state(client, db, state="n-first", nonce="nn-first", verifier="nv-first")
     _override_provider(FakeProvider(
@@ -584,7 +584,7 @@ async def test_returning_google_user_same_role_no_audit_noise(client, db):
         await login_as(admin, db, Role.NATIONAL_MANAGER, username="admin-3")
         assert (await admin.delete(f"/api/allowlist/{entry.id}")).status_code == 200
         r = await admin.post("/api/allowlist", json={
-            "email": "steady@example.com", "role": "technician",
+            "email": "steady@example.com", "role": "technician", "region": "צפון",
         })
         assert r.status_code == 201
 
@@ -662,3 +662,109 @@ async def test_local_login_regression_unaffected(client, db):
     })
     assert r.status_code == 200
     assert "pdm_session" in r.cookies
+
+
+# --------------------------------------------------- oauth_login_failed audit --
+# Plan 11 whole-plan review LOW fix: every rejected/failed callback (not just
+# the allowlist-denial / email-not-verified paths, which already audited via
+# `oauth_login_denied`) must write a non-PII `oauth_login_failed` row.
+
+
+@pytest.mark.asyncio
+async def test_missing_state_writes_oauth_login_failed_invalid_state(client, db):
+    _override_provider(FakeProvider(enabled=True))
+    r = await client.get(
+        CALLBACK, params={"code": "c", "state": "does-not-exist"}, follow_redirects=False
+    )
+    assert r.status_code == 400
+
+    rows = (
+        await db.execute(select(AuditLog).where(AuditLog.action == "oauth_login_failed"))
+    ).scalars().all()
+    assert len(rows) == 1
+    assert rows[0].details == {"reason": "invalid_state"}
+    assert rows[0].actor is None  # no identity was ever established on this path
+
+
+@pytest.mark.asyncio
+async def test_state_cookie_mismatch_writes_oauth_login_failed_invalid_state(client, db):
+    state = await _seed_state(client, db, state="real-state-2", set_cookie=False)
+    client.cookies.set(oauth_module._OAUTH_STATE_COOKIE, "attacker-state")
+    _override_provider(FakeProvider(enabled=True))
+
+    r = await client.get(CALLBACK, params={"code": "c", "state": state}, follow_redirects=False)
+    assert r.status_code == 400
+
+    rows = (
+        await db.execute(select(AuditLog).where(AuditLog.action == "oauth_login_failed"))
+    ).scalars().all()
+    assert len(rows) == 1
+    assert rows[0].details == {"reason": "invalid_state"}
+
+
+@pytest.mark.asyncio
+async def test_expired_state_writes_oauth_login_failed_invalid_state(client, db):
+    state = await _seed_state(client, db, age=timedelta(minutes=11))
+    _override_provider(FakeProvider(enabled=True))
+    r = await client.get(CALLBACK, params={"code": "c", "state": state}, follow_redirects=False)
+    assert r.status_code == 400
+
+    rows = (
+        await db.execute(select(AuditLog).where(AuditLog.action == "oauth_login_failed"))
+    ).scalars().all()
+    assert len(rows) == 1
+    assert rows[0].details == {"reason": "invalid_state"}
+
+
+@pytest.mark.asyncio
+async def test_oidc_error_writes_oauth_login_failed_oidc_exchange(client, db):
+    state = await _seed_state(client, db)
+    _override_provider(FakeProvider(enabled=True, error=OIDCError("boom")))
+
+    r = await client.get(CALLBACK, params={"code": "c", "state": state}, follow_redirects=False)
+    assert r.status_code == 302
+    assert r.headers["location"] == "/?auth_error=oidc"
+
+    rows = (
+        await db.execute(select(AuditLog).where(AuditLog.action == "oauth_login_failed"))
+    ).scalars().all()
+    assert len(rows) == 1
+    assert rows[0].details == {"reason": "oidc_exchange"}
+    # No PII: never the code, a token, or claim contents.
+    assert "code" not in rows[0].details
+    assert "email" not in rows[0].details
+
+
+# ------------------------------------------------- consent-screen cancel --
+# Plan 11 whole-plan review LOW fix: Google redirects here with
+# `?error=access_denied&state=...` and no `code` when the user declines at
+# the consent screen. `code` used to be a required `str`, so this landed as a
+# raw FastAPI 422 JSON page instead of the Hebrew `auth_error=oidc` handler.
+
+
+@pytest.mark.asyncio
+async def test_consent_cancel_no_code_redirects_to_auth_error_oidc(client, db):
+    state = await _seed_state(client, db)
+    _override_provider(FakeProvider(enabled=True))
+
+    r = await client.get(
+        CALLBACK, params={"error": "access_denied", "state": state}, follow_redirects=False
+    )
+    assert r.status_code == 302
+    assert r.headers["location"] == "/?auth_error=oidc"
+    assert "pdm_session" not in r.cookies
+    assert (await db.execute(select(User))).scalar_one_or_none() is None
+
+    rows = (
+        await db.execute(select(AuditLog).where(AuditLog.action == "oauth_login_failed"))
+    ).scalars().all()
+    assert len(rows) == 1
+    assert rows[0].details == {"reason": "user_cancelled"}
+
+    # The handshake cookie is cleared on this terminal redirect, same as any
+    # other failure landing.
+    set_cookie_headers = r.headers.get_list("set-cookie")
+    assert any(
+        oauth_module._OAUTH_STATE_COOKIE in h and ("Max-Age=0" in h or "expires=" in h.lower())
+        for h in set_cookie_headers
+    )

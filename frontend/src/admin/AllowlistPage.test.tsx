@@ -150,31 +150,46 @@ test("renders active and revoked rows, distinguished by status label", async () 
 
 // --- add form: region conditional ---------------------------------------------------------------
 
-test("region select is hidden for the default (non-regional) role and shown+required once regional_manager is selected", async () => {
+test("region select is shown+required for the default role (technician) and for regional_manager, hidden for national_manager/executive", async () => {
+  // `region_filter` (`backend/app/api/rbac.py`) scopes technician exactly like regional_manager —
+  // a region-less technician fails closed to zero visible branches and no notifications, so the
+  // region select must be shown+required for technician too (Plan 11 whole-plan review MED fix),
+  // not just hidden as it was previously.
   mockApi({ list: [] });
   renderPage();
   await screen.findByRole("heading", { name: "ניהול הרשאות" });
   await flush();
 
-  expect(screen.queryByLabelText("אזור")).not.toBeInTheDocument();
-
-  const roleSelect = screen.getByLabelText("תפקיד") as HTMLSelectElement;
-  await act(async () => {
-    fireEvent.change(roleSelect, { target: { value: "regional_manager" } });
-  });
-
+  // technician is the default role — region select is shown+required from the start.
   const regionSelect = screen.getByLabelText("אזור") as HTMLSelectElement;
   expect(regionSelect).toBeRequired();
   const optionLabels = [...regionSelect.options].map((o) => o.textContent);
   expect(optionLabels).toEqual(["בחר אזור", "צפון", "מרכז", "שפלה ודרום", "ירושלים"]);
+
+  const roleSelect = screen.getByLabelText("תפקיד") as HTMLSelectElement;
+
+  await act(async () => {
+    fireEvent.change(roleSelect, { target: { value: "regional_manager" } });
+  });
+  expect(screen.getByLabelText("אזור")).toBeRequired();
+
+  await act(async () => {
+    fireEvent.change(roleSelect, { target: { value: "national_manager" } });
+  });
+  expect(screen.queryByLabelText("אזור")).not.toBeInTheDocument();
+
+  await act(async () => {
+    fireEvent.change(roleSelect, { target: { value: "executive" } });
+  });
+  expect(screen.queryByLabelText("אזור")).not.toBeInTheDocument();
 });
 
-test("submitting a non-regional role sends region: null and prepends the new entry on success", async () => {
+test("submitting a non-regional role (national_manager) sends region: null and prepends the new entry on success", async () => {
   const created: AllowlistEntry = {
     id: 5,
     email: "new@example.com",
-    role: "technician",
-    role_label_he: "טכנאי",
+    role: "national_manager",
+    role_label_he: "מנהל ארצי",
     region: null,
     added_by_username: "arik",
     added_at: "2026-07-14T09:00:00Z",
@@ -191,6 +206,9 @@ test("submitting a non-regional role sends region: null and prepends the new ent
     fireEvent.change(emailInput, { target: { value: "new@example.com" } });
   });
   await act(async () => {
+    fireEvent.change(screen.getByLabelText("תפקיד"), { target: { value: "national_manager" } });
+  });
+  await act(async () => {
     fireEvent.click(screen.getByRole("button", { name: "הוספה" }));
   });
   await flush();
@@ -199,7 +217,7 @@ test("submitting a non-regional role sends region: null and prepends the new ent
     "/api/allowlist",
     expect.objectContaining({
       method: "POST",
-      body: JSON.stringify({ email: "new@example.com", role: "technician", region: null }),
+      body: JSON.stringify({ email: "new@example.com", role: "national_manager", region: null }),
     }),
   );
   expect(await screen.findByText("new@example.com")).toBeInTheDocument();
@@ -247,6 +265,43 @@ test("submitting regional_manager sends the selected region string", async () =>
   );
 });
 
+test("submitting technician (default role) sends the selected region string", async () => {
+  const created: AllowlistEntry = {
+    id: 7,
+    email: "tech@example.com",
+    role: "technician",
+    role_label_he: "טכנאי",
+    region: "צפון",
+    added_by_username: "arik",
+    added_at: "2026-07-14T09:00:00Z",
+    revoked_at: null,
+    active: true,
+  };
+  mockApi({ list: [], post: created });
+  renderPage();
+  await screen.findByRole("heading", { name: "ניהול הרשאות" });
+  await flush();
+
+  await act(async () => {
+    fireEvent.change(screen.getByLabelText("כתובת מייל"), { target: { value: "tech@example.com" } });
+  });
+  await act(async () => {
+    fireEvent.change(screen.getByLabelText("אזור"), { target: { value: "צפון" } });
+  });
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "הוספה" }));
+  });
+  await flush();
+
+  expect(apiFetchMock).toHaveBeenCalledWith(
+    "/api/allowlist",
+    expect.objectContaining({
+      method: "POST",
+      body: JSON.stringify({ email: "tech@example.com", role: "technician", region: "צפון" }),
+    }),
+  );
+});
+
 // --- add form: validation feedback ---------------------------------------------------------------
 
 test("a 409 already_allowlisted error renders the mapped Hebrew message", async () => {
@@ -257,6 +312,11 @@ test("a 409 already_allowlisted error renders the mapped Hebrew message", async 
 
   await act(async () => {
     fireEvent.change(screen.getByLabelText("כתובת מייל"), { target: { value: "dup@example.com" } });
+  });
+  // technician (default role) now requires a region — fill it so jsdom's native `required`
+  // constraint doesn't silently block submission before the handler (and this error) ever runs.
+  await act(async () => {
+    fireEvent.change(screen.getByLabelText("אזור"), { target: { value: "צפון" } });
   });
   await act(async () => {
     fireEvent.click(screen.getByRole("button", { name: "הוספה" }));
@@ -275,12 +335,39 @@ test("a 422 invalid_email error renders the mapped Hebrew message", async () => 
   await act(async () => {
     fireEvent.change(screen.getByLabelText("כתובת מייל"), { target: { value: "not-an-email" } });
   });
+  // technician (default role) now requires a region — see comment above.
+  await act(async () => {
+    fireEvent.change(screen.getByLabelText("אזור"), { target: { value: "צפון" } });
+  });
   await act(async () => {
     fireEvent.click(screen.getByRole("button", { name: "הוספה" }));
   });
   await flush();
 
   expect(screen.getByText("כתובת מייל לא תקינה")).toBeInTheDocument();
+});
+
+test("a 422 region_required error renders the mapped Hebrew message", async () => {
+  // Simulates the server still rejecting with `region_required` (e.g. a stale/race client state)
+  // even though the client-side `required` attribute is normally enough to stop this locally —
+  // exercises the error-mapping path, not the browser's own constraint validation.
+  mockApi({ list: [], post: new ApiError(422, "region_required") });
+  renderPage();
+  await screen.findByRole("heading", { name: "ניהול הרשאות" });
+  await flush();
+
+  await act(async () => {
+    fireEvent.change(screen.getByLabelText("כתובת מייל"), { target: { value: "tech@example.com" } });
+  });
+  await act(async () => {
+    fireEvent.change(screen.getByLabelText("אזור"), { target: { value: "צפון" } });
+  });
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "הוספה" }));
+  });
+  await flush();
+
+  expect(screen.getByText("יש לבחור אזור")).toBeInTheDocument();
 });
 
 // --- revoke: inline confirm, no window.confirm --------------------------------------------------

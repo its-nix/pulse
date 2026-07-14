@@ -25,7 +25,7 @@ const dateFormatter = new Intl.DateTimeFormat("he-IL", {
  * asks for. Falls back to the raw detail (better than nothing) for any code not in this map. */
 const ERROR_MESSAGES_HE: Record<string, string> = {
   invalid_email: "כתובת מייל לא תקינה",
-  region_required_for_regional_manager: "יש לבחור אזור למנהל אזורי",
+  region_required: "יש לבחור אזור",
   invalid_region: "אזור לא תקין",
   region_not_allowed_for_role: "לא ניתן לבחור אזור עבור תפקיד זה",
   already_allowlisted: "כתובת המייל כבר מאושרת",
@@ -53,13 +53,18 @@ function AddEntryForm({ onAdded }: { onAdded: (entry: AllowlistEntry) => void })
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
-  const isRegional = role === "regional_manager";
+  // `region_filter` (`backend/app/api/rbac.py`) scopes BOTH regional_manager and technician by
+  // `User.region` — a region-less technician fails closed to zero visible branches and gets no
+  // alert notifications (`app/notify/engine.py`), so the region select is required for both roles,
+  // not just regional_manager. See `backend/app/api/allowlist.py`'s module docstring.
+  const isRegional = role === "regional_manager" || role === "technician";
 
   function onRoleChange(next: AllowlistRole) {
     setRole(next);
-    // Region only ever applies to regional_manager — drop any lingering selection so switching
-    // back and forth never carries a stale value that silently reappears in the submitted body.
-    if (next !== "regional_manager") setRegion("");
+    // Region only applies to regional_manager/technician — drop any lingering selection when
+    // switching to national_manager/executive so switching back and forth never carries a stale
+    // value that silently reappears in the submitted body.
+    if (next !== "regional_manager" && next !== "technician") setRegion("");
   }
 
   async function onSubmit(e: React.FormEvent) {

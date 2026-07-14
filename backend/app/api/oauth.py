@@ -80,6 +80,27 @@ or mismatched cookie is rejected as CSRF (400, nothing consumed, no
 session created) without needing a DB round-trip to tell attacker from
 victim.
 
+**Every rejection is audited, not just success/denial (LOW fix, Plan 11
+whole-plan review):** a missing/mismatched/expired `state` (CSRF rejection
+or an abandoned/replayed handshake), an `OIDCError` from the token
+exchange, and a consent-screen cancel (see `/callback` below) each write a
+non-PII `AuditLog(action="oauth_login_failed", details={"reason": ...})`
+row (`_audit_login_failed`) — `reason` is one of `invalid_state`,
+`oidc_exchange`, `user_cancelled`; never the authorization `code`, a token,
+or claim contents. This closes the previous gap where only the
+allowlist-denial (`oauth_login_denied`) and success (`oauth_login`) paths
+were audited, leaving pre-exchange failures invisible to the audit trail
+(spec B.4 "every OAuth login/reject is audited").
+
+**Consent-screen cancel (LOW fix):** Google redirects to `/callback` with
+`?error=access_denied&state=...` and no `code` when the user declines at
+the consent screen. `code` is therefore an *optional* query param (an
+`error` param is also accepted) — a missing `code`/present `error` is
+handled as its own early branch, redirecting to the same `auth_error=oidc`
+Hebrew landing a real OIDC-exchange failure uses, rather than falling
+through to FastAPI's default 422 JSON (which is what a required `code: str`
+produced before this fix, a dead end raw-JSON response in the browser).
+
 **Provider caching:** `GoogleOIDCProvider` caches Google's discovery
 document/JWKS on the INSTANCE, not globally (Task 2 report) — so this
 module holds one long-lived instance (`_provider`, lazily constructed on
@@ -335,16 +356,45 @@ async def google_start(
     return redirect
 
 
+async def _audit_login_failed(db: AsyncSession, *, reason: str) -> None:
+    """Non-PII audit row for a rejected/failed OAuth attempt (LOW fix, Plan
+    11 whole-plan review — spec B.4 "every OAuth login/reject is audited",
+    previously only the allowlist-denial and email-not-verified paths did
+    this). Never pass the authorization `code`, any token, or claim
+    contents as `reason` — only a fixed, closed set of short reason strings
+    (`invalid_state`, `oidc_exchange`, `user_cancelled`). Committed in its
+    own small transaction so the caller's subsequent redirect response is
+    unaffected either way."""
+    db.add(AuditLog(action="oauth_login_failed", details={"reason": reason}))
+    await db.commit()
+
+
 @router.get("/callback")
 async def google_callback(
-    code: str,
     state: str,
     provider: Annotated[OIDCProvider, Depends(_get_provider)],
     db: Annotated[AsyncSession, Depends(get_db)],
+    code: str | None = None,
+    error: str | None = None,
     oauth_state_cookie: Annotated[str | None, Cookie(alias=_OAUTH_STATE_COOKIE)] = None,
 ) -> RedirectResponse:
     if not provider.enabled():
         raise HTTPException(status_code=404)
+
+    # Consent-screen cancel (LOW fix, Plan 11 whole-plan review): Google
+    # redirects here with `?error=access_denied&state=...` and NO `code`
+    # when the user declines at the consent screen. `code` used to be a
+    # required `str`, so FastAPI rejected this as a raw 422 JSON response in
+    # the browser instead of the Hebrew-handled landing every other failure
+    # gets. Treat "no code" or "an explicit error param" the same as any
+    # other pre-exchange failure: redirect to the existing `auth_error=oidc`
+    # landing (`LoginPage.tsx` already renders it), clear the handshake
+    # cookie, and audit it distinctly from a real OIDC-exchange failure.
+    if code is None or error is not None:
+        await _audit_login_failed(db, reason="user_cancelled")
+        redirect = RedirectResponse(url="/?auth_error=oidc", status_code=302)
+        _clear_oauth_state_cookie(redirect)
+        return redirect
 
     # Login-CSRF binding check (RFC 6749 §10.12) — see module docstring.
     # Must hold BEFORE we ever touch the DB row: a missing/mismatched
@@ -353,6 +403,7 @@ async def google_callback(
     # creating a session. The row stays intact for the legitimate browser
     # (the one actually holding the matching cookie) to still complete.
     if oauth_state_cookie is None or oauth_state_cookie != state:
+        await _audit_login_failed(db, reason="invalid_state")
         raise HTTPException(status_code=400, detail="invalid_state")
 
     # Atomic single-use consume: `DELETE ... RETURNING` in one statement so
@@ -367,11 +418,13 @@ async def google_callback(
     row = result.first()
     await db.commit()
     if row is None:
+        await _audit_login_failed(db, reason="invalid_state")
         raise HTTPException(status_code=400, detail="invalid_state")
 
     nonce, code_verifier, created_at = row
     expired = created_at < datetime.now(UTC) - _STATE_TTL
     if expired:
+        await _audit_login_failed(db, reason="invalid_state")
         raise HTTPException(status_code=400, detail="invalid_state")
 
     try:
@@ -379,6 +432,7 @@ async def google_callback(
     except OIDCError:
         # No PII beyond "an OIDC exchange failed" — never log/audit the code
         # or any claim contents on this path.
+        await _audit_login_failed(db, reason="oidc_exchange")
         redirect = RedirectResponse(url="/?auth_error=oidc", status_code=302)
         _clear_oauth_state_cookie(redirect)
         return redirect

@@ -7,21 +7,27 @@ one). `GET /api/allowlist` lists every entry (active + revoked, newest
 first). `POST /api/allowlist` creates a new active entry. `DELETE
 /api/allowlist/{id}` revokes one.
 
-**Region-per-role rule (documented judgment call — brief left the exact
-validation to the implementer):** `REGIONAL_MANAGER` entries MUST carry a
-`region` (422 if missing/empty) because `app.api.rbac.region_filter` uses
-`User.region` to scope a regional user's visibility — a regional manager
-provisioned with no region would fail CLOSED (see that module's own
-docstring) rather than merely "see everything", which is safe but useless.
-`NATIONAL_MANAGER` / `EXECUTIVE` / `TECHNICIAN` entries MUST NOT carry a
-region (422 if provided): national/executive already see the whole fleet
-(`_NATIONAL_VISIBILITY` in `app.api.rbac`) so a region would be meaningless;
-technicians are scoped by their *assigned work* (`WorkOrder.assignee`), not
-by a fleet region, so a technician allowlist entry is deliberately
-region-less too — this is the "simplest" option the brief flagged as the
-implementer's call. A `region`, when required, must also be one of the
-actual `app.models.fleet.Region` enum values (not an arbitrary string) —
-otherwise a JIT-provisioned regional manager's `region_filter` would never
+**Region-per-role rule (corrected — a prior version of this module got this
+wrong for `TECHNICIAN`, see below):** `REGIONAL_MANAGER` **and**
+`TECHNICIAN` entries MUST carry a `region` (422 `region_required` if
+missing/empty). `app.api.rbac.region_filter` scopes BOTH roles by
+`User.region` — a technician is not scoped by their *assigned work*, they
+are scoped exactly like a regional manager, and `region_filter` returns an
+always-false predicate (fails CLOSED to zero visible branches, see that
+module's own docstring) for any non-national/executive user whose `region`
+is `None`. `app.seed.py`'s `_REGIONAL_ROLES` set and
+`app.notify.engine._recipients_for` (which targets technicians by
+`User.region == region` for CRITICAL alerts) already assume every
+technician carries a region; provisioning one with no region via this API
+previously produced a technician who could see nothing and would never be
+notified of anything — a silent, blind account, not merely "sees
+everything" (which would at least be safe, if useless). `NATIONAL_MANAGER`
+/ `EXECUTIVE` entries MUST NOT carry a region (422
+`region_not_allowed_for_role` if provided): both already see the whole
+fleet (`_NATIONAL_VISIBILITY` in `app.api.rbac`), so a region would be
+meaningless. A `region`, when required, must also be one of the actual
+`app.models.fleet.Region` enum values (not an arbitrary string) — otherwise
+a JIT-provisioned regional/technician user's `region_filter` would never
 match any `Branch.region` and the user would silently see nothing, which is
 a worse failure mode than a clear 422 at allowlist-creation time.
 
@@ -134,10 +140,16 @@ async def _added_by_username(db: AsyncSession, added_by_id: int | None) -> str |
     return added_by.username if added_by is not None else None
 
 
+# Both roles `app.api.rbac.region_filter` scopes by `User.region` — see the
+# module docstring's "Region-per-role rule" for why `TECHNICIAN` belongs here
+# too, not just `REGIONAL_MANAGER`.
+_REGION_REQUIRED_ROLES = {Role.REGIONAL_MANAGER, Role.TECHNICIAN}
+
+
 def _validate_region_rule(role: Role, region: str | None) -> None:
-    if role == Role.REGIONAL_MANAGER:
+    if role in _REGION_REQUIRED_ROLES:
         if not region:
-            raise HTTPException(status_code=422, detail="region_required_for_regional_manager")
+            raise HTTPException(status_code=422, detail="region_required")
         if region not in _VALID_REGIONS:
             raise HTTPException(status_code=422, detail="invalid_region")
     elif region is not None:

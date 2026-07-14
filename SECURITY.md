@@ -302,8 +302,16 @@ separate, non-owner application role granted only `INSERT`/`SELECT` on
 
 Actions actually written to the audit log today, as implemented:
 
-- **Authentication**: `login_success`, `login_failed` (with reason),
+- **Authentication (local)**: `login_success`, `login_failed` (with reason),
   `login_locked`, `logout`.
+- **Authentication (Google OAuth, Plan 11)**: `oauth_login` (successful
+  federated login, with `email`/`user_id` and any `role`/`region`
+  re-sync — see §3a), `oauth_login_denied` (a verified Google identity not
+  on the active allowlist, or with an unverified email), `oauth_login_failed`
+  (a rejected/failed attempt *before* an identity was even established:
+  `reason` is `invalid_state` for a CSRF/expired/replayed `state`,
+  `oidc_exchange` for a failed token exchange, or `user_cancelled` for a
+  consent-screen cancel — never PII, `app/api/oauth.py`).
 - **Alert lifecycle**: alert opened (engine-side), acknowledgement, manual
   close, mute/unmute.
 - **Threshold changes**: fleet-wide and per-equipment threshold edits
@@ -315,6 +323,11 @@ Actions actually written to the audit log today, as implemented:
   notification engine (`app/notify/engine.py`).
 - **Insight-card actions**: dismiss, convert-to-work-order
   (`app/api/insights.py`).
+- **Allowlist admin (Plan 11)**: `allowlist_added` (new grant or
+  reactivation of a revoked entry, including the overwritten prior
+  role/region on a reactivation) and `allowlist_revoked` (soft-revoke,
+  paired with killing that email's active Google-issued sessions —
+  `app/api/allowlist.py`).
 - **Demo-panel actions**: scenario trigger, abort, reset
   (`app/api/demo.py`, `app/demo/service.py`) — every demo action a
   presenter takes is itself audited, so a client can inspect the log after
