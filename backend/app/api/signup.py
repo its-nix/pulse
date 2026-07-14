@@ -1,0 +1,323 @@
+"""Self-service allowlisted registration — request/verify code endpoints
+(Plan 12 Task 2, spec: self-service allowlisted registration).
+
+**Two-phase flow, this module owns phase one:** `POST .../request` proves
+nothing yet — it only decides, server-side, whether a code is worth
+sending, and either way returns an IDENTICAL generic response. `POST
+.../verify` proves the caller controls the emailed address by returning
+the matching code, and in exchange hands back a short-lived `signup_token`
+(the bridge to Task 3's `POST .../complete`, which is the only place a
+`User` row is ever created). `GET .../enabled` is the config gate the
+frontend button and this whole flow key off of (same optional-feature
+pattern as `app.auth.google`/`app.mail.mailer`).
+
+**Enumeration-safety is the load-bearing property of `/request` (Global
+Constraints, Codex review mandate):** the HTTP response — status code,
+JSON shape, and body bytes — is byte-for-byte identical whether the email
+is allowlisted or not, already has an account or not, the code was just
+rate-limited, or the mailer is disabled entirely. All of that nuance is
+computed and recorded, but only into the audit trail
+(`signup_requested{email, allowlisted, sent}`), never surfaced to the
+caller. `get_mailer()` is called exactly ONCE per request and its result
+reused for both the enabled-check and the actual send, so a test (or a
+future caller) that swaps the mailer via `app.api.signup.get_mailer` gets
+consistent behavior across the whole handler — see `signup_enabled_endpoint`
+too, which uses the same `get_mailer().enabled()` call rather than the
+`app.mail.mailer.signup_enabled()` convenience (that convenience calls
+`app.mail.mailer.get_mailer()` directly, which a per-module monkeypatch of
+`app.api.signup.get_mailer` would NOT reach).
+
+**Already-registered detection:** `User` has no `email` column (only
+`username`, and a JIT-provisioned Google user's `username` is derived from
+the email's local-part, disambiguated on collision — see
+`app.api.oauth`'s module docstring — so it is not reliably reversible back
+to an email). Rather than guess, this module reuses the same audit-trail
+mapping `app.api.allowlist`'s "Revoke-session mapping" already established
+for exactly this reason: every account-creating path is required to write
+an `AuditLog` row carrying `details["email"]` — `oauth_login` (Google JIT
+provisioning, `app.api.oauth.google_callback`) and `signup_completed`
+(Task 3's local self-registration, once it lands). `_email_has_account`
+below treats the existence of EITHER row for this normalized email as
+proof an account already exists, and `/request` then never emails that
+address (Global Constraints "one email -> one account" — Task 3's
+`/complete` re-checks this at creation time too, as the authoritative
+guard against a race between `/request` and `/complete`; this check is
+merely the best-effort, preferred-to-block first line, per task brief).
+
+**Code lifecycle security (every one of these is a Codex review target):**
+- Codes are compared HASHED only (`hash_code`, sha256) — the plaintext
+  code is never persisted, only ever held in a local variable long enough
+  to email it.
+- A new `/request` supersedes any prior *unconsumed* code for the same
+  email (marks it `consumed_at`) rather than leaving multiple valid codes
+  live at once.
+- `/verify` locks the candidate row with `SELECT ... FOR UPDATE` and
+  increments+persists `attempts` BEFORE ever comparing the hash — on EVERY
+  attempt, success or failure — so a concurrent brute-force run is bounded
+  to `MAX_CODE_ATTEMPTS` even under parallel requests, and a request that
+  happens to guess right on what would have been attempt 6 still fails
+  (the cap is checked as part of the WHERE clause, not just applied
+  after the fact).
+- `/verify`'s failure response is a single generic `400 {"detail":
+  "invalid_code"}` for every failure mode (unknown email, expired,
+  consumed, wrong code, attempts exhausted) — no oracle distinguishing
+  "this email never had a code" from "this code was wrong".
+- The `signup_token` returned to the client is the raw, one-time value;
+  only its sha256 (`hash_token`, the same primitive `AuthSession` uses)
+  is ever persisted, in `SignupSession.token_hash`.
+
+**Rate limiting (Global Constraints "Rate-limited per email"):** an
+eligible `/request` that would otherwise send is instead silently no-op'd
+(still the same generic 200) if an unconsumed, unexpired code for this
+email was created within the last `_RATE_LIMIT_SECONDS` — hammering
+`/request` cannot be used to spam an inbox, exhaust the mailer, or churn
+through codes faster than a human could plausibly re-enter one.
+"""
+
+from __future__ import annotations
+
+import logging
+import secrets
+from datetime import UTC, datetime, timedelta
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
+from sqlalchemy import select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.db import get_db
+from app.core.security import hash_token, new_totp_secret, totp_provisioning_uri
+from app.mail.mailer import get_mailer
+from app.models.approved_email import find_active, normalize_email
+from app.models.audit import AuditLog
+from app.models.signup import (
+    CODE_TTL_MINUTES,
+    MAX_CODE_ATTEMPTS,
+    SIGNUP_SESSION_TTL_MINUTES,
+    EmailVerificationCode,
+    SignupSession,
+    generate_code,
+    hash_code,
+)
+
+router = APIRouter(prefix="/api")
+logger = logging.getLogger(__name__)
+
+# A new request within this window of an existing live code is a no-op
+# (still the generic 200) rather than superseding it — see module
+# docstring "Rate limiting".
+_RATE_LIMIT_SECONDS = 60
+
+# Identical for every outcome of `/request` (see module docstring) —
+# deliberately never mentions allowlist membership, account existence, or
+# whether the mailer is even configured.
+_GENERIC_REQUEST_MESSAGE = "אם הכתובת מאושרת, שלחנו אליה קוד אימות."
+
+
+class EnabledResponse(BaseModel):
+    enabled: bool
+
+
+class SignupRequestIn(BaseModel):
+    email: str
+
+
+class SignupRequestOut(BaseModel):
+    message: str
+
+
+class SignupVerifyIn(BaseModel):
+    email: str
+    code: str
+
+
+class SignupVerifyOut(BaseModel):
+    signup_token: str
+    totp_provisioning_uri: str
+    totp_secret: str
+
+
+async def _email_has_account(db: AsyncSession, email: str) -> bool:
+    """See module docstring "Already-registered detection". `email` must
+    already be normalized."""
+    stmt = (
+        select(AuditLog.id)
+        .where(
+            AuditLog.action.in_(("oauth_login", "signup_completed")),
+            AuditLog.details["email"].astext == email,
+        )
+        .limit(1)
+    )
+    return (await db.execute(stmt)).scalar_one_or_none() is not None
+
+
+async def _recently_requested(db: AsyncSession, email: str, *, now: datetime) -> bool:
+    """True if an unconsumed, unexpired code for this email was created
+    within the last `_RATE_LIMIT_SECONDS` — see module docstring "Rate
+    limiting". `email` must already be normalized."""
+    cutoff = now - timedelta(seconds=_RATE_LIMIT_SECONDS)
+    stmt = (
+        select(EmailVerificationCode.id)
+        .where(
+            EmailVerificationCode.email == email,
+            EmailVerificationCode.consumed_at.is_(None),
+            EmailVerificationCode.expires_at > now,
+            EmailVerificationCode.created_at > cutoff,
+        )
+        .limit(1)
+    )
+    return (await db.execute(stmt)).scalar_one_or_none() is not None
+
+
+@router.get("/auth/signup/enabled", response_model=EnabledResponse)
+async def signup_enabled_endpoint() -> EnabledResponse:
+    return EnabledResponse(enabled=get_mailer().enabled())
+
+
+@router.post("/auth/signup/request", response_model=SignupRequestOut)
+async def signup_request(
+    body: SignupRequestIn,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> SignupRequestOut:
+    now = datetime.now(UTC)
+    email = normalize_email(body.email)
+    mailer = get_mailer()  # one instance for both the gate-check and the send
+
+    # `allowlisted` is recorded into the audit row TRUTHFULLY (module
+    # docstring) even though it never reaches the HTTP response — do not
+    # fold this into `eligible` for the audit detail.
+    allowlisted = await find_active(db, email) is not None
+    already_registered = await _email_has_account(db, email)
+    eligible = mailer.enabled() and allowlisted and not already_registered
+    rate_limited = eligible and await _recently_requested(db, email, now=now)
+
+    sent = False
+    if eligible and not rate_limited:
+        # A new request supersedes any prior unconsumed code for this
+        # email (Global Constraints) — invalidate before issuing the new
+        # one so at most one code is ever verifiable at a time.
+        await db.execute(
+            update(EmailVerificationCode)
+            .where(
+                EmailVerificationCode.email == email,
+                EmailVerificationCode.consumed_at.is_(None),
+            )
+            .values(consumed_at=now)
+        )
+        code = generate_code()
+        db.add(
+            EmailVerificationCode(
+                email=email,
+                code_hash=hash_code(code),
+                expires_at=now + timedelta(minutes=CODE_TTL_MINUTES),
+            )
+        )
+        try:
+            await mailer.send(
+                to=email,
+                subject="קוד אימות — אחזקה חזויה",
+                text=f"קוד האימות שלך: {code}\nהקוד תקף ל-{CODE_TTL_MINUTES} דקות.",
+            )
+            sent = True
+        except Exception:
+            # Never let an SMTP failure 500 this request (module docstring:
+            # the response must stay generic and 200 regardless) — but
+            # never swallow it invisibly either: log + audit distinctly so
+            # a misconfigured relay is diagnosable from the audit trail.
+            logger.exception("signup verification email send failed")
+            db.add(AuditLog(action="signup_email_failed", details={"email": email}))
+
+    if rate_limited:
+        db.add(AuditLog(action="signup_rate_limited", details={"email": email}))
+
+    db.add(
+        AuditLog(
+            action="signup_requested",
+            details={"email": email, "allowlisted": allowlisted, "sent": sent},
+        )
+    )
+    await db.commit()
+    return SignupRequestOut(message=_GENERIC_REQUEST_MESSAGE)
+
+
+@router.post("/auth/signup/verify", response_model=SignupVerifyOut)
+async def signup_verify(
+    body: SignupVerifyIn,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> SignupVerifyOut:
+    now = datetime.now(UTC)
+    email = normalize_email(body.email)
+
+    # Row-locked so a concurrent verify attempt against the SAME code row
+    # can never both read `attempts` before either persists its increment
+    # (the pdm TOCTOU pattern this project's review consistently flags) —
+    # the attempts cap must hold even under parallel brute-force requests.
+    # The attempts-under-cap condition is part of the WHERE clause itself
+    # (not just checked after the fact), so a row already at the cap is
+    # simply invisible here, same generic 400 as "no code at all".
+    stmt = (
+        select(EmailVerificationCode)
+        .where(
+            EmailVerificationCode.email == email,
+            EmailVerificationCode.consumed_at.is_(None),
+            EmailVerificationCode.expires_at > now,
+            EmailVerificationCode.attempts < MAX_CODE_ATTEMPTS,
+        )
+        .order_by(EmailVerificationCode.created_at.desc())
+        .limit(1)
+        .with_for_update()
+    )
+    row = (await db.execute(stmt)).scalar_one_or_none()
+    if row is None:
+        db.add(
+            AuditLog(
+                action="signup_verify_failed",
+                details={"email": email, "reason": "no_active_code"},
+            )
+        )
+        await db.commit()
+        raise HTTPException(status_code=400, detail="invalid_code")
+
+    # Increment + persist BEFORE comparing, on every attempt — including
+    # this one, even if it turns out to match — so brute force is bounded
+    # regardless of outcome (module docstring; Codex review mandate).
+    row.attempts += 1
+    matched = hash_code(body.code) == row.code_hash
+
+    if not matched:
+        reason = "mismatch"
+        if row.attempts >= MAX_CODE_ATTEMPTS:
+            # This was the last permitted attempt — invalidate the code
+            # outright rather than leaving it technically "active but
+            # uncrackable" (the WHERE clause above would already exclude
+            # it, but consuming it explicitly makes the row's terminal
+            # state unambiguous for anyone reading the table directly).
+            row.consumed_at = now
+            reason = "max_attempts"
+        db.add(
+            AuditLog(
+                action="signup_verify_failed",
+                details={"email": email, "reason": reason},
+            )
+        )
+        await db.commit()
+        raise HTTPException(status_code=400, detail="invalid_code")
+
+    row.consumed_at = now
+    pending_totp_secret = new_totp_secret()
+    raw_token = secrets.token_urlsafe(32)
+    db.add(
+        SignupSession(
+            token_hash=hash_token(raw_token),
+            email=email,
+            pending_totp_secret=pending_totp_secret,
+            expires_at=now + timedelta(minutes=SIGNUP_SESSION_TTL_MINUTES),
+        )
+    )
+    await db.commit()
+    return SignupVerifyOut(
+        signup_token=raw_token,
+        totp_provisioning_uri=totp_provisioning_uri(pending_totp_secret, email),
+        totp_secret=pending_totp_secret,
+    )
