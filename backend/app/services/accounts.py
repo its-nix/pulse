@@ -86,9 +86,15 @@ async def local_account_for_email(db: AsyncSession, email: str) -> User | None:
     ).scalar_one_or_none()
     if user_id_text is None:
         return None
+    try:
+        user_id = int(user_id_text)
+    except (TypeError, ValueError):
+        # A corrupted/imported audit row with a non-numeric user_id must not 500
+        # the (unauthenticated) signup/reset endpoints — treat as "no account".
+        return None
 
     user = (
-        await db.execute(select(User).where(User.id == int(user_id_text)))
+        await db.execute(select(User).where(User.id == user_id))
     ).scalar_one_or_none()
     if user is None or user.auth_provider != "local" or user.google_sub is not None:
         return None

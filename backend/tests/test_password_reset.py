@@ -634,3 +634,26 @@ async def test_complete_leaves_totp_untouched_and_clears_lockout(client, db, mon
     assert fresh.totp_secret == secret  # authenticator untouched
     assert fresh.failed_attempts == 0
     assert fresh.locked_until is None
+
+
+@pytest.mark.asyncio
+async def test_local_account_lookup_survives_corrupt_user_id(db):
+    """A `signup_completed` audit row with a non-numeric `user_id` (corrupted /
+    imported row) must not 500 the unauthenticated reset/signup lookup — it is
+    treated as "no local account" (Codex-review LOW fix, app.services.accounts)."""
+    from app.services.accounts import email_has_account, local_account_for_email
+
+    email = normalize_email("corrupt-uid@example.com")
+    db.add(
+        AuditLog(
+            actor="system",
+            action="signup_completed",
+            details={"email": email, "user_id": "not-a-number"},
+        )
+    )
+    await db.commit()
+
+    # No exception, resolves to "no account".
+    assert await local_account_for_email(db, email) is None
+    # email_has_account keys off the audit row's existence, not the int cast.
+    assert await email_has_account(db, email) is True
