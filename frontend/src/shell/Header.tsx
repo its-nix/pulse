@@ -1,4 +1,5 @@
 import { Link } from "react-router-dom";
+import auniteLogo from "../assets/aunite-logo.png";
 import { useAuth } from "../auth/AuthContext";
 import { NATIONAL_MANAGER_ROLE } from "../demo/roles";
 import MobileMenu from "./MobileMenu";
@@ -20,30 +21,18 @@ export default function Header({ alertsCount = 0 }: HeaderProps) {
   return (
     <header className="fixed inset-x-0 top-0 z-20 border-b bg-white shadow-sm">
       <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2">
-        <div>
-          <h1 className="flex items-center gap-2 text-base font-bold leading-tight md:text-lg">
-            <svg
-              aria-hidden="true"
-              viewBox="0 0 24 24"
-              width="18"
-              height="18"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.75"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              className="shrink-0 text-red-600"
-            >
-              <path d="M4 21V6l7-3v18" />
-              <path d="M11 8h8a1 1 0 0 1 1 1v12" />
-              <path d="M2 21h20" />
-              <path d="M7 7v.01M7 11v.01M7 15v.01M15 12v.01M15 16v.01" />
-            </svg>
-            בניין חכם
-          </h1>
-          <p className="text-xs text-slate-500">
-            ניטור חכם של מערכות הסניף · בנק הפועלים
-          </p>
+        <div className="flex items-center gap-3">
+          <img
+            src={auniteLogo}
+            alt="A.Unite Consulting"
+            className="h-9 w-auto shrink-0 md:h-11"
+          />
+          <div>
+            <h1 className="text-base font-bold leading-tight md:text-lg">בניין חכם</h1>
+            <p className="hidden text-xs text-slate-500 sm:block">
+              ניטור חכם של מערכות הסניף · בנק הפועלים
+            </p>
+          </div>
         </div>
 
         <div className="hidden items-center gap-2 rounded-full bg-emerald-50 px-3 py-1 text-xs font-medium text-emerald-800 md:flex">

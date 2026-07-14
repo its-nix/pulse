@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { apiFetch, ApiError } from "../api/client";
+import auniteLogo from "../assets/aunite-logo.png";
 import type { GoogleEnabledResponse, SignupEnabled } from "../api/types";
 import { useAuth } from "./AuthContext";
 
@@ -124,6 +125,11 @@ export default function LoginPage() {
           </p>
         )}
         <form onSubmit={onSubmit}>
+          <img
+            src={auniteLogo}
+            alt="A.Unite Consulting"
+            className="mx-auto mb-3 h-20 w-auto"
+          />
           <h1 className="text-center text-xl font-bold">בניין חכם</h1>
           <p className="mb-4 mt-1 text-center text-sm text-slate-500">
             ניטור חכם של מערכות הסניף — בנק הפועלים
