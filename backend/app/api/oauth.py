@@ -12,7 +12,19 @@ existing LOCAL account:
      Google subject id. This is the normal path for every returning
      Google user; it can never match a local account (only a
      `auth_provider='google'` user ever has `google_sub` set).
-  2. Only if (1) misses: `User.username == normalize_email(claims.email)`
+  1b. One-email-one-account reconciliation (Plan 12, spec §6): only if (1)
+     misses, check the `signup_completed` audit-trail mapping
+     (`app.services.accounts.local_account_for_email`) for a self-registered
+     LOCAL account that already owns this verified email. If found, LINK this
+     Google `sub` onto that existing local account and log in as it — one
+     human, one account, both sign-in methods — instead of provisioning a
+     duplicate. This resolves ONLY accounts genuinely created through
+     `app.api.signup`'s `/complete` (proven via the audit trail), and only
+     while they are still `google_sub`-unbound; it never touches a
+     coincidental `username == email` local account (case 3), so the Plan 11
+     takeover guard is preserved. `auth_provider` stays `'local'` so the
+     password+TOTP path keeps working; future Google logins resolve at (1).
+  2. Only if (1)/(1b) miss: `User.username == normalize_email(claims.email)`
      **AND** that user's `auth_provider == 'google'` **AND** that user's
      `google_sub` is currently `None` — a defensive re-link for the
      (should-not-happen-in-practice) case where a Google user's
@@ -136,6 +148,7 @@ from app.models.audit import AuditLog
 from app.models.oauth_state import OAuthState
 from app.models.user import User
 from app.services import auth as auth_svc
+from app.services.accounts import local_account_for_email
 
 router = APIRouter(prefix="/api/auth/google")
 
@@ -280,6 +293,30 @@ async def _find_or_provision_user(
         return user, _sync_role_region(user, entry)
 
     email = normalize_email(claims.email)
+
+    # One-email-one-account reconciliation (Plan 12, spec §6): before ever
+    # JIT-creating, check whether a self-registered LOCAL account
+    # (`app.api.signup`'s `/complete`) already owns this email. Because
+    # `User` has no `email` column, this is resolved through the
+    # `signup_completed` audit-trail mapping (`local_account_for_email`),
+    # NOT by matching `username`. If found, LINK this Google identity onto
+    # that existing account (a returning-user path) rather than creating a
+    # duplicate: the local user PROVED control of this email at signup
+    # (emailed-code + confirmed TOTP) and this Google login PROVES control of
+    # the same `email_verified` address — one human, one account, two
+    # sign-in methods. `auth_provider` is left `'local'` so the password+TOTP
+    # login keeps working; the `google_sub` binding makes future Google
+    # logins resolve at the `google_sub` match above. `local_account_for_email`
+    # only returns a linkable account (`auth_provider='local'`,
+    # `google_sub is None`) that was genuinely self-registered — a
+    # coincidental `username == email` local account with no `signup_completed`
+    # row returns `None` here, so Plan 11's takeover guard (case 3 below) is
+    # untouched.
+    local_user = await local_account_for_email(db, email)
+    if local_user is not None:
+        local_user.google_sub = claims.sub
+        return local_user, _sync_role_region(local_user, entry)
+
     existing = (
         await db.execute(select(User).where(User.username == email))
     ).scalar_one_or_none()

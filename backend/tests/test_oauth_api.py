@@ -400,6 +400,95 @@ async def test_local_user_with_same_email_is_not_hijacked(client, db):
     assert google_user.region == "south"
 
 
+async def _self_register_local(
+    db, email: str, *, role: Role = Role.TECHNICIAN, region: str | None = "north",
+) -> User:
+    """Reproduce the DB state `app.api.signup`'s `/complete` leaves for a
+    self-registered LOCAL account: a `auth_provider='local'` user (with
+    password+TOTP, no `google_sub`) AND the `signup_completed` audit row that
+    carries the normalized email + user_id — the exact mapping the Google
+    reconciliation path (`local_account_for_email`) reads."""
+    user = User(
+        username=email.split("@", 1)[0], display_name=email,
+        password_hash=hash_password("localpass99"), totp_secret=new_totp_secret(),
+        role=role, region=region, auth_provider="local",
+    )
+    db.add(user)
+    await db.flush()
+    db.add(AuditLog(
+        actor=user.username, action="signup_completed",
+        details={"email": normalize_email(email), "user_id": user.id, "role": role.value},
+    ))
+    await db.commit()
+    return user
+
+
+@pytest.mark.asyncio
+async def test_google_login_reconciles_onto_self_registered_local_account(client, db):
+    """One-email-one-account reconciliation (Plan 12, spec §6): a user who
+    self-registered a LOCAL account for `email`, then signs in with Google
+    for the SAME verified email, must resolve to the SAME single account —
+    the Google `sub` is LINKED onto the existing local user (a returning-user
+    path) rather than provisioning a duplicate. role/region re-sync from the
+    live allowlist as any returning-user login does."""
+    email = "recon@example.com"
+    local = await _self_register_local(db, email, role=Role.TECHNICIAN, region="north")
+    # Allowlist now grants a DIFFERENT role/region — the returning-user path
+    # must re-sync it onto the linked account.
+    await _add_allowlist(db, email, role=Role.REGIONAL_MANAGER, region="south")
+
+    state = await _seed_state(client, db)
+    _override_provider(FakeProvider(
+        enabled=True, claims=_claims(sub="g-recon", email=email),
+    ))
+    r = await client.get(CALLBACK, params={"code": "c", "state": state}, follow_redirects=False)
+    assert r.status_code == 302
+    assert r.headers["location"] == "/"
+    assert "pdm_session" in r.cookies
+
+    # Exactly ONE user — no duplicate was provisioned.
+    count = (await db.execute(select(func.count()).select_from(User))).scalar_one()
+    assert count == 1
+
+    await db.refresh(local)
+    assert local.google_sub == "g-recon"      # Google identity linked onto the local account
+    assert local.auth_provider == "local"     # password+TOTP login still works
+    assert local.password_hash is not None
+    assert local.role == Role.REGIONAL_MANAGER  # re-synced from the live allowlist
+    assert local.region == "south"
+
+    # The login is audited against the reconciled account.
+    audit = (
+        await db.execute(select(AuditLog).where(AuditLog.action == "oauth_login"))
+    ).scalar_one()
+    assert audit.details["user_id"] == local.id
+    assert audit.details["role_changed_to"] == "regional_manager"
+
+
+@pytest.mark.asyncio
+async def test_google_relogin_after_reconciliation_no_duplicate(client, db):
+    """After a Google identity is linked onto a self-registered local account,
+    a SECOND Google login resolves at the `google_sub` match — no duplicate,
+    no second link."""
+    email = "recon2@example.com"
+    local = await _self_register_local(db, email, role=Role.TECHNICIAN, region="north")
+    await _add_allowlist(db, email, role=Role.TECHNICIAN, region="north")
+
+    state1 = await _seed_state(client, db, state="r-a", nonce="rn-a", verifier="rv-a")
+    _override_provider(FakeProvider(enabled=True, claims=_claims(sub="g-recon2", email=email)))
+    r1 = await client.get(CALLBACK, params={"code": "c", "state": state1}, follow_redirects=False)
+    assert r1.status_code == 302
+
+    state2 = await _seed_state(client, db, state="r-b", nonce="rn-b", verifier="rv-b")
+    r2 = await client.get(CALLBACK, params={"code": "c", "state": state2}, follow_redirects=False)
+    assert r2.status_code == 302
+
+    count = (await db.execute(select(func.count()).select_from(User))).scalar_one()
+    assert count == 1
+    await db.refresh(local)
+    assert local.google_sub == "g-recon2"
+
+
 @pytest.mark.asyncio
 async def test_existing_google_user_google_sub_not_overwritten(client, db):
     """Defensive hardening for `_find_or_provision_user`'s re-link branch:
