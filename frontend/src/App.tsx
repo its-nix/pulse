@@ -6,6 +6,7 @@ import { NotificationsProvider, useNotifications } from "./notifications/Notific
 import PushSubscribeBanner from "./notifications/PushSubscribeBanner";
 import ToastHost from "./notifications/ToastHost";
 import BottomNav from "./shell/BottomNav";
+import BrandFooter from "./shell/BrandFooter";
 import Header from "./shell/Header";
 
 // Plan 9 Task 4: route-level code-splitting — each top-level screen becomes its own chunk,
@@ -73,6 +74,12 @@ function ShellContent() {
           </Routes>
         </Suspense>
       </main>
+      {/* NIX brand strip under the page content. On mobile the fixed BottomNav overlays the
+          bottom, so pad below the footer (pb-16) to keep it reachable when scrolled to the end;
+          desktop has no bottom bar (md:pb-0). */}
+      <div className="pb-16 md:pb-0">
+        <BrandFooter />
+      </div>
       <BottomNav />
     </div>
   );

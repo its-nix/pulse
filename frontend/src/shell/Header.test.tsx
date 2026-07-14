@@ -39,10 +39,10 @@ afterEach(() => {
 
 test("renders the verbatim title, subtitle and security badge", () => {
   renderHeader();
+  expect(screen.getByText("בניין חכם")).toBeInTheDocument();
   expect(
-    screen.getByText("אחזקה חזויה — סניפי בנק הפועלים"),
+    screen.getByText("ניטור חכם של מערכות הסניף · בנק הפועלים"),
   ).toBeInTheDocument();
-  expect(screen.getByText("A-Unite · v0.1")).toBeInTheDocument();
   expect(
     screen.getByText("רשת סלולרית נפרדת (APN פרטי) — מנותק מרשת הבנק"),
   ).toBeInTheDocument();

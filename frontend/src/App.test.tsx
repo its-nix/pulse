@@ -101,7 +101,7 @@ test("authenticated: renders the shell with display name, logout, and the situat
   expect(
     await screen.findByText("אריק — מנהל אחזקה ארצי"),
   ).toBeInTheDocument();
-  expect(screen.getByText(/סניפי בנק הפועלים/)).toBeInTheDocument();
+  expect(screen.getByText(/בנק הפועלים/)).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "התנתקות" })).toBeInTheDocument();
 
   // Plan 10 Task 12: `/` now redirects into the situation view rather than rendering the
