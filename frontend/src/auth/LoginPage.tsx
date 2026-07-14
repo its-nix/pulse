@@ -2,7 +2,6 @@ import { useEffect, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { apiFetch, ApiError } from "../api/client";
 import type { GoogleEnabledResponse, SignupEnabled } from "../api/types";
-import BrandFooter from "../shell/BrandFooter";
 import { useAuth } from "./AuthContext";
 
 /** Hebrew messages for `?auth_error=` landings from the Google OAuth callback (Plan 11 Task 3). */
@@ -117,8 +116,7 @@ export default function LoginPage() {
   }
 
   return (
-    <div className="flex min-h-screen flex-col bg-slate-100">
-      <div className="flex flex-1 items-center justify-center p-4">
+    <div className="flex min-h-screen items-center justify-center bg-slate-100 p-4">
       <div className="w-80 rounded-xl bg-white p-6 shadow">
         {authErrorMessage && (
           <p className="mb-4 rounded border border-red-200 bg-red-50 p-2 text-center text-sm text-red-700">
@@ -173,8 +171,6 @@ export default function LoginPage() {
           </button>
         )}
       </div>
-      </div>
-      <BrandFooter />
     </div>
   );
 }
