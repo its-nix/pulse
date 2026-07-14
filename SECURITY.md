@@ -169,6 +169,69 @@ present.
   startup) so the table doesn't grow unbounded — pure housekeeping, revocation
   and expiry are already enforced at read time regardless of purge cadence.
 
+### 3a. Federated sign-in — Google OAuth + approved-email allowlist (Plan 11)
+
+A second authentication method sits alongside the local password+TOTP form: a
+**"התחבר עם Google"** button that runs Google **OIDC** (Authorization Code +
+PKCE). It is a *config-gated optional feature* — with `GOOGLE_OAUTH_CLIENT_ID`
+empty the provider is disabled, the endpoints refuse the flow, and the button
+is hidden (`app/auth/google.py`, `app/api/oauth.py`, `LoginPage.tsx`), so a
+deployment that does not configure a Google client behaves exactly as v0.1.
+
+- **Authentication vs. authorization are split, deliberately.** Google
+  authenticates the *identity* (proves control of an email); the
+  **`approved_emails` allowlist authorizes** it. A verified Google email that
+  is not on the active allowlist is **rejected** with a Hebrew message and the
+  attempt is audited (`oauth_login_denied`) — Google sign-in alone grants
+  nothing. Role and region come **only** from the matched allowlist entry,
+  **never** inferred from the Google profile (`app/api/oauth.py`
+  `_find_or_provision_user`; spec Track B / Plan 11 Global Constraints).
+- **Role/region is the allowlist's live authority, re-synced on every login.**
+  A returning Google user's `role`/`region` are re-read from the current
+  allowlist entry on **each** successful login, not just at first
+  provisioning (`_sync_role_region`). So a national manager whose grant is
+  revoked and re-added at a lower role is actually **downgraded** on their next
+  sign-in (and any such change is recorded on that login's `oauth_login` audit
+  row as `role_changed_from`/`to`) — the allowlist is never a stale
+  first-login snapshot (Plan 11 Task 4 re-review HIGH fix).
+- **OIDC token validation (non-negotiable, all enforced):** the ID token's
+  RS256 signature is verified against Google's JWKS; `iss` must be
+  `accounts.google.com`/`https://accounts.google.com`, `aud` must equal our
+  client id, `exp` must be in the future, the per-attempt `nonce` must match
+  (replay defense), and `email_verified` must be literally `true` — an
+  unverified Google email is rejected (`app/auth/google.py`
+  `exchange_code`). Discovery and JWKS are fetched over HTTPS only; a
+  malformed token fails closed.
+- **Login-CSRF defense (browser-bound state).** The per-attempt `state` is
+  both stored server-side (single-use, 10-minute TTL, `oauth_states` table,
+  consumed with an atomic `DELETE ... RETURNING`) **and** bound to the
+  browser via a `pdm_oauth_state` cookie (`SameSite=Lax`, `httpOnly`); the
+  callback rejects the request *before any DB work* if the cookie is missing
+  or does not equal the `state` parameter. This closes the RFC 6749 §10.12
+  session-fixation vector where an attacker seeds a flow and lands a victim in
+  the attacker's session (Plan 11 Task 3 Codex-review HIGH fix).
+- **Google SSO satisfies 2FA — by design.** An allowlisted, `email_verified`
+  Google identity is trusted as the federated IdP plus its own MFA, so **OAuth
+  users carry no app TOTP** (their `password_hash`/`totp_secret` are `NULL`).
+  Local (`auth_provider='local'`) accounts keep **mandatory** TOTP unchanged —
+  the OAuth path never touches, and can never weaken, local login. `login()`
+  fails a non-local / credential-less account closed (a clean 401/423, not a
+  cast crash) so a Google user can never be authenticated through the password
+  path (`app/services/auth.py`).
+- **Same session, same lifecycle.** OAuth success issues the **identical**
+  DB-backed `pdm_session` cookie (SHA-256 token hash, `httpOnly` /
+  `SameSite=Strict` / `Secure`-when-not-dev, revocable, TTL-bound) via
+  `issue_session` — never `login()` — so there is no parallel session
+  mechanism to reason about.
+- **Allowlist management is national-manager-only and fully audited.** Add /
+  revoke live behind `require_roles(NATIONAL_MANAGER)` (`app/api/allowlist.py`,
+  UI at `/admin/allowlist`, national-only); every add (`allowlist_added`) and
+  revoke (`allowlist_revoked`) writes the append-only audit log. Revoking an
+  entry **kills that email's active sessions** — mapped exactly from the
+  durable `oauth_login` audit trail (`details.email` → `user_id`), not from
+  guessed usernames — so revocation takes effect immediately, not only at the
+  next login.
+
 ## 4. Authorization
 
 Four roles, enforced **server-side on every route**, not just hidden in the
@@ -266,10 +329,17 @@ server-generated timestamp — enough to reconstruct the full chain from
 ## 6. Secrets
 
 - `deploy/.env` on the VPS holds all secrets (DB password, seed password,
-  OpenCode API key, VAPID keys) and is **not committed to this repository**
-  (git-ignored; `deploy/.env.example` documents every variable's name and
-  purpose with placeholder/blank values only). On the VPS it is stored with
-  file mode `600` (owner-only read/write).
+  OpenCode API key, VAPID keys, Google OAuth client id/secret) and is **not
+  committed to this repository** (git-ignored; `deploy/.env.example` documents
+  every variable's name and purpose with placeholder/blank values only). On the
+  VPS it is stored with file mode `600` (owner-only read/write).
+- The Google OAuth client secret (`GOOGLE_OAUTH_CLIENT_SECRET`) is used
+  **outbound only** — it authenticates this backend's server-to-server
+  token-exchange call *to* Google's token endpoint (`app/auth/google.py`);
+  it never reaches the frontend or the browser (the browser only ever sees the
+  public client id in the redirect to Google). Leaving it (and the client id)
+  empty disables the whole Google flow — the feature is strictly opt-in per
+  deployment.
 - The database password is generated randomly per install, not a shared
   default (`POSTGRES_PASSWORD` has no fallback in `docker-compose.yml` —
   `${POSTGRES_PASSWORD:?set in .env}` fails the compose file to start if

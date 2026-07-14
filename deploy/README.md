@@ -36,6 +36,46 @@ affects the named equipment and leaves the fleet-wide default untouched.
 The blast-radius warning is also on the PATCH route's own docstring
 (`backend/app/api/thresholds.py`), so it surfaces in `/docs` (OpenAPI) too.
 
+## Google sign-in (optional — Plan 11)
+
+Google OAuth sign-in is an **opt-in** feature. Leave the three
+`GOOGLE_OAUTH_*` vars in `.env` empty and the app behaves exactly as before:
+the "התחבר עם Google" button is hidden and the OAuth endpoints refuse the
+flow (local password+TOTP login is unaffected). To enable it:
+
+**One-time Google Cloud Console setup (done by the owner):**
+1. In [Google Cloud Console](https://console.cloud.google.com/) create (or
+   reuse) a project, then **APIs & Services → Credentials → Create
+   credentials → OAuth client ID**, application type **Web application**.
+2. Under **Authorized redirect URIs** add the exact tailnet HTTPS callback —
+   it must match `GOOGLE_OAUTH_REDIRECT_URI` character-for-character:
+   `https://<your-tailnet-host>/api/auth/google/callback` (for this VPS:
+   `https://vps.tailee691f.ts.net/api/auth/google/callback`). Google requires
+   HTTPS; the tailnet origin is served over HTTPS by Caddy/`tailscale serve`,
+   so this works even though the app is not public.
+3. Configure the **OAuth consent screen** (External or Internal as
+   appropriate); no sensitive/restricted scopes are needed — the flow uses
+   only `openid email profile`.
+4. Copy the generated **client ID** and **client secret** into `deploy/.env`:
+   ```
+   GOOGLE_OAUTH_CLIENT_ID=<client-id>.apps.googleusercontent.com
+   GOOGLE_OAUTH_CLIENT_SECRET=<client-secret>
+   GOOGLE_OAUTH_REDIRECT_URI=https://vps.tailee691f.ts.net/api/auth/google/callback
+   ```
+5. Recreate the backend so it picks up the new env:
+   `docker compose up -d --force-recreate --no-deps backend`.
+
+**Authorize the emails that may sign in.** Google authenticates identity; the
+**approved-email allowlist authorizes** it — a verified Google email not on
+the active allowlist is rejected. A national manager adds/removes approved
+emails (each with a role, and a region for regional managers) in-app at
+**`/admin/allowlist`** ("ניהול הרשאות" in the header, national-only). For a
+first bootstrap before any Google user exists, sign in with a seeded local
+national-manager account and add the emails there. Role and region come
+**only** from the allowlist entry, never from the Google profile, and are
+re-synced from it on every login (revoking then re-adding an email at a lower
+role downgrades that user on their next sign-in).
+
 ## Reset demo state
 Later plans add a snapshot-based reset; for now: `docker compose down -v && ` first-boot steps again.
 
