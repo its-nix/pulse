@@ -34,6 +34,17 @@ services:
       OPENCODE_BASE_URL: ${OPENCODE_BASE_URL:-}
       OPENCODE_MODEL: ${OPENCODE_MODEL:-}
       OPENCODE_TIMEOUT_S: ${OPENCODE_TIMEOUT_S:-60}
+      # Google OAuth (Plan 11) — empty client id => sign-in disabled/hidden.
+      GOOGLE_OAUTH_CLIENT_ID: ${GOOGLE_OAUTH_CLIENT_ID:-}
+      GOOGLE_OAUTH_CLIENT_SECRET: ${GOOGLE_OAUTH_CLIENT_SECRET:-}
+      GOOGLE_OAUTH_REDIRECT_URI: ${GOOGLE_OAUTH_REDIRECT_URI:-}
+      # Self-service sign-up SMTP (Plan 12) — empty host => sign-up disabled/hidden.
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+      SMTP_STARTTLS: ${SMTP_STARTTLS:-true}
     depends_on:
       db:
         condition: service_healthy
