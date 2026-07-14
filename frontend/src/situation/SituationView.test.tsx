@@ -1,7 +1,7 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type { SituationOut } from "../api/types";
+import type { EvidenceRef, FeedItemOut, SituationOut } from "../api/types";
 import SituationView from "./SituationView";
 
 const apiFetchMock = vi.hoisted(() => vi.fn());
@@ -31,12 +31,48 @@ vi.mock("../auth/AuthContext", () => ({
   useAuth: () => authMock,
 }));
 
+// EvidenceDrawer owns its own fetch (`GET /api/branches/{id}/charts`) + chart mounting — that's
+// EvidenceDrawer.test.tsx's job (Task 11). Here we only need to know SituationView passes the
+// right `evidence`/`onClose` through, so it's stubbed to a plain marker (same convention as
+// ScopeRail.test.tsx stubbing WorkPlanModule).
+vi.mock("./EvidenceDrawer", () => ({
+  default: ({ evidence, onClose }: { evidence: EvidenceRef | null; onClose: () => void }) =>
+    evidence ? (
+      <div data-testid="evidence-drawer-stub">
+        {evidence.branch_id}:{evidence.system}
+        <button type="button" onClick={onClose}>
+          סגור־stub
+        </button>
+      </div>
+    ) : null,
+}));
+
 async function flush(rounds = 4) {
   await act(async () => {
     for (let i = 0; i < rounds; i++) {
       await Promise.resolve();
     }
   });
+}
+
+function makeFeedItem(overrides: Partial<FeedItemOut> = {}): FeedItemOut {
+  return {
+    id: "alert:1",
+    kind: "alert",
+    severity: "critical",
+    title: "כשל מיסב צפוי",
+    context: "מיזוג אוויר · מדחס 2",
+    narration: null,
+    recommended_action: null,
+    eta_label: null,
+    value_ils: null,
+    score: null,
+    band: null,
+    target_scope: null,
+    evidence: null,
+    primary_action: null,
+    ...overrides,
+  };
 }
 
 function makeSituation(overrides: Partial<SituationOut> = {}): SituationOut {
@@ -53,39 +89,32 @@ function makeSituation(overrides: Partial<SituationOut> = {}): SituationOut {
       meta: { branches: "42" },
       kpis: [{ label: "התראות קריטיות", value: "2", tone: "red" }],
     },
-    feed: [
-      {
-        id: "alert:1",
-        kind: "alert",
-        severity: "critical",
-        title: "כשל מיסב צפוי",
-        context: "מיזוג אוויר · מדחס 2",
-        narration: null,
-        recommended_action: null,
-        eta_label: null,
-        value_ils: null,
-        score: null,
-        band: null,
-        target_scope: null,
-        evidence: null,
-        primary_action: null,
-      },
-    ],
+    feed: [makeFeedItem()],
     rail: {
-      children_title: "סניפים",
-      children: [],
-      work: { open: 3, in_progress: 1, done: 5, mode: "fleet" },
+      children_title: "פירוק לפי אזור",
+      children: [{ label: "צפון", score: 94, band: "orange", target_scope: "region:צפון", count: 50 }],
+      work: { open: 3, in_progress: 1, done: 5, mode: "aggregate" },
     },
     ...overrides,
   };
 }
 
-function mockApi(situation: SituationOut | "404" | "error" = makeSituation()) {
+function mockApi({
+  situation = makeSituation(),
+  serviceCall = "ok",
+}: {
+  situation?: SituationOut | "404" | "error";
+  serviceCall?: "ok" | "error";
+} = {}) {
   apiFetchMock.mockImplementation((path: string) => {
     if (/^\/api\/situation\?scope=/.test(path)) {
       if (situation === "404") return Promise.reject(new ApiError(404, "not_found"));
       if (situation === "error") return Promise.reject(new Error("network error"));
       return Promise.resolve(situation);
+    }
+    if (/^\/api\/alerts\/\d+\/service-call$/.test(path)) {
+      if (serviceCall === "error") return Promise.reject(new ApiError(409, "already_handled"));
+      return Promise.resolve({ id: 1 });
     }
     return Promise.reject(new Error(`unexpected apiFetch path: ${path}`));
   });
@@ -119,7 +148,7 @@ test("national_manager with no ?scope= lands on ?scope=national and fetches it",
   mockApi();
   renderPage(["/situation"]);
 
-  expect(await screen.findByTestId("verdict-stub")).toBeInTheDocument();
+  await screen.findByText("הצי הארצי תקין.");
   expect(screen.getByTestId("location").textContent).toBe("/situation?scope=national");
   expect(apiFetchMock).toHaveBeenCalledWith("/api/situation?scope=national");
 });
@@ -129,37 +158,43 @@ test("executive with no ?scope= also lands on national", async () => {
   mockApi();
   renderPage(["/situation"]);
 
-  await screen.findByTestId("verdict-stub");
+  await screen.findByText("הצי הארצי תקין.");
   expect(screen.getByTestId("location").textContent).toBe("/situation?scope=national");
 });
 
 test("regional_manager with no ?scope= lands on region:<theirs>", async () => {
   authMock.user = { username: "roni", display_name: "רוני", role: "regional_manager", region: "צפון" };
-  mockApi(makeSituation({ scope: { level: "region", id: "צפון" } }));
+  mockApi({
+    situation: makeSituation({
+      scope: { level: "region", id: "צפון" },
+      breadcrumb: [
+        { label: "תמונת מצב ארצית", scope: "national" },
+        { label: "צפון", scope: "region:צפון" },
+      ],
+    }),
+  });
   renderPage(["/situation"]);
 
-  await screen.findByTestId("verdict-stub");
-  expect(screen.getByTestId("location").textContent).toBe(
-    `/situation?scope=${encodeURIComponent("region:צפון")}`,
-  );
+  await screen.findByText("הצי הארצי תקין.");
+  expect(screen.getByTestId("location").textContent).toBe(`/situation?scope=${encodeURIComponent("region:צפון")}`);
   expect(apiFetchMock).toHaveBeenCalledWith(`/api/situation?scope=${encodeURIComponent("region:צפון")}`);
 });
 
 test("technician with no ?scope= lands on mywork", async () => {
   authMock.user = { username: "gil", display_name: "גיל", role: "technician", region: null };
-  mockApi(makeSituation({ scope: { level: "mywork", id: "mywork" } }));
+  mockApi({ situation: makeSituation({ scope: { level: "mywork", id: "mywork" } }) });
   renderPage(["/situation"]);
 
-  await screen.findByTestId("verdict-stub");
+  await screen.findByText("הצי הארצי תקין.");
   expect(screen.getByTestId("location").textContent).toBe("/situation?scope=mywork");
   expect(apiFetchMock).toHaveBeenCalledWith("/api/situation?scope=mywork");
 });
 
 test("a given ?scope=branch:5 fetches that scope directly, no redirect", async () => {
-  mockApi(makeSituation({ scope: { level: "branch", id: "5" } }));
+  mockApi({ situation: makeSituation({ scope: { level: "branch", id: "5" } }) });
   renderPage(["/situation?scope=branch%3A5"]);
 
-  await screen.findByTestId("verdict-stub");
+  await screen.findByText("הצי הארצי תקין.");
   expect(screen.getByTestId("location").textContent).toBe("/situation?scope=branch%3A5");
   expect(apiFetchMock).toHaveBeenCalledWith(`/api/situation?scope=${encodeURIComponent("branch:5")}`);
 });
@@ -173,20 +208,131 @@ test("loading state renders a status role with טוען", async () => {
 });
 
 test("error with no data renders the dashed-border Hebrew error card", async () => {
-  mockApi("error");
+  mockApi({ situation: "error" });
   renderPage(["/situation?scope=national"]);
 
   await flush();
   expect(screen.getByText("שגיאה בטעינת הנתונים")).toBeInTheDocument();
-  expect(screen.queryByTestId("verdict-stub")).not.toBeInTheDocument();
+  expect(screen.queryByText("הצי הארצי")).not.toBeInTheDocument();
 });
 
-test("renders the verdict/feed/rail stubs from fetched data", async () => {
+test("renders the real breadcrumb, verdict banner, feed and rail from fetched data", async () => {
   mockApi();
   renderPage(["/situation?scope=national"]);
 
-  expect(await screen.findByTestId("verdict-stub")).toHaveTextContent("הצי הארצי — הצי הארצי תקין.");
-  expect(screen.getByTestId("feed-count")).toHaveTextContent("1");
-  expect(screen.getByTestId("rail-title")).toHaveTextContent("סניפים");
-  expect(screen.getByText("תמונת מצב ארצית")).toBeInTheDocument();
+  await screen.findByText("הצי הארצי תקין.");
+  expect(screen.getByText("תמונת מצב ארצית")).toBeInTheDocument(); // Breadcrumb
+  expect(screen.getByText("הצי הארצי")).toBeInTheDocument(); // VerdictBanner title
+  expect(screen.getByText("2")).toBeInTheDocument(); // VerdictBanner kpi value
+  expect(screen.getByText("מה דורש ממני טיפול (1)")).toBeInTheDocument(); // IssueFeed header
+  expect(screen.getByText("כשל מיסב צפוי")).toBeInTheDocument(); // feed item title
+  expect(screen.getByText("פירוק לפי אזור")).toBeInTheDocument(); // ScopeRail children_title
+  expect(screen.getByText("צפון")).toBeInTheDocument(); // ScopeRail child tile
+});
+
+test("a scope feed item's drill link navigates via goToScope, updating ?scope= and refetching", async () => {
+  mockApi({
+    situation: makeSituation({
+      feed: [
+        makeFeedItem({
+          id: "branch:9",
+          kind: "scope",
+          title: "סניף חיפה",
+          context: "מיזוג אוויר · צפון",
+          score: 61,
+          band: "red",
+          target_scope: "branch:9",
+        }),
+      ],
+    }),
+  });
+  renderPage(["/situation?scope=national"]);
+
+  await screen.findByText("סניף חיפה");
+  fireEvent.click(screen.getByText("היכנס לסניף ↗"));
+
+  expect(screen.getByTestId("location").textContent).toBe(`/situation?scope=${encodeURIComponent("branch:9")}`);
+  await flush();
+  expect(apiFetchMock).toHaveBeenCalledWith(`/api/situation?scope=${encodeURIComponent("branch:9")}`);
+});
+
+test("breadcrumb's earlier (non-current) crumb navigates via goToScope", async () => {
+  mockApi({
+    situation: makeSituation({
+      scope: { level: "branch", id: "9" },
+      breadcrumb: [
+        { label: "תמונת מצב ארצית", scope: "national" },
+        { label: "צפון", scope: "region:צפון" },
+        { label: "סניף חיפה", scope: "branch:9" },
+      ],
+    }),
+  });
+  renderPage(["/situation?scope=branch%3A9"]);
+
+  await screen.findByText("סניף חיפה");
+  // The default fixture's ScopeRail also renders a "צפון" region tile (a button with a longer
+  // accessible name including its score/count) — scope by exact accessible name to hit only the
+  // breadcrumb's link.
+  fireEvent.click(screen.getByRole("button", { name: "צפון" }));
+
+  expect(screen.getByTestId("location").textContent).toBe(`/situation?scope=${encodeURIComponent("region:צפון")}`);
+});
+
+test("a feed item's primary_action (service_call) dispatches POST /api/alerts/{id}/service-call, then refreshes", async () => {
+  mockApi({
+    situation: makeSituation({
+      feed: [
+        makeFeedItem({
+          primary_action: { kind: "service_call", label: "פתח קריאת שירות", alert_id: 42, branch_id: 9 },
+        }),
+      ],
+    }),
+  });
+  renderPage(["/situation?scope=national"]);
+
+  await screen.findByText("פתח קריאת שירות");
+  const initialCalls = apiFetchMock.mock.calls.length;
+  fireEvent.click(screen.getByText("פתח קריאת שירות"));
+  await flush();
+
+  expect(apiFetchMock).toHaveBeenCalledWith("/api/alerts/42/service-call", { method: "POST" });
+  // Refetches the situation afterwards (optimistic refresh), i.e. more calls than just the POST.
+  expect(apiFetchMock.mock.calls.length).toBeGreaterThan(initialCalls + 1);
+});
+
+test("a feed item's primary_action (service_call) surfaces the ApiError detail on failure", async () => {
+  mockApi({
+    situation: makeSituation({
+      feed: [
+        makeFeedItem({
+          primary_action: { kind: "service_call", label: "פתח קריאת שירות", alert_id: 42, branch_id: 9 },
+        }),
+      ],
+    }),
+    serviceCall: "error",
+  });
+  renderPage(["/situation?scope=national"]);
+
+  await screen.findByText("פתח קריאת שירות");
+  fireEvent.click(screen.getByText("פתח קריאת שירות"));
+
+  expect(await screen.findByText("already_handled")).toBeInTheDocument();
+});
+
+test("a feed item's evidence link opens the EvidenceDrawer with the item's EvidenceRef", async () => {
+  mockApi({
+    situation: makeSituation({
+      feed: [makeFeedItem({ evidence: { branch_id: 9, system: "hvac" } })],
+    }),
+  });
+  renderPage(["/situation?scope=national"]);
+
+  await screen.findByText("הצג נתונים ↗");
+  expect(screen.queryByTestId("evidence-drawer-stub")).not.toBeInTheDocument();
+
+  fireEvent.click(screen.getByText("הצג נתונים ↗"));
+  expect(screen.getByTestId("evidence-drawer-stub")).toHaveTextContent("9:hvac");
+
+  fireEvent.click(screen.getByText("סגור־stub"));
+  expect(screen.queryByTestId("evidence-drawer-stub")).not.toBeInTheDocument();
 });

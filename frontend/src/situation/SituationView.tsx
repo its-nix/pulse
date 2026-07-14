@@ -1,28 +1,35 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { apiFetch } from "../api/client";
-import type { SituationOut } from "../api/types";
+import { ApiError, apiFetch } from "../api/client";
+import type { ActionRef, EvidenceRef, SituationOut, WorkOrderOut } from "../api/types";
 import { useAuth } from "../auth/AuthContext";
+import Breadcrumb from "./Breadcrumb";
+import EvidenceDrawer from "./EvidenceDrawer";
+import IssueFeed from "./IssueFeed";
+import ScopeRail from "./ScopeRail";
 import { defaultScopeFor } from "./scope";
+import VerdictBanner from "./VerdictBanner";
 
 // Global Constraints (Plan 10): background refresh cadence, matching InsightsPage/BranchPage's
 // 60s sync interval.
 const REFRESH_MS = 60_000;
 
 /**
- * Plan 10 Task 7: the situation module's entry point (`/situation?scope=`) — this is the SHELL.
- * It resolves the role-defaulted landing scope, fetches `GET /api/situation`, and renders a
- * MINIMAL placeholder tree proving data loads + role-default routing works. T8-T11 replace the
- * stub divs below with the real `VerdictBanner`/`IssueFeed`/`ScopeRail`/`EvidenceDrawer`.
+ * Plan 10 Task 11: the situation module's entry point (`/situation?scope=`) — resolves the
+ * role-defaulted landing scope, fetches `GET /api/situation`, and renders the real frame:
+ * breadcrumb + verdict banner + a two-column layout (the action-feed spine and the secondary
+ * rail) + the on-demand evidence drawer. T7's placeholder stub tree is gone.
  */
 export default function SituationView() {
   const { user } = useAuth();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
   const scope = searchParams.get("scope");
 
   const [data, setData] = useState<SituationOut | null>(null);
   const [error, setError] = useState(false);
+  const [evidence, setEvidence] = useState<EvidenceRef | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   // Same request-sequence guard InsightsPage/DemoPage use — guards the 60s poll (and a scope
   // change racing a still-in-flight fetch for the previous scope) against an out-of-order
@@ -59,6 +66,50 @@ export default function SituationView() {
     return () => clearInterval(id);
   }, [scope, load]);
 
+  // Drilling in/out (breadcrumb, feed drill links, rail child tiles) navigates by rewriting
+  // `?scope=`, which re-triggers the load effect above for the new scope.
+  const goToScope = useCallback(
+    (targetScope: string) => {
+      setSearchParams({ scope: targetScope });
+    },
+    [setSearchParams],
+  );
+
+  // Dispatches a feed item's `primary_action` by kind (T9's FeedItem/PatternBody supply the
+  // ActionRef; SituationView owns the actual side effect). Mirrors AlertCard's
+  // try/catch-ApiError/finally shape for the mutating branch.
+  const handleAction = useCallback(
+    async (action: ActionRef) => {
+      setActionError(null);
+      switch (action.kind) {
+        case "service_call": {
+          if (action.alert_id == null) return;
+          try {
+            await apiFetch<WorkOrderOut>(`/api/alerts/${action.alert_id}/service-call`, { method: "POST" });
+            if (scope) await load(scope); // refresh the feed so the item reflects the new status
+          } catch (err) {
+            setActionError(err instanceof ApiError ? err.detail : "שגיאה בפתיחת קריאת שירות");
+          }
+          break;
+        }
+        case "convert_insight":
+        case "open_insight_lens":
+          // T11 scope: the full inline ConvertDialog is out of scope for this task — routing to
+          // the Insights lens satisfies the bidirectional deep-link requirement (spec A.4).
+          navigate("/insights");
+          break;
+        case "work_order":
+          if (action.branch_id != null) {
+            goToScope(`branch:${action.branch_id}`);
+          }
+          break;
+        default:
+          break;
+      }
+    },
+    [scope, load, navigate, goToScope],
+  );
+
   if (!scope) return null; // role-default redirect effect above still in flight
 
   if (data === null) {
@@ -76,25 +127,25 @@ export default function SituationView() {
     );
   }
 
+  // ScopeRail only mounts the branch-scope WorkPlanModule when the resolved scope is a branch —
+  // region/national/mywork/equipment scopes get `null` and render the aggregate work-status trio.
+  const branchIdFromScope = data.scope.level === "branch" ? Number(data.scope.id) : null;
+
   return (
     <div className="space-y-6">
-      <nav aria-label="פירורי לחם" className="text-sm text-slate-500">
-        {data.breadcrumb.map((crumb, i) => (
-          <span key={crumb.scope}>
-            {i > 0 && " › "}
-            {crumb.label}
-          </span>
-        ))}
-      </nav>
+      <Breadcrumb crumbs={data.breadcrumb} onNavigate={goToScope} />
 
       {error && <p className="text-xs text-orange-500">שגיאת רענון</p>}
+      {actionError && <p className="text-xs text-red-600">{actionError}</p>}
 
-      {/* Placeholder tree (T8-T11 replace these stubs with VerdictBanner/IssueFeed/ScopeRail). */}
-      <div data-testid="verdict-stub">
-        {data.verdict.title} — {data.verdict.sentence}
+      <VerdictBanner verdict={data.verdict} />
+
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[2fr_1fr]">
+        <IssueFeed items={data.feed} onDrill={goToScope} onAction={handleAction} onEvidence={setEvidence} />
+        <ScopeRail rail={data.rail} scopeLevel={data.scope.level} branchId={branchIdFromScope} onDrill={goToScope} />
       </div>
-      <div data-testid="feed-count">{data.feed.length}</div>
-      <div data-testid="rail-title">{data.rail.children_title}</div>
+
+      <EvidenceDrawer evidence={evidence} onClose={() => setEvidence(null)} />
     </div>
   );
 }
