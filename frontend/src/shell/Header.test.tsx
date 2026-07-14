@@ -66,8 +66,8 @@ test("live clock renders HH:MM:SS and ticks every second", () => {
 });
 
 test("active tab underline follows the current route", () => {
-  renderHeader(["/branch"]);
-  const active = screen.getByRole("link", { name: "מסך סניף" });
+  renderHeader(["/insights"]);
+  const active = screen.getByRole("link", { name: "תובנות AI" });
   const inactive = screen.getByRole("link", { name: "תמונת מצב" });
   expect(active.className).toMatch(/border-red-600/);
   expect(inactive.className).not.toMatch(/border-red-600/);

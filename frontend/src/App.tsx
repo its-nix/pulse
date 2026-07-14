@@ -17,6 +17,9 @@ const InsightsPage = lazy(() => import("./insights/InsightsPage"));
 const EnergyPage = lazy(() => import("./energy/EnergyPage"));
 const DemoPage = lazy(() => import("./demo/DemoPage"));
 const AllowlistPage = lazy(() => import("./admin/AllowlistPage"));
+// Plan 10 Task 7: the new role-adaptive situation view. T12 retires the three routes above
+// (/, /branch, /alerts) once the situation module fully replaces them — kept alongside for now.
+const SituationPage = lazy(() => import("./situation/SituationView"));
 
 function RouteLoadingFallback() {
   return (
@@ -42,6 +45,9 @@ function ShellContent() {
             <Route path="/alerts" element={<AlertsPage />} />
             <Route path="/insights" element={<InsightsPage />} />
             <Route path="/energy" element={<EnergyPage />} />
+            {/* Plan 10 Task 7: role-adaptive situation view (scaffold). T12 retires /, /branch,
+                /alerts once VerdictBanner/IssueFeed/ScopeRail/EvidenceDrawer (T8-T11) land. */}
+            <Route path="/situation" element={<SituationPage />} />
             {/* Plan 7 Task 5: national-manager-only, deliberately NOT in TabNav (spec §4.7) —
                 reached via Header's small "פאנל הדגמה" link or direct navigation. */}
             <Route path="/demo" element={<DemoPage />} />

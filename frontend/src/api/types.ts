@@ -520,3 +520,108 @@ export interface DemoResetResult {
   threshold_overrides_deleted: number;
   threshold_defaults_reset: number;
 }
+
+/**
+ * Plan 10 (recursive situation view): response types for `GET /api/situation`, mirrored
+ * verbatim from `backend/app/api/situation_models.py` (Task 1's single source of truth —
+ * every situation task, backend and frontend, imports these unchanged). Scope grammar:
+ * `national | region:<hebrew-name> | branch:<id> | equipment:<id> | mywork`.
+ */
+export type SituationScopeLevel = "national" | "region" | "branch" | "equipment" | "mywork";
+
+/** GET /api/situation — the resolved scope identity. */
+export interface ScopeOut {
+  level: string;
+  id: string;
+}
+
+/** GET /api/situation — one breadcrumb crumb; `scope` is the raw `?scope=` value to navigate to. */
+export interface CrumbOut {
+  label: string;
+  scope: string;
+}
+
+/** GET /api/situation — one verdict KPI stat (aggregate scopes only). */
+export interface KpiOut {
+  label: string;
+  value: string;
+  tone: string;
+}
+
+/** GET /api/situation — the verdict banner payload. */
+export interface VerdictOut {
+  title: string;
+  score: number;
+  band: string;
+  trend_delta: number | null;
+  trend_label: string | null;
+  sentence: string;
+  meta: Record<string, string>;
+  kpis: KpiOut[];
+}
+
+/** GET /api/situation — a feed item's on-demand evidence chart target. */
+export interface EvidenceRef {
+  branch_id: number;
+  system: string;
+}
+
+/** GET /api/situation — a feed item's primary action button. */
+export interface ActionRef {
+  kind: string;
+  label: string;
+  alert_id?: number | null;
+  insight_id?: number | null;
+  branch_id?: number | null;
+}
+
+/** GET /api/situation — one action-feed row (leaf alert/forecast or aggregate scope/pattern item). */
+export interface FeedItemOut {
+  id: string;
+  kind: string;
+  severity: string;
+  title: string;
+  context: string;
+  narration: string | null;
+  recommended_action: string | null;
+  eta_label: string | null;
+  value_ils: number | null;
+  score: number | null;
+  band: string | null;
+  target_scope: string | null;
+  evidence: EvidenceRef | null;
+  primary_action: ActionRef | null;
+}
+
+/** GET /api/situation — one child-scope tile in the secondary rail. */
+export interface ChildTileOut {
+  label: string;
+  score: number | null;
+  band: string | null;
+  target_scope: string;
+  count: number | null;
+}
+
+/** GET /api/situation — the "מה מתבצע" work-status counts for aggregate scopes. */
+export interface WorkStatusOut {
+  open: number;
+  in_progress: number;
+  done: number;
+  mode: string;
+}
+
+/** GET /api/situation — the secondary rail (structural children + work status). */
+export interface RailOut {
+  children_title: string;
+  children: ChildTileOut[];
+  work: WorkStatusOut;
+}
+
+/** GET /api/situation — the full envelope for one resolved scope. */
+export interface SituationOut {
+  scope: ScopeOut;
+  breadcrumb: CrumbOut[];
+  verdict: VerdictOut;
+  feed: FeedItemOut[];
+  rail: RailOut;
+}

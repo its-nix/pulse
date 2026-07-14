@@ -3,15 +3,37 @@ import { MemoryRouter } from "react-router-dom";
 import { expect, test } from "vitest";
 import TabNav from "./TabNav";
 
-test("renders all five tabs with verbatim labels", () => {
+test("renders exactly the three collapsed tabs with verbatim labels", () => {
   render(
-    <MemoryRouter initialEntries={["/"]}>
+    <MemoryRouter initialEntries={["/situation"]}>
       <TabNav />
     </MemoryRouter>,
   );
-  for (const label of ["תמונת מצב", "מסך סניף", "התראות", "תובנות AI", "אנרגיה"]) {
-    expect(screen.getByRole("link", { name: new RegExp(label) })).toBeInTheDocument();
+  for (const label of ["תמונת מצב", "תובנות AI", "אנרגיה"]) {
+    expect(screen.getByRole("link", { name: label })).toBeInTheDocument();
   }
+  expect(screen.getAllByRole("link")).toHaveLength(3);
+});
+
+test("the three tabs link to /situation, /insights, /energy", () => {
+  render(
+    <MemoryRouter initialEntries={["/situation"]}>
+      <TabNav />
+    </MemoryRouter>,
+  );
+  expect(screen.getByRole("link", { name: "תמונת מצב" })).toHaveAttribute("href", "/situation");
+  expect(screen.getByRole("link", { name: "תובנות AI" })).toHaveAttribute("href", "/insights");
+  expect(screen.getByRole("link", { name: "אנרגיה" })).toHaveAttribute("href", "/energy");
+});
+
+test("the retired מסך סניף and התראות tabs are gone", () => {
+  render(
+    <MemoryRouter initialEntries={["/situation"]}>
+      <TabNav />
+    </MemoryRouter>,
+  );
+  expect(screen.queryByRole("link", { name: "מסך סניף" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: "התראות" })).not.toBeInTheDocument();
 });
 
 test("active tab gets the red underline class, others do not", () => {
@@ -28,22 +50,11 @@ test("active tab gets the red underline class, others do not", () => {
   );
 });
 
-test("alerts counter badge hidden when count is 0 (default)", () => {
+test("accepts an unused alertsCount prop without rendering a badge (Header.tsx pass-through compat)", () => {
   render(
-    <MemoryRouter initialEntries={["/"]}>
-      <TabNav />
-    </MemoryRouter>,
-  );
-  const alertsLink = screen.getByRole("link", { name: /התראות/ });
-  expect(alertsLink.textContent).toBe("התראות");
-});
-
-test("alerts counter badge shows the count when > 0", () => {
-  render(
-    <MemoryRouter initialEntries={["/"]}>
+    <MemoryRouter initialEntries={["/situation"]}>
       <TabNav alertsCount={3} />
     </MemoryRouter>,
   );
-  const alertsLink = screen.getByRole("link", { name: /התראות/ });
-  expect(alertsLink.textContent).toBe("התראות3");
+  expect(screen.getByRole("link", { name: "תמונת מצב" }).textContent).toBe("תמונת מצב");
 });
