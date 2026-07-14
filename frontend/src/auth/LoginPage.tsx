@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { apiFetch, ApiError } from "../api/client";
-import type { GoogleEnabledResponse } from "../api/types";
+import type { GoogleEnabledResponse, SignupEnabled } from "../api/types";
 import { useAuth } from "./AuthContext";
 
 /** Hebrew messages for `?auth_error=` landings from the Google OAuth callback (Plan 11 Task 3). */
@@ -35,6 +35,7 @@ function GoogleIcon() {
 
 export default function LoginPage() {
   const { login } = useAuth();
+  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -42,6 +43,7 @@ export default function LoginPage() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [googleEnabled, setGoogleEnabled] = useState(false);
+  const [signupEnabled, setSignupEnabled] = useState(false);
   const [authErrorMessage, setAuthErrorMessage] = useState<string | null>(null);
 
   // Optional-feature pattern (same as push/VAPID): the button only renders when the backend has
@@ -54,6 +56,23 @@ export default function LoginPage() {
       })
       .catch(() => {
         if (!cancelled) setGoogleEnabled(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Same config-gated pattern, independent of the Google gate: the "הרשמה" button only renders
+  // when the backend has SMTP configured (`SMTP_HOST` non-empty), see `/api/auth/signup/enabled`
+  // (Plan 12 Task 2/4).
+  useEffect(() => {
+    let cancelled = false;
+    apiFetch<SignupEnabled>("/api/auth/signup/enabled")
+      .then((result) => {
+        if (!cancelled) setSignupEnabled(result.enabled);
+      })
+      .catch(() => {
+        if (!cancelled) setSignupEnabled(false);
       });
     return () => {
       cancelled = true;
@@ -138,6 +157,15 @@ export default function LoginPage() {
               התחבר עם Google
             </button>
           </>
+        )}
+        {signupEnabled && (
+          <button
+            type="button"
+            onClick={() => navigate("/signup")}
+            className="mt-3 w-full rounded border border-slate-300 bg-white p-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+          >
+            הרשמה
+          </button>
         )}
       </div>
     </div>

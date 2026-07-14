@@ -1,6 +1,6 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { expect, test, vi } from "vitest";
 import { AuthProvider } from "./AuthContext";
 import LoginPage from "./LoginPage";
@@ -47,6 +47,7 @@ test("shows Hebrew error on bad credentials", async () => {
   mockFetchRoutes({
     "/api/me": [{ status: 401, body: { detail: "not_authenticated" } }],
     "/api/auth/google/enabled": [{ status: 200, body: { enabled: false } }],
+    "/api/auth/signup/enabled": [{ status: 200, body: { enabled: false } }],
     "/api/auth/login": [{ status: 401, body: { detail: "bad_credentials" } }],
   });
   renderLogin();
@@ -65,6 +66,7 @@ test("renders the Google button when enabled, and it full-page-navigates on clic
   mockFetchRoutes({
     "/api/me": [{ status: 401, body: { detail: "not_authenticated" } }],
     "/api/auth/google/enabled": [{ status: 200, body: { enabled: true } }],
+    "/api/auth/signup/enabled": [{ status: 200, body: { enabled: false } }],
   });
 
   // jsdom's `window.location` can't be reassigned directly (and its own `href` accessor isn't
@@ -89,6 +91,7 @@ test("does not render the Google button when disabled", async () => {
   mockFetchRoutes({
     "/api/me": [{ status: 401, body: { detail: "not_authenticated" } }],
     "/api/auth/google/enabled": [{ status: 200, body: { enabled: false } }],
+    "/api/auth/signup/enabled": [{ status: 200, body: { enabled: false } }],
   });
   renderLogin();
   // Give the mount-time fetches a tick to resolve before asserting absence.
@@ -100,6 +103,7 @@ test("shows the denied message for ?auth_error=denied", async () => {
   mockFetchRoutes({
     "/api/me": [{ status: 401, body: { detail: "not_authenticated" } }],
     "/api/auth/google/enabled": [{ status: 200, body: { enabled: false } }],
+    "/api/auth/signup/enabled": [{ status: 200, body: { enabled: false } }],
   });
   renderLogin(["/?auth_error=denied"]);
   await waitFor(() =>
@@ -113,6 +117,7 @@ test("shows the oidc-failure message for ?auth_error=oidc", async () => {
   mockFetchRoutes({
     "/api/me": [{ status: 401, body: { detail: "not_authenticated" } }],
     "/api/auth/google/enabled": [{ status: 200, body: { enabled: false } }],
+    "/api/auth/signup/enabled": [{ status: 200, body: { enabled: false } }],
   });
   renderLogin(["/?auth_error=oidc"]);
   await waitFor(() =>
@@ -124,6 +129,7 @@ test("local form still renders and works alongside the Google button", async () 
   mockFetchRoutes({
     "/api/me": [{ status: 401, body: { detail: "not_authenticated" } }],
     "/api/auth/google/enabled": [{ status: 200, body: { enabled: true } }],
+    "/api/auth/signup/enabled": [{ status: 200, body: { enabled: false } }],
     "/api/auth/login": [
       {
         status: 200,
@@ -139,4 +145,36 @@ test("local form still renders and works alongside the Google button", async () 
   await userEvent.click(screen.getByRole("button", { name: "התחברות" }));
   // No error surfaced means the local login path completed without throwing.
   await waitFor(() => expect(screen.queryByText("פרטי התחברות שגויים")).not.toBeInTheDocument());
+});
+
+test("does not render the הרשמה button when signup is disabled", async () => {
+  mockFetchRoutes({
+    "/api/me": [{ status: 401, body: { detail: "not_authenticated" } }],
+    "/api/auth/google/enabled": [{ status: 200, body: { enabled: false } }],
+    "/api/auth/signup/enabled": [{ status: 200, body: { enabled: false } }],
+  });
+  renderLogin();
+  await waitFor(() => expect(screen.getByLabelText("שם משתמש")).toBeInTheDocument());
+  expect(screen.queryByRole("button", { name: "הרשמה" })).not.toBeInTheDocument();
+});
+
+test("renders the הרשמה button when enabled, and it navigates to /signup on click", async () => {
+  mockFetchRoutes({
+    "/api/me": [{ status: 401, body: { detail: "not_authenticated" } }],
+    "/api/auth/google/enabled": [{ status: 200, body: { enabled: false } }],
+    "/api/auth/signup/enabled": [{ status: 200, body: { enabled: true } }],
+  });
+  render(
+    <MemoryRouter initialEntries={["/"]}>
+      <AuthProvider>
+        <Routes>
+          <Route path="/" element={<LoginPage />} />
+          <Route path="/signup" element={<div>signup-route-marker</div>} />
+        </Routes>
+      </AuthProvider>
+    </MemoryRouter>,
+  );
+  const signupButton = await screen.findByRole("button", { name: "הרשמה" });
+  await userEvent.click(signupButton);
+  await waitFor(() => expect(screen.getByText("signup-route-marker")).toBeInTheDocument());
 });

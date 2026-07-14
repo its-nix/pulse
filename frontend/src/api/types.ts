@@ -219,6 +219,35 @@ export interface GoogleEnabledResponse {
   enabled: boolean;
 }
 
+/** `GET /api/auth/signup/enabled` (Plan 12 Task 2/4). `false` hides the "הרשמה" button and the
+ * `/signup` route shows a "not available" notice instead of the flow. */
+export interface SignupEnabled {
+  enabled: boolean;
+}
+
+/** `POST /api/auth/signup/request` response (Plan 12 Task 2/4). ALWAYS a generic 200 regardless
+ * of allowlist membership — the message text never reveals whether a code was actually sent. */
+export interface SignupRequestOut {
+  message: string;
+}
+
+/** `POST /api/auth/signup/verify` response (Plan 12 Task 2/4). `signup_token` is the raw,
+ * single-use token for `/signup/complete` (its sha256 is what's stored server-side, mirroring
+ * `AuthSession`); `totp_provisioning_uri`/`totp_secret` seed the credentials step's TOTP
+ * enrollment panel. A failed verify is a generic `400 {detail:"invalid_code"}`, not this shape. */
+export interface SignupVerifyOut {
+  signup_token: string;
+  totp_provisioning_uri: string;
+  totp_secret: string;
+}
+
+/** `POST /api/auth/signup/complete` response (Plan 12 Task 2/4). Success also sets the
+ * `pdm_session` cookie (auto-login) — the frontend still needs a full reload for the auth
+ * bootstrap (`AuthProvider`'s `/api/me` fetch) to pick up the new session. */
+export interface SignupCompleteOut {
+  username: string;
+}
+
 /** Allowlist admin screen (Plan 11 Task 6, `/admin/allowlist`, national-manager-only). Mirrors
  * `backend/app/models/user.py`'s `Role` StrEnum values verbatim. */
 export type AllowlistRole = "national_manager" | "regional_manager" | "technician" | "executive";

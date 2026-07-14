@@ -1,5 +1,5 @@
 import { lazy, Suspense } from "react";
-import { BrowserRouter, Navigate, Route, Routes, useSearchParams } from "react-router-dom";
+import { BrowserRouter, Navigate, Route, Routes, useLocation, useSearchParams } from "react-router-dom";
 import { AuthProvider, useAuth } from "./auth/AuthContext";
 import LoginPage from "./auth/LoginPage";
 import { NotificationsProvider, useNotifications } from "./notifications/NotificationsContext";
@@ -17,6 +17,9 @@ const AllowlistPage = lazy(() => import("./admin/AllowlistPage"));
 // Plan 10 Task 7/12: the role-adaptive situation view replaces the three old core screens
 // (national overview, branch screen, alerts center) — see the redirects below.
 const SituationPage = lazy(() => import("./situation/SituationView"));
+// Plan 12 Task 4: self-service allowlisted registration — reachable while logged OUT (see
+// `Shell` below, which checks the path before the `!user` gate) as well as logged in.
+const SignupPage = lazy(() => import("./signup/SignupPage"));
 
 /**
  * Plan 10 Task 12: `/branch?id=<n>` deep-links (still emitted by `InsightCardView`'s
@@ -73,7 +76,17 @@ function ShellContent() {
 
 function Shell() {
   const { user, loading } = useAuth();
+  const location = useLocation();
   if (loading) return null;
+  // The sign-up flow (Plan 12) must be reachable by a logged-OUT visitor, so it's checked before
+  // the `!user` gate below rather than being one of `ShellContent`'s authenticated routes.
+  if (location.pathname === "/signup") {
+    return (
+      <Suspense fallback={<RouteLoadingFallback />}>
+        <SignupPage />
+      </Suspense>
+    );
+  }
   if (!user) return <LoginPage />;
   return (
     <NotificationsProvider>
