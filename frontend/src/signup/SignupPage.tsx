@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { apiFetch, ApiError } from "../api/client";
-import type { SignupCompleteOut, SignupRequestOut, SignupVerifyOut } from "../api/types";
+import type { SignupCompleteOut, SignupEnabled, SignupRequestOut, SignupVerifyOut } from "../api/types";
 
 /** Always shown after `/signup/request`, success or failure alike — the endpoint is
  * enumeration-safe (Plan 12 §Global Constraints): it never reveals allowlist membership. */
@@ -21,12 +21,33 @@ const COMPLETE_ERROR_MESSAGES: Record<string, string> = {
 /** These two send the user back to the email step — the signup session/token is no longer usable. */
 const RESTART_ERROR_DETAILS = new Set(["invalid_signup", "not_allowlisted"]);
 const RESTART_MESSAGE = "תהליך ההרשמה פג תוקף, נסה/י שוב מההתחלה";
+/** Shown when `/signup` is reached with the feature disabled (empty `SMTP_HOST`): the flow can
+ * never deliver a code, so the steps are withheld entirely (Plan 12 Task 4). */
+const SIGNUP_DISABLED_MESSAGE = "ההרשמה אינה זמינה";
 
 type Step = "email" | "code" | "credentials" | "done";
 
 export default function SignupPage() {
+  // `null` while the config-gate fetch is in flight; then the backend's `enabled` flag.
+  const [enabled, setEnabled] = useState<boolean | null>(null);
   const [step, setStep] = useState<Step>("email");
   const [busy, setBusy] = useState(false);
+
+  // Same config-gated pattern LoginPage uses for its Google/signup gates: `/signup/enabled` never
+  // 404s, and `false` (or any error) means SMTP is unconfigured — withhold the flow (Plan 12 Task 4).
+  useEffect(() => {
+    let cancelled = false;
+    apiFetch<SignupEnabled>("/api/auth/signup/enabled")
+      .then((result) => {
+        if (!cancelled) setEnabled(result.enabled);
+      })
+      .catch(() => {
+        if (!cancelled) setEnabled(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const [email, setEmail] = useState("");
   const [emailError, setEmailError] = useState<string | null>(null);
@@ -165,7 +186,17 @@ export default function SignupPage() {
       <div className="w-96 rounded-xl bg-white p-6 shadow">
         <h1 className="mb-4 text-center text-xl font-bold">הרשמה</h1>
 
-        {step === "email" && (
+        {enabled === null && (
+          <p role="status" className="text-center text-sm text-slate-400">טוען…</p>
+        )}
+
+        {enabled === false && (
+          <p className="rounded-xl border border-dashed border-slate-300 p-6 text-center text-sm text-slate-400">
+            {SIGNUP_DISABLED_MESSAGE}
+          </p>
+        )}
+
+        {enabled === true && step === "email" && (
           <form onSubmit={onSubmitEmail}>
             <label className="mb-2 block text-sm" htmlFor="signup-email">כתובת אימייל</label>
             <input
@@ -188,7 +219,7 @@ export default function SignupPage() {
           </form>
         )}
 
-        {step === "code" && (
+        {enabled === true && step === "code" && (
           <form onSubmit={onSubmitCode}>
             <p className="mb-3 text-sm text-slate-600">{GENERIC_REQUEST_MESSAGE}</p>
             <label className="mb-2 block text-sm" htmlFor="signup-code">קוד אימות</label>
@@ -222,7 +253,7 @@ export default function SignupPage() {
           </form>
         )}
 
-        {step === "credentials" && (
+        {enabled === true && step === "credentials" && (
           <form onSubmit={onSubmitCredentials}>
             <label className="mb-2 block text-sm" htmlFor="signup-password">סיסמה</label>
             <input
@@ -295,7 +326,9 @@ export default function SignupPage() {
           </form>
         )}
 
-        {step === "done" && <p className="text-center text-sm text-slate-600">ההרשמה הושלמה, מעביר…</p>}
+        {enabled === true && step === "done" && (
+          <p className="text-center text-sm text-slate-600">ההרשמה הושלמה, מעביר…</p>
+        )}
       </div>
     </div>
   );

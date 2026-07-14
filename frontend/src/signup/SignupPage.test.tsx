@@ -1,7 +1,7 @@
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
-import { expect, test, vi } from "vitest";
+import { beforeEach, expect, test, vi } from "vitest";
 import SignupPage from "./SignupPage";
 
 const apiFetchMock = vi.hoisted(() => vi.fn());
@@ -18,6 +18,35 @@ vi.mock("../api/client", () => ({
 }));
 // eslint-disable-next-line import/first -- must follow vi.mock so the mocked class is used
 import { ApiError } from "../api/client";
+
+// The page fetches `/api/auth/signup/enabled` on mount (config-gate) BEFORE any flow call, so a flat
+// once-queue would let that gate call swallow the first queued flow response. Instead the mock
+// dispatches by URL: the gate call always resolves from `signupEnabled`, and every other call pulls
+// from a FIFO flow queue — an empty queue is an explicit "unexpected apiFetch call" failure.
+type FlowResult = { type: "resolve" | "reject"; value: unknown };
+let signupEnabled = true;
+let flowQueue: FlowResult[] = [];
+
+function queueResolve(value: unknown) {
+  flowQueue.push({ type: "resolve", value });
+}
+function queueReject(value: unknown) {
+  flowQueue.push({ type: "reject", value });
+}
+
+beforeEach(() => {
+  signupEnabled = true;
+  flowQueue = [];
+  apiFetchMock.mockReset();
+  apiFetchMock.mockImplementation((url: string) => {
+    if (url === "/api/auth/signup/enabled") {
+      return Promise.resolve({ enabled: signupEnabled });
+    }
+    const next = flowQueue.shift();
+    if (!next) return Promise.reject(new Error(`unexpected apiFetch call: ${url}`));
+    return next.type === "reject" ? Promise.reject(next.value) : Promise.resolve(next.value);
+  });
+});
 
 async function flush(rounds = 4) {
   await act(async () => {
@@ -45,7 +74,9 @@ const VERIFY_OUT = {
 };
 
 async function advanceToCode(email = "user@example.com") {
-  apiFetchMock.mockResolvedValueOnce({ message: "generic" });
+  // The email step only mounts once the enabled-gate fetch resolves to true.
+  await screen.findByLabelText("כתובת אימייל");
+  queueResolve({ message: "generic" });
   await userEvent.type(screen.getByLabelText("כתובת אימייל"), email);
   await userEvent.click(screen.getByRole("button", { name: "שליחת קוד אימות" }));
   await screen.findByLabelText("קוד אימות");
@@ -53,15 +84,29 @@ async function advanceToCode(email = "user@example.com") {
 
 async function advanceToCredentials() {
   await advanceToCode();
-  apiFetchMock.mockResolvedValueOnce(VERIFY_OUT);
+  queueResolve(VERIFY_OUT);
   await userEvent.type(screen.getByLabelText("קוד אימות"), "ABCD1234");
   await userEvent.click(screen.getByRole("button", { name: "אימות קוד" }));
   await screen.findByLabelText("סיסמה");
 }
 
-test("email step always advances to the code step with the generic message, even on a rejected email", async () => {
-  apiFetchMock.mockRejectedValueOnce(new ApiError(400, "not_allowlisted"));
+test("enabled gate: a disabled signup shows the notice and withholds the email step", async () => {
+  signupEnabled = false;
   renderSignup();
+  await screen.findByText("ההרשמה אינה זמינה");
+  expect(screen.queryByLabelText("כתובת אימייל")).toBeNull();
+});
+
+test("enabled gate: an enabled signup renders the email step", async () => {
+  renderSignup();
+  expect(await screen.findByLabelText("כתובת אימייל")).toBeInTheDocument();
+  expect(screen.queryByText("ההרשמה אינה זמינה")).toBeNull();
+});
+
+test("email step always advances to the code step with the generic message, even on a rejected email", async () => {
+  renderSignup();
+  await screen.findByLabelText("כתובת אימייל");
+  queueReject(new ApiError(400, "not_allowlisted"));
   await userEvent.type(screen.getByLabelText("כתובת אימייל"), "nope@example.com");
   await userEvent.click(screen.getByRole("button", { name: "שליחת קוד אימות" }));
   await waitFor(() =>
@@ -89,7 +134,7 @@ test("code step: verify success advances to the credentials step", async () => {
 test("code step: a 400 verify failure shows the Hebrew invalid-code message", async () => {
   renderSignup();
   await advanceToCode();
-  apiFetchMock.mockRejectedValueOnce(new ApiError(400, "invalid_code"));
+  queueReject(new ApiError(400, "invalid_code"));
   await userEvent.type(screen.getByLabelText("קוד אימות"), "WRONGCOD");
   await userEvent.click(screen.getByRole("button", { name: "אימות קוד" }));
   await waitFor(() => expect(screen.getByText("קוד שגוי או שפג תוקפו")).toBeInTheDocument());
@@ -118,7 +163,7 @@ test("credentials step: posts {signup_token,password,totp_code} and navigates to
   try {
     renderSignup();
     await advanceToCredentials();
-    apiFetchMock.mockResolvedValueOnce({ username: "user" });
+    queueResolve({ username: "user" });
     await userEvent.type(screen.getByLabelText("סיסמה"), "correcthorsebattery");
     await userEvent.type(screen.getByLabelText("אימות סיסמה"), "correcthorsebattery");
     await userEvent.type(screen.getByLabelText("קוד אימות דו-שלבי"), "123456");
@@ -152,7 +197,7 @@ async function submitCredentials(password = "correcthorsebattery") {
 test("credentials step: invalid_totp renders the mapped Hebrew message", async () => {
   renderSignup();
   await advanceToCredentials();
-  apiFetchMock.mockRejectedValueOnce(new ApiError(400, "invalid_totp"));
+  queueReject(new ApiError(400, "invalid_totp"));
   await submitCredentials();
   await waitFor(() => expect(screen.getByText("קוד אימות דו-שלבי שגוי")).toBeInTheDocument());
 });
@@ -160,7 +205,7 @@ test("credentials step: invalid_totp renders the mapped Hebrew message", async (
 test("credentials step: weak_password renders the mapped Hebrew message", async () => {
   renderSignup();
   await advanceToCredentials();
-  apiFetchMock.mockRejectedValueOnce(new ApiError(422, "weak_password"));
+  queueReject(new ApiError(422, "weak_password"));
   await submitCredentials();
   await waitFor(() =>
     expect(screen.getByText("סיסמה חלשה מדי (לפחות 10 תווים)")).toBeInTheDocument(),
@@ -170,7 +215,7 @@ test("credentials step: weak_password renders the mapped Hebrew message", async 
 test("credentials step: already_registered renders the mapped Hebrew message", async () => {
   renderSignup();
   await advanceToCredentials();
-  apiFetchMock.mockRejectedValueOnce(new ApiError(409, "already_registered"));
+  queueReject(new ApiError(409, "already_registered"));
   await submitCredentials();
   await waitFor(() => expect(screen.getByText("כבר קיים חשבון לכתובת זו")).toBeInTheDocument());
 });
@@ -178,7 +223,7 @@ test("credentials step: already_registered renders the mapped Hebrew message", a
 test("credentials step: invalid_signup sends the user back to the email step with the expiry message", async () => {
   renderSignup();
   await advanceToCredentials();
-  apiFetchMock.mockRejectedValueOnce(new ApiError(400, "invalid_signup"));
+  queueReject(new ApiError(400, "invalid_signup"));
   await submitCredentials();
   await waitFor(() =>
     expect(screen.getByText("תהליך ההרשמה פג תוקף, נסה/י שוב מההתחלה")).toBeInTheDocument(),
@@ -189,7 +234,7 @@ test("credentials step: invalid_signup sends the user back to the email step wit
 test("credentials step: not_allowlisted sends the user back to the email step", async () => {
   renderSignup();
   await advanceToCredentials();
-  apiFetchMock.mockRejectedValueOnce(new ApiError(400, "not_allowlisted"));
+  queueReject(new ApiError(400, "not_allowlisted"));
   await submitCredentials();
   await flush();
   expect(screen.getByLabelText("כתובת אימייל")).toBeInTheDocument();
