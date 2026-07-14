@@ -43,10 +43,10 @@ test("active tab gets the red underline class, others do not", () => {
     </MemoryRouter>,
   );
   expect(screen.getByRole("link", { name: "תובנות AI" }).className).toMatch(
-    /border-red-600/,
+    /border-blue-600/,
   );
   expect(screen.getByRole("link", { name: "תמונת מצב" }).className).not.toMatch(
-    /border-red-600/,
+    /border-blue-600/,
   );
 });
 

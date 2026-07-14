@@ -117,7 +117,7 @@ export default function LoginPage() {
   }
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-slate-100 p-4">
+    <div className="flex min-h-screen items-center justify-center bg-white p-4">
       <div className="w-80 rounded-xl bg-white p-6 shadow">
         {authErrorMessage && (
           <p className="mb-4 rounded border border-red-200 bg-red-50 p-2 text-center text-sm text-red-700">

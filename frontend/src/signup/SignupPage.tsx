@@ -182,7 +182,7 @@ export default function SignupPage() {
   }
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-slate-100">
+    <div className="flex min-h-screen items-center justify-center bg-white">
       <div className="w-96 rounded-xl bg-white p-6 shadow">
         <h1 className="mb-4 text-center text-xl font-bold">הרשמה</h1>
 

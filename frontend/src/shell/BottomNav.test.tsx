@@ -30,7 +30,7 @@ test("each item renders an inline (aria-hidden) svg icon", () => {
 test("the active item gets the red text class, others are muted", () => {
   renderAt("/energy");
   const nav = screen.getByRole("navigation", { name: "ניווט תחתון" });
-  expect(within(nav).getByRole("link", { name: "אנרגיה" }).className).toMatch(/text-red-700/);
+  expect(within(nav).getByRole("link", { name: "אנרגיה" }).className).toMatch(/text-blue-700/);
   expect(within(nav).getByRole("link", { name: "תמונת מצב" }).className).toMatch(/text-slate-500/);
-  expect(within(nav).getByRole("link", { name: "תמונת מצב" }).className).not.toMatch(/text-red-700/);
+  expect(within(nav).getByRole("link", { name: "תמונת מצב" }).className).not.toMatch(/text-blue-700/);
 });

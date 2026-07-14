@@ -16,7 +16,7 @@ export default function BottomNav() {
           end
           className={({ isActive }) =>
             `flex flex-1 flex-col items-center gap-0.5 py-2 text-xs font-medium transition-colors ${
-              isActive ? "text-red-700" : "text-slate-500"
+              isActive ? "text-blue-700" : "text-slate-500"
             }`
           }
         >

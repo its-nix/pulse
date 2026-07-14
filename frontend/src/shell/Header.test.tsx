@@ -69,8 +69,8 @@ test("active tab underline follows the current route", () => {
   renderHeader(["/insights"]);
   const active = screen.getByRole("link", { name: "תובנות AI" });
   const inactive = screen.getByRole("link", { name: "תמונת מצב" });
-  expect(active.className).toMatch(/border-red-600/);
-  expect(inactive.className).not.toMatch(/border-red-600/);
+  expect(active.className).toMatch(/border-blue-600/);
+  expect(inactive.className).not.toMatch(/border-blue-600/);
 });
 
 // Plan 7 Task 5 (spec §4.7): the demo panel's header entry point is national-manager-only.

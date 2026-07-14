@@ -45,7 +45,7 @@ function RouteLoadingFallback() {
 function ShellContent() {
   const { badgeCount } = useNotifications();
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900">
+    <div className="min-h-screen bg-white text-slate-900">
       <Header alertsCount={badgeCount} />
       <ToastHost />
       <PushSubscribeBanner />
