@@ -129,7 +129,13 @@ export default function SituationView() {
 
   // ScopeRail only mounts the branch-scope WorkPlanModule when the resolved scope is a branch —
   // region/national/mywork/equipment scopes get `null` and render the aggregate work-status trio.
-  const branchIdFromScope = data.scope.level === "branch" ? Number(data.scope.id) : null;
+  //
+  // `scope.id` is NOT a bare numeric id — it's the full raw `?scope=` string the backend resolved
+  // to (`_resolved_scope_id` in `backend/app/api/situation.py`: `"branch:5"`, `"region:צפון"`,
+  // `"national"`, `"equipment:9"`, `"mywork"`). `Number("branch:5")` is `NaN`; only ever parse the
+  // numeric id out of the `"branch:<id>"` prefix, and only when the level actually is branch.
+  const branchIdMatch = data.scope.level === "branch" ? /^branch:(\d+)$/.exec(data.scope.id) : null;
+  const branchIdFromScope = branchIdMatch ? Number(branchIdMatch[1]) : null;
 
   return (
     <div className="space-y-6">

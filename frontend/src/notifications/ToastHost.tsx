@@ -22,7 +22,8 @@ const SEVERITY_BORDER_CLASS: Record<AlertSeverity, string> = {
  * Global toast host (Plan 5 Task 8, PRD §6.1) — mounted once in the app shell, bottom-left
  * corner (fixed physical position regardless of RTL text direction), stacks up to 3 with the
  * oldest dropped first, each auto-dismisses after 6s independent of any later arrival, click
- * navigates to /alerts.
+ * navigates to the toast's branch situation view (Plan 10: `/alerts` is retired, and a bare
+ * redirect to `/situation` would drop the branch context the toast actually carries).
  *
  * Per-toast dismiss timers are tracked in a ref map rather than as a `useEffect` cleanup keyed
  * on `lastAlert`: an effect cleanup tied to that dependency would cancel toast A's timer the
@@ -81,9 +82,9 @@ export default function ToastHost() {
     setToasts((prev) => prev.filter((toast) => toast.key !== key));
   }
 
-  function handleClick(key: string) {
+  function handleClick(key: string, alert: NotificationAlertEvent) {
     dismiss(key);
-    navigate("/alerts");
+    navigate(`/situation?scope=${encodeURIComponent(`branch:${alert.branch_id}`)}`);
   }
 
   if (toasts.length === 0) return null;
@@ -99,7 +100,7 @@ export default function ToastHost() {
           <button
             type="button"
             className="flex-1 text-right"
-            onClick={() => handleClick(toast.key)}
+            onClick={() => handleClick(toast.key, toast.alert)}
           >
             <p className="text-sm font-semibold text-slate-900">{toast.alert.title}</p>
             <p className="text-xs text-slate-500">{toast.alert.branch_name}</p>

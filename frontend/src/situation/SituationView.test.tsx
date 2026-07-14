@@ -47,6 +47,15 @@ vi.mock("./EvidenceDrawer", () => ({
     ) : null,
 }));
 
+// ScopeRail mounts the real WorkPlanModule at branch scope, which owns its own fetch — stub it
+// (same convention as ScopeRail.test.tsx) so we can assert the `branchId` SituationView derives
+// from `scope.id` without a real branch-page fetch in play. Also doubles as the regression probe
+// for the `scope.id` parse bug: `scope.id` is the FULL raw scope string (e.g. "branch:5"), not a
+// bare numeric id (see `_resolved_scope_id` in `backend/app/api/situation.py`).
+vi.mock("../branch/workplan/WorkPlanModule", () => ({
+  default: ({ branchId }: { branchId: number }) => <div data-testid="workplan-stub">branchId:{branchId}</div>,
+}));
+
 async function flush(rounds = 4) {
   await act(async () => {
     for (let i = 0; i < rounds; i++) {
@@ -166,7 +175,7 @@ test("regional_manager with no ?scope= lands on region:<theirs>", async () => {
   authMock.user = { username: "roni", display_name: "רוני", role: "regional_manager", region: "צפון" };
   mockApi({
     situation: makeSituation({
-      scope: { level: "region", id: "צפון" },
+      scope: { level: "region", id: "region:צפון" },
       breadcrumb: [
         { label: "תמונת מצב ארצית", scope: "national" },
         { label: "צפון", scope: "region:צפון" },
@@ -191,7 +200,7 @@ test("technician with no ?scope= lands on mywork", async () => {
 });
 
 test("a given ?scope=branch:5 fetches that scope directly, no redirect", async () => {
-  mockApi({ situation: makeSituation({ scope: { level: "branch", id: "5" } }) });
+  mockApi({ situation: makeSituation({ scope: { level: "branch", id: "branch:5" } }) });
   renderPage(["/situation?scope=branch%3A5"]);
 
   await screen.findByText("הצי הארצי תקין.");
@@ -259,7 +268,7 @@ test("a scope feed item's drill link navigates via goToScope, updating ?scope= a
 test("breadcrumb's earlier (non-current) crumb navigates via goToScope", async () => {
   mockApi({
     situation: makeSituation({
-      scope: { level: "branch", id: "9" },
+      scope: { level: "branch", id: "branch:9" },
       breadcrumb: [
         { label: "תמונת מצב ארצית", scope: "national" },
         { label: "צפון", scope: "region:צפון" },
@@ -335,4 +344,27 @@ test("a feed item's evidence link opens the EvidenceDrawer with the item's Evide
 
   fireEvent.click(screen.getByText("סגור־stub"));
   expect(screen.queryByTestId("evidence-drawer-stub")).not.toBeInTheDocument();
+});
+
+test("branch scope: scope.id (\"branch:5\", not a bare numeric id) resolves to a real branchId, not NaN", async () => {
+  mockApi({
+    situation: makeSituation({
+      scope: { level: "branch", id: "branch:5" },
+      breadcrumb: [
+        { label: "תמונת מצב ארצית", scope: "national" },
+        { label: "סניף חיפה", scope: "branch:5" },
+      ],
+      rail: {
+        children_title: "פירוק לפי מערכת",
+        children: [],
+        work: { open: 0, in_progress: 0, done: 0, mode: "branch" },
+      },
+    }),
+  });
+  renderPage(["/situation?scope=branch%3A5"]);
+
+  await screen.findByText("הצי הארצי תקין.");
+  // Old buggy code did `Number("branch:5")` -> NaN, which WorkPlanModule would have then used to
+  // fetch `/api/branches/NaN/work-plan`. This asserts the derived branchId is the real 5.
+  expect(screen.getByTestId("workplan-stub")).toHaveTextContent("branchId:5");
 });

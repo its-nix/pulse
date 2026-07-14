@@ -100,10 +100,10 @@ export default function WorkPlanModule({ branchId }: WorkPlanModuleProps) {
             <div className="rounded-xl border border-dashed border-slate-300 p-6 text-center text-sm text-slate-400">
               <p>אין עבודות ליום זה</p>
               <Link
-                to="/alerts"
+                to={`/situation?scope=${encodeURIComponent(`branch:${branchId}`)}`}
                 className="mt-3 inline-block rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-700"
               >
-                תזמן עבודה ממרכז ההתראות
+                תזמן עבודה
               </Link>
             </div>
           ) : (

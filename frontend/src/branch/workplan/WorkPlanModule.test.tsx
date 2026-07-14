@@ -149,13 +149,13 @@ test("clicking a day-strip tile refetches with the explicit ?day= param and swap
   expect(await screen.findByText("אין עבודות ליום זה")).toBeInTheDocument();
 });
 
-test("empty state shows the message and the shortcut link to the alerts center", async () => {
+test("empty state shows the message and a shortcut link back into the branch's situation view", async () => {
   mockApi({ default: makePlan({ groups: [] }) });
   renderModule();
 
   expect(await screen.findByText("אין עבודות ליום זה")).toBeInTheDocument();
-  const link = screen.getByRole("link", { name: "תזמן עבודה ממרכז ההתראות" });
-  expect(link.getAttribute("href")).toBe("/alerts");
+  const link = screen.getByRole("link", { name: "תזמן עבודה" });
+  expect(link.getAttribute("href")).toBe(`/situation?scope=${encodeURIComponent("branch:1")}`);
 });
 
 test("a card's status update triggers a refetch of the currently-selected day", async () => {

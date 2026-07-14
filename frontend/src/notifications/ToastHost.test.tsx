@@ -54,7 +54,7 @@ function makeAlert(overrides: Record<string, unknown> = {}) {
 
 function LocationProbe() {
   const location = useLocation();
-  return <div data-testid="location">{location.pathname}</div>;
+  return <div data-testid="location">{location.pathname + location.search}</div>;
 }
 
 function renderHost() {
@@ -154,19 +154,21 @@ test("a later toast does not cancel an earlier toast's own auto-dismiss timer", 
   expect(remaining[0].textContent).toContain("שניה");
 });
 
-test("clicking a toast navigates to /alerts and dismisses it", () => {
+test("clicking a toast navigates to the alert's branch situation view and dismisses it", () => {
   renderHost();
   const ws = MockWebSocket.instances[0];
   act(() => {
     ws.triggerOpen();
-    ws.triggerMessage({ type: "alert", alert: makeAlert() });
+    ws.triggerMessage({ type: "alert", alert: makeAlert({ branch_id: 9 }) });
   });
 
   act(() => {
     screen.getByText(/התראה/).click();
   });
 
-  expect(screen.getByTestId("location").textContent).toBe("/alerts");
+  expect(screen.getByTestId("location").textContent).toBe(
+    `/situation?scope=${encodeURIComponent("branch:9")}`,
+  );
   expect(screen.queryByTestId("toast")).not.toBeInTheDocument();
 });
 
