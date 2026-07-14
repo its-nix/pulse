@@ -1,4 +1,4 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, expect, test, vi } from "vitest";
 import { AuthProvider } from "../auth/AuthContext";
@@ -98,4 +98,30 @@ test("hides the allowlist admin link for every other role", async () => {
   renderHeader(["/"], "regional_manager");
   await screen.findByText("אריק — מנהל אחזקה ארצי");
   expect(screen.queryByRole("link", { name: "ניהול הרשאות" })).not.toBeInTheDocument();
+});
+
+// Mobile shell: the same national-only links ALSO live in the hamburger drawer. Before opening it
+// they're only in the desktop cluster (no duplicate), so the assertions above stay unambiguous.
+test("opening the mobile hamburger reveals the drawer with the national-only admin links", async () => {
+  renderHeader();
+  await screen.findByRole("link", { name: "פאנל הדגמה" }); // wait for auth to resolve
+
+  fireEvent.click(screen.getByRole("button", { name: "תפריט" }));
+  const dialog = screen.getByRole("dialog");
+  expect(within(dialog).getByRole("link", { name: "פאנל הדגמה" })).toHaveAttribute("href", "/demo");
+  expect(within(dialog).getByRole("link", { name: "ניהול הרשאות" })).toHaveAttribute(
+    "href",
+    "/admin/allowlist",
+  );
+  expect(within(dialog).getByText("אריק — מנהל אחזקה ארצי")).toBeInTheDocument();
+});
+
+test("the mobile drawer omits the admin links for a non-national role", async () => {
+  renderHeader(["/"], "regional_manager");
+  await screen.findByText("אריק — מנהל אחזקה ארצי");
+
+  fireEvent.click(screen.getByRole("button", { name: "תפריט" }));
+  const dialog = screen.getByRole("dialog");
+  expect(within(dialog).queryByRole("link", { name: "פאנל הדגמה" })).not.toBeInTheDocument();
+  expect(within(dialog).queryByRole("link", { name: "ניהול הרשאות" })).not.toBeInTheDocument();
 });

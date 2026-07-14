@@ -1,28 +1,12 @@
-import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { useAuth } from "../auth/AuthContext";
 import { NATIONAL_MANAGER_ROLE } from "../demo/roles";
+import MobileMenu from "./MobileMenu";
 import TabNav from "./TabNav";
+import { clockFormatter, useClock } from "./useClock";
 
 const SECURITY_BADGE_TEXT =
   "רשת סלולרית נפרדת (APN פרטי) — מנותק מרשת הבנק";
-
-const clockFormatter = new Intl.DateTimeFormat("he-IL", {
-  hour12: false,
-  timeZone: "Asia/Jerusalem",
-  hour: "2-digit",
-  minute: "2-digit",
-  second: "2-digit",
-});
-
-function useClock() {
-  const [now, setNow] = useState(() => new Date());
-  useEffect(() => {
-    const id = setInterval(() => setNow(new Date()), 1000);
-    return () => clearInterval(id);
-  }, []);
-  return now;
-}
 
 interface HeaderProps {
   /** Open-alert count, passed through to the alerts tab badge. Defaults to 0. */
@@ -37,13 +21,13 @@ export default function Header({ alertsCount = 0 }: HeaderProps) {
     <header className="fixed inset-x-0 top-0 z-20 border-b bg-white shadow-sm">
       <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2">
         <div>
-          <h1 className="text-lg font-bold leading-tight">
+          <h1 className="text-base font-bold leading-tight md:text-lg">
             אחזקה חזויה — סניפי בנק הפועלים
           </h1>
           <p className="text-xs text-slate-500">A-Unite · v0.1</p>
         </div>
 
-        <div className="flex items-center gap-2 rounded-full bg-emerald-50 px-3 py-1 text-xs font-medium text-emerald-800">
+        <div className="hidden items-center gap-2 rounded-full bg-emerald-50 px-3 py-1 text-xs font-medium text-emerald-800 md:flex">
           <span
             aria-hidden="true"
             className="h-2.5 w-2.5 rounded-full bg-emerald-500 motion-safe:animate-pulse"
@@ -51,7 +35,7 @@ export default function Header({ alertsCount = 0 }: HeaderProps) {
           <span>{SECURITY_BADGE_TEXT}</span>
         </div>
 
-        <div className="flex items-center gap-4 text-sm">
+        <div className="hidden items-center gap-4 text-sm md:flex">
           <time dir="ltr" aria-label="שעון" className="font-mono tabular-nums text-slate-700">
             {clockFormatter.format(now)}
           </time>
@@ -74,6 +58,9 @@ export default function Header({ alertsCount = 0 }: HeaderProps) {
             </Link>
           )}
         </div>
+
+        {/* Mobile-only hamburger (md:hidden) — sits at the row end (left in RTL). */}
+        <MobileMenu />
       </div>
 
       <TabNav alertsCount={alertsCount} />

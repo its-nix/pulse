@@ -5,6 +5,7 @@ import LoginPage from "./auth/LoginPage";
 import { NotificationsProvider, useNotifications } from "./notifications/NotificationsContext";
 import PushSubscribeBanner from "./notifications/PushSubscribeBanner";
 import ToastHost from "./notifications/ToastHost";
+import BottomNav from "./shell/BottomNav";
 import Header from "./shell/Header";
 
 // Plan 9 Task 4: route-level code-splitting — each top-level screen becomes its own chunk,
@@ -48,8 +49,10 @@ function ShellContent() {
       <Header alertsCount={badgeCount} />
       <ToastHost />
       <PushSubscribeBanner />
-      {/* pt-28 reserves space under the fixed header (title/badge/clock row + tab row) */}
-      <main className="px-4 pb-8 pt-28">
+      {/* Responsive clearance for the fixed header, which is TALLER on desktop (title/badge/clock
+          row + tab row → pt-28) than on mobile (brand + hamburger only → pt-16). Mobile also needs
+          pb-24 so content clears the fixed BottomNav; desktop has no bottom bar (pb-8). */}
+      <main className="px-4 pb-24 pt-16 md:pb-8 md:pt-28">
         <Suspense fallback={<RouteLoadingFallback />}>
           <Routes>
             {/* Plan 10 Task 12: the situation view is now the primary screen — the three old
@@ -70,6 +73,7 @@ function ShellContent() {
           </Routes>
         </Suspense>
       </main>
+      <BottomNav />
     </div>
   );
 }

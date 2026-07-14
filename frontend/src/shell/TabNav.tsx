@@ -1,18 +1,5 @@
 import { NavLink } from "react-router-dom";
-
-interface Tab {
-  label: string;
-  to: string;
-}
-
-// Plan 10 Task 7 (spec A.5): the three scattered screens (national overview, branch screen,
-// alerts center) collapse into the single role-adaptive situation view — its feed subsumes the
-// old alerts tab, so the standalone "מסך סניף"/"התראות" nav items go with it.
-const TABS: Tab[] = [
-  { label: "תמונת מצב", to: "/situation" },
-  { label: "תובנות AI", to: "/insights" },
-  { label: "אנרגיה", to: "/energy" },
-];
+import { NAV_ITEMS } from "./navItems";
 
 /** Kept for possible reuse (e.g. a feed-count badge in the collapsed situation tab) even though
  * no tab renders it since the alerts tab it used to decorate was retired above. */
@@ -33,12 +20,13 @@ interface TabNavProps {
 }
 
 export default function TabNav({ alertsCount: _alertsCount = 0 }: TabNavProps) {
+  // Desktop-only (`hidden md:flex`): on mobile the same NAV_ITEMS render in BottomNav instead.
   return (
-    <nav className="flex gap-1 px-4" aria-label="ניווט ראשי">
-      {TABS.map((tab) => (
+    <nav className="hidden gap-1 px-4 md:flex" aria-label="ניווט ראשי">
+      {NAV_ITEMS.map(({ label, to }) => (
         <NavLink
-          key={tab.to}
-          to={tab.to}
+          key={to}
+          to={to}
           end
           className={({ isActive }) =>
             `flex items-center gap-1.5 border-b-2 px-3 py-2 text-sm font-medium transition-colors ${
@@ -48,7 +36,7 @@ export default function TabNav({ alertsCount: _alertsCount = 0 }: TabNavProps) {
             }`
           }
         >
-          {tab.label}
+          {label}
         </NavLink>
       ))}
     </nav>
