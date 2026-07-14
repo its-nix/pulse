@@ -58,6 +58,7 @@ def upgrade() -> None:
             nullable=False,
         ),
         sa.Column('expires_at', sa.DateTime(timezone=True), nullable=False),
+        sa.Column('totp_attempts', sa.Integer(), server_default='0', nullable=False),
         sa.Column('consumed_at', sa.DateTime(timezone=True), nullable=True),
         sa.PrimaryKeyConstraint('id'),
     )

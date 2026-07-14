@@ -36,7 +36,11 @@ import app.api.signup as signup_module
 from app.core.security import hash_token, new_totp_secret
 from app.models.approved_email import ApprovedEmail, normalize_email
 from app.models.audit import AuditLog
-from app.models.signup import SIGNUP_SESSION_TTL_MINUTES, SignupSession
+from app.models.signup import (
+    MAX_SIGNUP_TOTP_ATTEMPTS,
+    SIGNUP_SESSION_TTL_MINUTES,
+    SignupSession,
+)
 from app.models.user import Role, User
 from app.services import auth as auth_svc
 
@@ -240,6 +244,58 @@ async def test_complete_weak_password_422_no_user_session_survives(client, db, m
         await db.execute(select(SignupSession).where(SignupSession.email == email))
     ).scalar_one()
     assert session_row.consumed_at is None  # survives for retry
+
+    r = await client.post(COMPLETE, json={
+        "signup_token": token, "password": GOOD_PASSWORD, "totp_code": pyotp.TOTP(secret).now(),
+    })
+    assert r.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_complete_totp_attempts_capped_consumes_session(client, db, monkeypatch):
+    """Spec invariant #4: wrong `totp_code` guesses at /complete are
+    attempt-bounded, not just TTL-bounded. After `MAX_SIGNUP_TOTP_ATTEMPTS`
+    wrong codes the session is consumed, so the NEXT attempt — even with the
+    CORRECT code — gets `invalid_signup` (the flow is dead)."""
+    email = "totpbrute@example.com"
+    token, secret = await _flow_to_verify(client, db, monkeypatch, email)
+
+    for _ in range(MAX_SIGNUP_TOTP_ATTEMPTS):
+        r = await client.post(COMPLETE, json={
+            "signup_token": token, "password": GOOD_PASSWORD, "totp_code": "000000",
+        })
+        assert r.status_code == 400
+        assert r.json() == {"detail": "invalid_totp"}
+
+    # Session consumed at the cap — the correct code no longer completes.
+    r = await client.post(COMPLETE, json={
+        "signup_token": token, "password": GOOD_PASSWORD, "totp_code": pyotp.TOTP(secret).now(),
+    })
+    assert r.status_code == 400
+    assert r.json() == {"detail": "invalid_signup"}
+
+    assert (await db.execute(select(User))).scalar_one_or_none() is None
+    session_row = (
+        await db.execute(select(SignupSession).where(SignupSession.email == email))
+    ).scalar_one()
+    assert session_row.consumed_at is not None
+    assert session_row.totp_attempts == MAX_SIGNUP_TOTP_ATTEMPTS
+
+
+@pytest.mark.asyncio
+async def test_complete_correct_code_within_totp_cap_still_completes(client, db, monkeypatch):
+    """Wrong guesses strictly BELOW the cap leave the session alive; the
+    correct code then still completes (only WRONG guesses are counted, a
+    correct code never touches the counter)."""
+    email = "totpretry@example.com"
+    token, secret = await _flow_to_verify(client, db, monkeypatch, email)
+
+    for _ in range(MAX_SIGNUP_TOTP_ATTEMPTS - 1):
+        r = await client.post(COMPLETE, json={
+            "signup_token": token, "password": GOOD_PASSWORD, "totp_code": "000000",
+        })
+        assert r.status_code == 400
+        assert r.json() == {"detail": "invalid_totp"}
 
     r = await client.post(COMPLETE, json={
         "signup_token": token, "password": GOOD_PASSWORD, "totp_code": pyotp.TOTP(secret).now(),

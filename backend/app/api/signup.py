@@ -105,6 +105,7 @@ from app.models.audit import AuditLog
 from app.models.signup import (
     CODE_TTL_MINUTES,
     MAX_CODE_ATTEMPTS,
+    MAX_SIGNUP_TOTP_ATTEMPTS,
     SIGNUP_SESSION_TTL_MINUTES,
     EmailVerificationCode,
     SignupSession,
@@ -509,11 +510,22 @@ async def signup_complete(
     # Confirmed TOTP before activation (Global Constraints). A wrong code is
     # user-correctable — do NOT consume the session, let them retry the code
     # within the session TTL. Checked before the password so a stolen
-    # `signup_token` alone cannot proceed.
+    # `signup_token` alone cannot proceed. BUT bound the guessing (spec
+    # invariant #4): the session is already `SELECT ... FOR UPDATE`-locked, so
+    # increment+persist `totp_attempts` on each wrong code and, once it hits
+    # `MAX_SIGNUP_TOTP_ATTEMPTS`, CONSUME the session so further tries (even
+    # with the correct code) get `invalid_signup` instead of unlimited retries
+    # for the full 15-min TTL. A correct code below the cap never touches the
+    # counter and completes normally.
     if not verify_totp(session.pending_totp_secret, body.totp_code):
+        session.totp_attempts += 1
+        reason = "invalid_totp"
+        if session.totp_attempts >= MAX_SIGNUP_TOTP_ATTEMPTS:
+            session.consumed_at = now
+            reason = "max_totp_attempts"
         db.add(AuditLog(
             action="signup_complete_failed",
-            details={"email": email, "reason": "invalid_totp"},
+            details={"email": email, "reason": reason},
         ))
         await db.commit()
         raise HTTPException(status_code=400, detail="invalid_totp")

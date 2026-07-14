@@ -43,6 +43,12 @@ from app.core.db import Base
 CODE_TTL_MINUTES: Final[int] = 10
 MAX_CODE_ATTEMPTS: Final[int] = 5
 SIGNUP_SESSION_TTL_MINUTES: Final[int] = 15
+# Cap on wrong `totp_code` guesses at `/complete` (spec invariant #4). Without
+# this a stolen/leaked `signup_token` could brute-force the confirmation TOTP
+# for the full 15-min session TTL; `/complete` increments `totp_attempts` on
+# each wrong code and consumes the session once this cap is hit (mirrors
+# `MAX_CODE_ATTEMPTS`'s role for `/verify`).
+MAX_SIGNUP_TOTP_ATTEMPTS: Final[int] = 5
 CODE_ALPHABET: Final[str] = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
 _CODE_LENGTH: Final[int] = 8
 
@@ -101,6 +107,11 @@ class SignupSession(Base):
         DateTime(timezone=True), server_default=func.now()
     )
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    # Wrong-`totp_code` guesses at `/complete`, bounded by
+    # `MAX_SIGNUP_TOTP_ATTEMPTS` (spec invariant #4). A correct code never
+    # touches this counter; `/complete` increments+persists it under the
+    # session's `SELECT ... FOR UPDATE` lock and consumes the session on cap.
+    totp_attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
 
     def is_active(self, now: datetime) -> bool:

@@ -135,7 +135,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Cookie, Depends, HTTPException
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import SESSION_COOKIE
@@ -314,7 +314,14 @@ async def _find_or_provision_user(
     # untouched.
     local_user = await local_account_for_email(db, email)
     if local_user is not None:
-        local_user.google_sub = claims.sub
+        # `local_account_for_email` only ever returns a `google_sub is None`
+        # account, so this is normally a plain assignment. Guard it defensively
+        # anyway (belt-and-suspenders with the caller's per-email advisory
+        # lock): only bind when currently unbound, and NEVER overwrite an
+        # already-set (different) sub — falling through to the safe existing
+        # behavior rather than silently reassigning an account's OAuth binding.
+        if local_user.google_sub is None:
+            local_user.google_sub = claims.sub
         return local_user, _sync_role_region(local_user, entry)
 
     existing = (
@@ -493,6 +500,23 @@ async def google_callback(
         redirect = RedirectResponse(url="/?auth_error=denied", status_code=302)
         _clear_oauth_state_cookie(redirect)
         return redirect
+
+    # Serialize this callback against a concurrent `app.api.signup`'s
+    # `/complete` (and against another concurrent Google callback) for the
+    # SAME email, using the EXACT same per-email transaction advisory lock key
+    # `/complete` and `/request` use (`pg_advisory_xact_lock(hashtext(email))`
+    # over the normalized email). Without this, a `/complete` JIT-creating a
+    # LOCAL user and this callback JIT-provisioning a GOOGLE user would both
+    # pass their independent "no account yet" checks and both create a `User`
+    # for one email (there is no DB uniqueness backstop — `User` has no `email`
+    # column); two concurrent Google callbacks for a brand-new email would
+    # likewise both provision. Acquired in THIS request's transaction (after
+    # the last intermediate commit above, before any account read/write), it
+    # is held through the final commit below and auto-released then. The loser
+    # then sees the winner's committed `signup_completed`/`oauth_login` account
+    # via `_find_or_provision_user`'s `local_account_for_email`/`google_sub`
+    # lookups and LINKS/returns the single account instead of duplicating it.
+    await db.execute(select(func.pg_advisory_xact_lock(func.hashtext(email))))
 
     user, role_region_changes = await _find_or_provision_user(db, claims=claims, entry=entry)
     await db.flush()  # assigns user.id for a freshly-created user
