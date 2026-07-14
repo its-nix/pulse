@@ -202,6 +202,48 @@ def test_parse_equipment_non_int_raises_400(raw):
     assert exc.value.detail == "bad_scope"
 
 
+@pytest.mark.parametrize(
+    "raw",
+    [
+        f"branch:{'9' * 5000}",  # unbounded digit string -> would blow int()'s own guard
+        "branch:²",  # `.isdigit()` True but `int()` rejects (non-ASCII digit)
+        "branch:99999999999999999999",  # parses fine in Python but overflows int4/int32
+    ],
+)
+def test_parse_branch_pathological_digit_strings_raise_400_not_crash(raw):
+    user = make_transient_user(Role.NATIONAL_MANAGER)
+    with pytest.raises(HTTPException) as exc:
+        parse_scope(raw, user)
+    assert exc.value.status_code == 400
+    assert exc.value.detail == "bad_scope"
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        f"equipment:{'9' * 5000}",
+        "equipment:²",
+        "equipment:99999999999999999999",
+    ],
+)
+def test_parse_equipment_pathological_digit_strings_raise_400_not_crash(raw):
+    user = make_transient_user(Role.NATIONAL_MANAGER)
+    with pytest.raises(HTTPException) as exc:
+        parse_scope(raw, user)
+    assert exc.value.status_code == 400
+    assert exc.value.detail == "bad_scope"
+
+
+def test_parse_branch_normal_id_still_parses():
+    user = make_transient_user(Role.NATIONAL_MANAGER)
+    assert parse_scope("branch:5", user) == Scope(level=ScopeLevel.BRANCH, branch_id=5)
+
+
+def test_parse_equipment_normal_id_still_parses():
+    user = make_transient_user(Role.NATIONAL_MANAGER)
+    assert parse_scope("equipment:5", user) == Scope(level=ScopeLevel.EQUIPMENT, equipment_id=5)
+
+
 # --- resolve_branch_ids --------------------------------------------------------
 
 
@@ -308,6 +350,24 @@ async def test_resolve_null_region_regional_user_fails_closed_empty(db):
 
 
 @pytest.mark.asyncio
+async def test_resolve_null_region_regional_manager_default_scope_fails_closed_no_crash(db):
+    """A regional manager with `region=None` and no `?scope=` resolves via
+    `_role_default` to `Scope(REGION, region=None)` — this must fail CLOSED to
+    an empty list (never an `AssertionError`/500, never the whole fleet).
+    """
+    await make_branch(db, Region.NORTH)
+    await make_branch(db, Region.CENTER)
+    user = await make_user(db, Role.REGIONAL_MANAGER, region=None)
+    await db.commit()
+
+    scope = parse_scope(None, user)
+    assert scope == Scope(level=ScopeLevel.REGION, region=None)
+
+    ids = await resolve_branch_ids(db, scope, user)
+    assert ids == []
+
+
+@pytest.mark.asyncio
 async def test_resolve_mywork_only_this_technicians_open_wo_branches(db):
     my_branch = await make_branch(db, Region.CENTER)
     other_branch = await make_branch(db, Region.CENTER)
@@ -402,4 +462,71 @@ async def test_breadcrumb_equipment_full_chain(db):
         f"branch:{branch.id}",
         f"equipment:{eq.id}",
     ]
+    assert crumbs[-1].label == eq.label
+
+
+@pytest.mark.asyncio
+async def test_breadcrumb_branch_out_of_region_identical_404_to_nonexistent(db):
+    """A regional manager building a breadcrumb for a branch in ANOTHER region
+    must 404 identically to a nonexistent branch id — no name/region leak
+    (Fix 1: `build_breadcrumb` must region-scope its lookups, not bare `db.get`).
+    """
+    other_region_branch = await make_branch(db, Region.CENTER)
+    user = await make_user(db, Role.REGIONAL_MANAGER, region="צפון")
+    await db.commit()
+
+    with pytest.raises(HTTPException) as out_of_region:
+        await build_breadcrumb(
+            db, Scope(level=ScopeLevel.BRANCH, branch_id=other_region_branch.id), user
+        )
+    with pytest.raises(HTTPException) as nonexistent:
+        await build_breadcrumb(db, Scope(level=ScopeLevel.BRANCH, branch_id=999999), user)
+
+    assert out_of_region.value.status_code == nonexistent.value.status_code == 404
+    assert out_of_region.value.detail == nonexistent.value.detail == "not_found"
+
+
+@pytest.mark.asyncio
+async def test_breadcrumb_equipment_out_of_region_identical_404_to_nonexistent(db):
+    """Same as above but for equipment: an out-of-region equipment id must
+    404 identically to a nonexistent one, never leaking its label/branch.
+    """
+    other_region_branch = await make_branch(db, Region.CENTER)
+    other_region_eq = await make_equipment(db, other_region_branch)
+    user = await make_user(db, Role.REGIONAL_MANAGER, region="צפון")
+    await db.commit()
+
+    with pytest.raises(HTTPException) as out_of_region:
+        await build_breadcrumb(
+            db, Scope(level=ScopeLevel.EQUIPMENT, equipment_id=other_region_eq.id), user
+        )
+    with pytest.raises(HTTPException) as nonexistent:
+        await build_breadcrumb(db, Scope(level=ScopeLevel.EQUIPMENT, equipment_id=999999), user)
+
+    assert out_of_region.value.status_code == nonexistent.value.status_code == 404
+    assert out_of_region.value.detail == nonexistent.value.detail == "not_found"
+
+
+@pytest.mark.asyncio
+async def test_breadcrumb_branch_in_region_still_works_for_regional_manager(db):
+    branch = await make_branch(db, Region.NORTH)
+    user = await make_user(db, Role.REGIONAL_MANAGER, region="צפון")
+    await db.commit()
+
+    crumbs = await build_breadcrumb(db, Scope(level=ScopeLevel.BRANCH, branch_id=branch.id), user)
+    assert [c.scope for c in crumbs] == ["region:צפון", f"branch:{branch.id}"]
+    assert crumbs[-1].label == branch.name
+
+
+@pytest.mark.asyncio
+async def test_breadcrumb_equipment_in_region_still_works_for_regional_manager(db):
+    branch = await make_branch(db, Region.NORTH)
+    eq = await make_equipment(db, branch)
+    user = await make_user(db, Role.REGIONAL_MANAGER, region="צפון")
+    await db.commit()
+
+    crumbs = await build_breadcrumb(
+        db, Scope(level=ScopeLevel.EQUIPMENT, equipment_id=eq.id), user
+    )
+    assert [c.scope for c in crumbs] == ["region:צפון", f"branch:{branch.id}", f"equipment:{eq.id}"]
     assert crumbs[-1].label == eq.label

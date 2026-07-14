@@ -29,6 +29,7 @@ modules' private helpers").
     `false()` predicate, never silently widens to the whole fleet.
 """
 
+import re
 from dataclasses import dataclass
 
 from fastapi import HTTPException
@@ -50,6 +51,14 @@ _MYWORK_CRUMB = CrumbOut(label="העבודות שלי", scope="mywork")
 _CAN_SEE_NATIONAL = {Role.NATIONAL_MANAGER, Role.EXECUTIVE}
 
 _VALID_REGIONS = {r.value for r in Region}
+
+# Strict bounded ASCII id: 1-9 digits, no leading zero (so "0"/"007" reject,
+# never a bare `.isdigit()`/`int()` pair — that combo accepts non-ASCII
+# digit characters `int()` then rejects, and unbounded-length digit strings
+# that blow past `int()`'s own digit-count guard or overflow the int4
+# `Branch.id`/`Equipment.id` columns at bind time. 9 digits (max 999999999)
+# stays safely under int32 max (2147483647).
+_ID_RE = re.compile(r"[1-9][0-9]{0,8}")
 
 
 @dataclass(frozen=True)
@@ -98,13 +107,13 @@ def parse_scope(raw: str | None, user: User) -> Scope:
 
     if raw.startswith("branch:"):
         rest = raw.removeprefix("branch:")
-        if not rest.isdigit():
+        if not _ID_RE.fullmatch(rest):
             raise HTTPException(status_code=400, detail="bad_scope")
         return Scope(level=ScopeLevel.BRANCH, branch_id=int(rest))
 
     if raw.startswith("equipment:"):
         rest = raw.removeprefix("equipment:")
-        if not rest.isdigit():
+        if not _ID_RE.fullmatch(rest):
             raise HTTPException(status_code=400, detail="bad_scope")
         return Scope(level=ScopeLevel.EQUIPMENT, equipment_id=int(rest))
 
@@ -213,7 +222,14 @@ async def resolve_branch_ids(db: AsyncSession, scope: Scope, user: User) -> list
     if scope.level is ScopeLevel.NATIONAL:
         return await _national_branch_ids(db, user)
     if scope.level is ScopeLevel.REGION:
-        assert scope.region is not None  # parse_scope always sets it
+        if scope.region is None:
+            # `_role_default` hands a regional/technician user with bad seed
+            # data (`user.region is None`) a `Scope(REGION, region=None)` —
+            # fail CLOSED to an empty result here rather than asserting (a
+            # crash) or querying with `None` (which would 404 via
+            # `_region_branch_ids`'s existence check, a distinguishable
+            # signal). Never the whole fleet, never a 500.
+            return []
         return await _region_branch_ids(db, scope.region, user)
     if scope.level is ScopeLevel.BRANCH:
         assert scope.branch_id is not None
@@ -250,23 +266,31 @@ async def build_breadcrumb(db: AsyncSession, scope: Scope, user: User) -> list[C
 
     if scope.level is ScopeLevel.BRANCH:
         crumbs = [_NATIONAL_CRUMB] if can_see_national else []
-        branch = await db.get(Branch, scope.branch_id)
-        if branch is not None:
-            crumbs.append(
-                CrumbOut(label=branch.region.value, scope=f"region:{branch.region.value}")
-            )
-            crumbs.append(CrumbOut(label=branch.name, scope=f"branch:{branch.id}"))
+        assert scope.branch_id is not None
+        # Scoped lookup (not bare `db.get`) — an out-of-region branch id must
+        # 404 identically to a nonexistent one, never leak its name/region
+        # via the breadcrumb (see module docstring's anti-leak invariants).
+        branch = await _scoped_branch(db, scope.branch_id, user)
+        crumbs.append(
+            CrumbOut(label=branch.region.value, scope=f"region:{branch.region.value}")
+        )
+        crumbs.append(CrumbOut(label=branch.name, scope=f"branch:{branch.id}"))
         return crumbs
 
     # ScopeLevel.EQUIPMENT
     crumbs = [_NATIONAL_CRUMB] if can_see_national else []
+    assert scope.equipment_id is not None
+    # Scoped lookup, same reasoning as the BRANCH case above — resolves and
+    # 404s through the exact same region-filtered helpers `resolve_branch_ids`
+    # uses, so a breadcrumb never leaks existence/name for out-of-region
+    # equipment. `_scoped_equipment_branch_id` having found a branch id means
+    # this equipment row exists and is in scope, so the subsequent bare
+    # `db.get` for its label is safe.
+    branch_id = await _scoped_equipment_branch_id(db, scope.equipment_id, user)
+    branch = await _scoped_branch(db, branch_id, user)
     equipment = await db.get(Equipment, scope.equipment_id)
-    if equipment is not None:
-        branch = await db.get(Branch, equipment.branch_id)
-        if branch is not None:
-            crumbs.append(
-                CrumbOut(label=branch.region.value, scope=f"region:{branch.region.value}")
-            )
-            crumbs.append(CrumbOut(label=branch.name, scope=f"branch:{branch.id}"))
-        crumbs.append(CrumbOut(label=equipment.label, scope=f"equipment:{equipment.id}"))
+    assert equipment is not None  # just confirmed in-scope above
+    crumbs.append(CrumbOut(label=branch.region.value, scope=f"region:{branch.region.value}"))
+    crumbs.append(CrumbOut(label=branch.name, scope=f"branch:{branch.id}"))
+    crumbs.append(CrumbOut(label=equipment.label, scope=f"equipment:{equipment.id}"))
     return crumbs
