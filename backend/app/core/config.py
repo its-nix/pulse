@@ -11,6 +11,17 @@ class Settings(BaseSettings):
     env: str = "dev"
     sim_seed: int = 20260709
     simulator_enabled: bool = True
+    # Startup demo auto-populate (`app.demo.autopopulate.autopopulate_demo`):
+    # a fresh fleet is healthy at rest, so every dashboard/feed renders empty
+    # until a presenter manually triggers storylines. When True (the default),
+    # a real deploy boot spreads ~10-15 demo scenarios across distinct
+    # branches — including deliberate cross-branch trend clusters so the
+    # AI-insights screen has cards — so the dashboards show live content by
+    # default. Gated in `app.main.lifespan` behind `should_start_scheduler()`
+    # as well, so it only fires on a real (non-test) boot; set False to boot
+    # into a genuinely empty fleet. Idempotent: a restart on an
+    # already-populated DB is a no-op (see the function's guard).
+    demo_autopopulate: bool = True
     tick_seconds: int = 60
     live_tick_seconds: float = 2.0
     # Plan 7 headline fix (`.superpowers/sdd/plan-7-final-review.md`): at a

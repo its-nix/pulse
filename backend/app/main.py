@@ -33,6 +33,7 @@ from app.api.workplan import router as workplan_router
 from app.core.config import settings
 from app.core.db import SessionLocal
 from app.demo import service as demo_service
+from app.demo.autopopulate import autopopulate_demo
 from app.engine.alerts import sync_alerts
 from app.engine.forecast import run_forecast
 from app.engine.rules import close_stale_info_findings, evaluate_tick
@@ -431,6 +432,24 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         logger.exception(
             "threshold auto-seed check failed (DB not migrated yet?); continuing startup"
         )
+
+    # Auto-populate demo scenarios so the dashboards show live content by
+    # default (a fleet is healthy at rest -> empty feeds). Gated behind
+    # `should_start_scheduler()` (simulator enabled AND not a test run) so the
+    # pytest suite / CI never auto-populate, and `settings.demo_autopopulate`
+    # (checked inside `autopopulate_demo`) so a real deploy can opt out.
+    # Idempotent — a restart on an already-populated DB is a no-op. Runs after
+    # the threshold seed above (its findings need thresholds) and before the
+    # scheduler starts. Wrapped in try/except like the seed above: a
+    # populate failure must log and let startup continue, never crash boot.
+    if should_start_scheduler():
+        try:
+            async with SessionLocal() as populate_db:
+                populated = await autopopulate_demo(populate_db)
+            if populated:
+                logger.info("demo autopopulate: triggered %d startup scenarios", populated)
+        except Exception:
+            logger.exception("demo autopopulate failed; continuing startup")
 
     scheduler: AsyncIOScheduler | None = None
     # Re-read env at lifespan time: `settings.env` may have been frozen before
