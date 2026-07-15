@@ -78,6 +78,16 @@ test("aggregate mode: shows an optional count suffix when non-null", () => {
   expect(screen.getByText("50 סניפים")).toBeInTheDocument();
 });
 
+test("a branch/system tile's count renders as an open-issue suffix, not סניפים", () => {
+  const rail = makeRail({
+    children: [{ label: "מיזוג אוויר", score: 71, band: "orange", target_scope: "branch:5", count: 3 }],
+  });
+  render(<ScopeRail rail={rail} scopeLevel="branch" branchId={5} onDrill={vi.fn()} />);
+
+  expect(screen.getByText("3 פתוחות")).toBeInTheDocument();
+  expect(screen.queryByText("3 סניפים")).not.toBeInTheDocument();
+});
+
 test("child tile score pill uses the band color class", () => {
   const rail = makeRail({
     children: [{ label: "מיזוג אוויר", score: 71, band: "orange", target_scope: "equipment:1", count: null }],

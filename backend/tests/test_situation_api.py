@@ -136,7 +136,7 @@ async def test_national_manager_scope_national_full_envelope(client, db):
     assert resp.status_code == 200
     body = resp.json()
 
-    assert set(body.keys()) == {"scope", "breadcrumb", "verdict", "feed", "rail"}
+    assert set(body.keys()) == {"scope", "breadcrumb", "verdict", "feed", "rail", "snapshot"}
     assert body["scope"] == {"level": "national", "id": "national"}
     assert body["breadcrumb"] == [{"label": "תמונת מצב ארצית", "scope": "national"}]
     assert body["verdict"]["title"] == "הצי הארצי"

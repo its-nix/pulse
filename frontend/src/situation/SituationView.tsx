@@ -5,6 +5,7 @@ import type { ActionRef, EvidenceRef, SituationOut, WorkOrderOut } from "../api/
 import { useAuth } from "../auth/AuthContext";
 import Breadcrumb from "./Breadcrumb";
 import EvidenceDrawer from "./EvidenceDrawer";
+import FleetSnapshot from "./FleetSnapshot";
 import IssueFeed from "./IssueFeed";
 import ScopeRail from "./ScopeRail";
 import { defaultScopeFor } from "./scope";
@@ -146,6 +147,8 @@ export default function SituationView() {
       {actionError && <p className="text-xs text-red-600">{actionError}</p>}
 
       <VerdictBanner verdict={data.verdict} />
+
+      {data.snapshot && <FleetSnapshot snapshot={data.snapshot} />}
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-[2fr_1fr]">
         <IssueFeed items={data.feed} onDrill={goToScope} onAction={handleAction} onEvidence={setEvidence} />

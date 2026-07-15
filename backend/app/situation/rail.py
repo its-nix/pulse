@@ -44,6 +44,14 @@ _CHILDREN_TITLE_REGION = "פירוק לפי אזור"
 _CHILDREN_TITLE_MYWORK = "העבודות שלי"
 
 
+def _open_issue_count(open_critical: int, open_warning: int) -> int | None:
+    """A tile's open-issue badge count: open criticals + warnings, or `None`
+    when zero so the frontend only badges tiles that actually carry an issue
+    (a "0 issues" badge on every healthy tile would be pure noise)."""
+    total = open_critical + open_warning
+    return total or None
+
+
 async def work_status(db: AsyncSession, branch_ids: list[int]) -> WorkStatusOut:
     """Fleet-wide (or any multi-branch) work-order status aggregate.
 
@@ -102,7 +110,10 @@ async def _branch_children(db: AsyncSession, branch_id: int) -> RailOut:
             score=bs.systems[system.value].score,
             band=bs.systems[system.value].band,
             target_scope=f"branch:{branch_id}",
-            count=None,
+            count=_open_issue_count(
+                bs.systems[system.value].open_critical,
+                bs.systems[system.value].open_warning,
+            ),
         )
         for system in BuildingSystem
     ]
@@ -123,7 +134,10 @@ async def _region_children(db: AsyncSession, branch_ids: list[int]) -> RailOut:
             score=scores[b.id].score,
             band=scores[b.id].band,
             target_scope=f"branch:{b.id}",
-            count=None,
+            count=_open_issue_count(
+                sum(s.open_critical for s in scores[b.id].systems.values()),
+                sum(s.open_warning for s in scores[b.id].systems.values()),
+            ),
         )
         for b in branches
     ]

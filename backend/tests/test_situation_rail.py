@@ -157,14 +157,16 @@ async def test_branch_rail_four_system_tiles_fixed_order_with_subscores(db):
         SYSTEM_LABEL_HE[BuildingSystem.ENVIRONMENT],
     ]
     assert all(c.target_scope == f"branch:{branch.id}" for c in rail.children)
-    assert all(c.count is None for c in rail.children)
-    # the hvac tile took the critical deduction (100 - 30 = 70), the rest are pristine
+    # the hvac tile took the critical deduction (100 - 30 = 70) and now carries
+    # an open-issue count badge; the pristine systems have no badge (count None)
     hvac_tile = rail.children[0]
     assert hvac_tile.score == 70.0
     assert hvac_tile.band == "orange"
+    assert hvac_tile.count == 1
     for tile in rail.children[1:]:
         assert tile.score == 100.0
         assert tile.band == "green"
+        assert tile.count is None
 
 
 @pytest.mark.asyncio
@@ -235,6 +237,26 @@ async def test_region_rail_only_in_scope_branches(db):
     assert target_scopes == {f"branch:{north1.id}", f"branch:{north2.id}"}
     assert all(c.count is None for c in rail.children)
     assert rail.work.mode == "aggregate"
+
+
+@pytest.mark.asyncio
+async def test_region_rail_branch_tiles_carry_open_issue_counts(db):
+    north1 = await make_branch(db, Region.NORTH)
+    north2 = await make_branch(db, Region.NORTH)
+    eq = await make_equipment(db, north1, BuildingSystem.HVAC)
+    point = await make_point(db, eq)
+    await make_finding(db, point, FindingSeverity.CRITICAL)
+    await make_finding(db, point, FindingSeverity.WARNING)
+    user = await make_user(db, Role.NATIONAL_MANAGER)
+    await db.commit()
+
+    scope = Scope(level=ScopeLevel.REGION, region="צפון")
+    rail = await build_rail(db, scope, [north1.id, north2.id], user)
+
+    by_label = {c.label: c for c in rail.children}
+    # north1 has 1 critical + 1 warning open => badge count 2; north2 is clean => None
+    assert by_label[north1.name].count == 2
+    assert by_label[north2.name].count is None
 
 
 # --- build_rail: national scope ------------------------------------------------

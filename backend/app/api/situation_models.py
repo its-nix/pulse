@@ -105,9 +105,59 @@ class RailOut(BaseModel):
     work: WorkStatusOut
 
 
+class BandDistributionOut(BaseModel):
+    """How many in-scope branches sit in each health band (fleet snapshot)."""
+
+    green: int = 0
+    orange: int = 0
+    red: int = 0
+
+
+class BreakdownRowOut(BaseModel):
+    """One row of the snapshot's structural breakdown — a region (national
+    scope) or a building system (region scope). `count` is that row's branch
+    count (national) or open-issue count (region)."""
+
+    label: str
+    score: float
+    band: str
+    count: int
+
+
+class ActivityItemOut(BaseModel):
+    """One recently-opened alert in the snapshot's activity list, already
+    scoped to `branch_ids`. `kind` is a Hebrew severity label."""
+
+    title: str
+    branch_name: str
+    when_label: str
+    kind: str
+
+
+class CoverageOut(BaseModel):
+    branches: int = 0
+    monitoring_points: int = 0
+    gateways_online: int = 0
+
+
+class SnapshotOut(BaseModel):
+    """Aggregate-scope (national/region) fleet snapshot — the density win for
+    healthy states where the action feed is empty. Every field is computed
+    ONLY over the endpoint-resolved `branch_ids` (region-scoped), never the
+    whole fleet. `None` at leaf/mywork scopes."""
+
+    band_distribution: BandDistributionOut
+    breakdown_title: str
+    breakdown: list[BreakdownRowOut] = []
+    recent_activity: list[ActivityItemOut] = []
+    coverage: CoverageOut
+
+
 class SituationOut(BaseModel):
     scope: ScopeOut
     breadcrumb: list[CrumbOut]
     verdict: VerdictOut
     feed: list[FeedItemOut]
     rail: RailOut
+    # Aggregate scopes (national/region) only; `None` for leaf/mywork.
+    snapshot: SnapshotOut | None = None

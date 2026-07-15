@@ -32,7 +32,15 @@ export default function VerdictBanner({ verdict }: { verdict: VerdictOut }) {
       <div className="min-w-0 flex-1">
         <h1 className="text-lg font-bold text-slate-900">{verdict.title}</h1>
         {verdict.trend_label !== null && (
-          <p className={`mt-0.5 text-sm font-semibold ${BAND_TEXT_CLASS[band]}`}>{verdict.trend_label}</p>
+          <p className={`mt-0.5 text-sm font-semibold ${BAND_TEXT_CLASS[band]}`}>
+            {verdict.trend_label}
+            {verdict.trend_delta !== null && (
+              <span className="mr-1 font-normal">
+                ({verdict.trend_delta > 0 ? "+" : ""}
+                {verdict.trend_delta} נק')
+              </span>
+            )}
+          </p>
         )}
         <p className="mt-1.5 max-w-2xl text-sm leading-relaxed text-slate-700">{verdict.sentence}</p>
       </div>

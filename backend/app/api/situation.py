@@ -29,6 +29,7 @@ from app.situation.feed_aggregate import build_aggregate_feed
 from app.situation.feed_leaf import build_leaf_feed
 from app.situation.rail import build_rail
 from app.situation.scope import Scope, build_breadcrumb, parse_scope, resolve_branch_ids
+from app.situation.snapshot import build_snapshot
 from app.situation.verdict import build_verdict
 
 router = APIRouter(prefix="/api")
@@ -66,8 +67,10 @@ async def get_situation(
 
     if s.level in _LEAF_LEVELS:
         feed = await build_leaf_feed(db, s, branch_ids, user)
+        snapshot = None
     else:
         feed = await build_aggregate_feed(db, s, branch_ids, user)
+        snapshot = await build_snapshot(db, s, branch_ids, user)
 
     return SituationOut(
         scope=ScopeOut(level=s.level.value, id=_resolved_scope_id(s)),
@@ -75,4 +78,5 @@ async def get_situation(
         verdict=await build_verdict(db, s, branch_ids, user),
         feed=feed,
         rail=await build_rail(db, s, branch_ids, user),
+        snapshot=snapshot,
     )

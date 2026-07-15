@@ -58,7 +58,11 @@ function ChildTileRow({ tile, onDrill }: { tile: ChildTileOut; onDrill: (targetS
     >
       <span className="text-slate-700">{tile.label}</span>
       <span className="flex items-center gap-2">
-        {tile.count != null && <span className="text-xs text-slate-400">{tile.count} סניפים</span>}
+        {tile.count != null && (
+          <span className="text-xs text-slate-400">
+            {tile.count} {tile.target_scope.startsWith("region:") ? "סניפים" : "פתוחות"}
+          </span>
+        )}
         {tile.score != null && (
           <span className={`font-bold ${BAND_TEXT_CLASS[tile.band as Band]}`}>{tile.score}</span>
         )}

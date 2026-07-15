@@ -105,7 +105,20 @@ function makeSituation(overrides: Partial<SituationOut> = {}): SituationOut {
       children: [{ label: "צפון", score: 94, band: "orange", target_scope: "region:צפון", count: 50 }],
       work: { open: 3, in_progress: 1, done: 5, mode: "aggregate" },
     },
+    snapshot: null,
     ...overrides,
+  };
+}
+
+function makeSnapshot(): SituationOut["snapshot"] {
+  return {
+    band_distribution: { green: 30, orange: 8, red: 4 },
+    breakdown_title: "פירוק לפי אזור",
+    breakdown: [{ label: "צפון", score: 94, band: "orange", count: 12 }],
+    recent_activity: [
+      { title: "עומס יתר במדחס", branch_name: "סניף חיפה", when_label: "לפני 2 שעות", kind: "קריטי" },
+    ],
+    coverage: { branches: 42, monitoring_points: 1380, gateways_online: 41 },
   };
 }
 
@@ -238,6 +251,35 @@ test("renders the real breadcrumb, verdict banner, feed and rail from fetched da
   expect(screen.getByText("כשל מיסב צפוי")).toBeInTheDocument(); // feed item title
   expect(screen.getByText("פירוק לפי אזור")).toBeInTheDocument(); // ScopeRail children_title
   expect(screen.getByText("צפון")).toBeInTheDocument(); // ScopeRail child tile
+});
+
+test("national fixture with a snapshot renders the FleetSnapshot section", async () => {
+  mockApi({ situation: makeSituation({ snapshot: makeSnapshot() }) });
+  renderPage(["/situation?scope=national"]);
+
+  await screen.findByText("הצי הארצי תקין.");
+  expect(screen.getByText("תמונת מצב")).toBeInTheDocument(); // FleetSnapshot heading
+  expect(screen.getByText("פעילות אחרונה")).toBeInTheDocument(); // activity section
+  expect(screen.getByText("עומס יתר במדחס")).toBeInTheDocument(); // activity item
+  expect(screen.getByText("1380")).toBeInTheDocument(); // coverage monitoring points
+});
+
+test("branch fixture with snapshot null does NOT render the FleetSnapshot section", async () => {
+  mockApi({
+    situation: makeSituation({
+      scope: { level: "branch", id: "branch:5" },
+      snapshot: null,
+      rail: {
+        children_title: "פירוק לפי מערכת",
+        children: [],
+        work: { open: 0, in_progress: 0, done: 0, mode: "branch" },
+      },
+    }),
+  });
+  renderPage(["/situation?scope=branch%3A5"]);
+
+  await screen.findByText("הצי הארצי תקין.");
+  expect(screen.queryByText("תמונת מצב")).not.toBeInTheDocument();
 });
 
 test("a scope feed item's drill link navigates via goToScope, updating ?scope= and refetching", async () => {

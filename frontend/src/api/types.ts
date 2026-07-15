@@ -688,6 +688,45 @@ export interface RailOut {
   work: WorkStatusOut;
 }
 
+/** GET /api/situation — how the in-scope branches split across health bands (fleet snapshot). */
+export interface BandDistributionOut {
+  green: number;
+  orange: number;
+  red: number;
+}
+
+/** GET /api/situation — one snapshot breakdown row (a region at national scope, a system at region scope). */
+export interface BreakdownRowOut {
+  label: string;
+  score: number;
+  band: string;
+  count: number;
+}
+
+/** GET /api/situation — one recently-opened alert in the snapshot's activity strip. */
+export interface ActivityItemOut {
+  title: string;
+  branch_name: string;
+  when_label: string;
+  kind: string;
+}
+
+/** GET /api/situation — snapshot coverage totals over the in-scope branches. */
+export interface CoverageOut {
+  branches: number;
+  monitoring_points: number;
+  gateways_online: number;
+}
+
+/** GET /api/situation — aggregate-scope (national/region) fleet snapshot; `null` at leaf scopes. */
+export interface SnapshotOut {
+  band_distribution: BandDistributionOut;
+  breakdown_title: string;
+  breakdown: BreakdownRowOut[];
+  recent_activity: ActivityItemOut[];
+  coverage: CoverageOut;
+}
+
 /** GET /api/situation — the full envelope for one resolved scope. */
 export interface SituationOut {
   scope: ScopeOut;
@@ -695,4 +734,6 @@ export interface SituationOut {
   verdict: VerdictOut;
   feed: FeedItemOut[];
   rail: RailOut;
+  // Aggregate scopes (national/region) only; `null`/absent at leaf scopes.
+  snapshot?: SnapshotOut | null;
 }

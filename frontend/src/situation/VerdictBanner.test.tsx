@@ -44,6 +44,26 @@ test("omits the trend line when trend_label is null", () => {
   expect(screen.queryByText("יציב ▴")).not.toBeInTheDocument();
 });
 
+test("renders the numeric trend_delta next to the label", () => {
+  render(<VerdictBanner verdict={makeVerdict({ trend_label: "יציב ▴", trend_delta: -12 })} />);
+
+  expect(screen.getByText("יציב ▴")).toBeInTheDocument();
+  expect(screen.getByText("(-12 נק')")).toBeInTheDocument();
+});
+
+test("positive trend_delta gets a leading + sign", () => {
+  render(<VerdictBanner verdict={makeVerdict({ trend_label: "עלה ▴", trend_delta: 7 })} />);
+
+  expect(screen.getByText("(+7 נק')")).toBeInTheDocument();
+});
+
+test("no numeric delta shown when trend_delta is null", () => {
+  render(<VerdictBanner verdict={makeVerdict({ trend_label: "יציב", trend_delta: null })} />);
+
+  expect(screen.getByText("יציב")).toBeInTheDocument();
+  expect(screen.queryByText(/נק'/)).not.toBeInTheDocument();
+});
+
 test("aggregate fixture: KPI values render with tone-driven color classes", () => {
   render(
     <VerdictBanner

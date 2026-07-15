@@ -407,7 +407,35 @@ async def _aggregate_meta(db: AsyncSession, branch_ids: list[int]) -> dict[str, 
     }
 
 
-# --- kpis (aggregate only) --------------------------------------------------------
+# --- kpis ------------------------------------------------------------------------
+
+
+async def _leaf_kpis(db: AsyncSession, branch_ids: list[int]) -> list[KpiOut]:
+    """Leaf (branch/equipment) KPI stat row, off the branch's OWN
+    `branch_scores` counts (scoped to `branch_ids` — a single branch): open
+    criticals (red), open warnings (orange), and how many of the 4 building
+    systems currently carry any open finding (neutral). Fills the otherwise-
+    thin branch banner without a new query shape.
+    """
+    if not branch_ids:
+        return []
+    bid = branch_ids[0]
+    scores = await branch_scores(db, [bid])
+    bs = scores.get(bid)
+    if bs is None:
+        return []
+    open_critical = sum(s.open_critical for s in bs.systems.values())
+    open_warning = sum(s.open_warning for s in bs.systems.values())
+    systems_affected = sum(
+        1
+        for s in bs.systems.values()
+        if s.open_critical or s.open_warning or s.open_trend
+    )
+    return [
+        KpiOut(label="קריטי פתוח", value=str(open_critical), tone="red"),
+        KpiOut(label="אזהרות", value=str(open_warning), tone="orange"),
+        KpiOut(label="מערכות מושפעות", value=str(systems_affected), tone="neutral"),
+    ]
 
 
 async def _kpis(db: AsyncSession, branch_ids: list[int], now: datetime) -> list[KpiOut]:
@@ -453,7 +481,7 @@ async def build_verdict(
     if scope.level in _LEAF_LEVELS:
         sentence = await _leaf_sentence(db, scope, branch_ids, title, now)
         meta = await _leaf_meta(db, branch_ids)
-        kpis: list[KpiOut] = []
+        kpis = await _leaf_kpis(db, branch_ids)
     else:
         sentence = await _aggregate_sentence(db, branch_ids, title)
         meta = await _aggregate_meta(db, branch_ids)

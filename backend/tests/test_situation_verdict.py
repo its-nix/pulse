@@ -135,7 +135,12 @@ async def test_branch_trend_finding_sentence_names_days_using_simulated_eta(db):
     assert "מדחס 2" in verdict.sentence
     assert "~9 ימים" in verdict.sentence
     assert "~20" not in verdict.sentence
-    assert verdict.kpis == []
+    # leaf kpis are now populated from the branch's own scores: no open alerts
+    # (this is a TREND finding), but one system is affected by the open trend.
+    assert [k.label for k in verdict.kpis] == ["קריטי פתוח", "אזהרות", "מערכות מושפעות"]
+    assert verdict.kpis[0].value == "0"
+    assert verdict.kpis[1].value == "0"
+    assert verdict.kpis[2].value == "1"
 
 
 # --- healthy national --------------------------------------------------------------
@@ -270,18 +275,45 @@ async def test_aggregate_kpis_have_tones_and_savings_entry(db):
 
 
 @pytest.mark.asyncio
-async def test_leaf_kpis_are_always_empty(db):
+async def test_leaf_kpis_populated_from_branch_scores(db):
     branch = await make_branch(db)
     eq = await make_equipment(db, branch)
     user = await make_user(db)
     await add_finding(db, eq, FindingSeverity.CRITICAL)
+    await add_finding(db, eq, FindingSeverity.CRITICAL)
+    await add_finding(db, eq, FindingSeverity.WARNING)
     await db.commit()
 
     verdict = await build_verdict(
         db, Scope(level=ScopeLevel.BRANCH, branch_id=branch.id), [branch.id], user
     )
 
-    assert verdict.kpis == []
+    assert [k.label for k in verdict.kpis] == ["קריטי פתוח", "אזהרות", "מערכות מושפעות"]
+    assert [k.tone for k in verdict.kpis] == ["red", "orange", "neutral"]
+    assert verdict.kpis[0].value == "2"
+    assert verdict.kpis[1].value == "1"
+    # a single affected system (HVAC) carries all the open findings
+    assert verdict.kpis[2].value == "1"
+
+
+@pytest.mark.asyncio
+async def test_leaf_kpis_scoped_to_branch_ids(db):
+    in_scope = await make_branch(db)
+    out_of_scope = await make_branch(db)
+    eq_in = await make_equipment(db, in_scope)
+    eq_out = await make_equipment(db, out_of_scope)
+    user = await make_user(db)
+    await add_finding(db, eq_in, FindingSeverity.CRITICAL)
+    for _ in range(5):
+        await add_finding(db, eq_out, FindingSeverity.CRITICAL)
+    await db.commit()
+
+    verdict = await build_verdict(
+        db, Scope(level=ScopeLevel.BRANCH, branch_id=in_scope.id), [in_scope.id], user
+    )
+
+    # only the in-scope branch's single critical is counted, never the other branch's five
+    assert verdict.kpis[0].value == "1"
 
 
 # --- national sentence: mixed-band fleet -----------------------------------------------
