@@ -17,7 +17,7 @@ class AuditLog(Base):
     ts: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), index=True
     )
-    actor: Mapped[str | None] = mapped_column(String(64), default=None, index=True)
+    actor: Mapped[str | None] = mapped_column(String(256), default=None, index=True)
     action: Mapped[str] = mapped_column(String(64), index=True)
     entity: Mapped[str | None] = mapped_column(String(128), default=None)
     details: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)

@@ -48,6 +48,18 @@ def upgrade() -> None:
     op.alter_column(
         "users", "username", existing_type=sa.String(64), type_=sa.String(256)
     )
+    # The same "email IS the username" provisioning path also stamps the email
+    # into `users.display_name` (was String(128), set `display_name=email`) and
+    # — via the `signup_completed` audit row's `actor=username` — into
+    # `audit_log.actor` (was String(64), previously the ≤64-char local-part).
+    # Widen both so a long allowlisted email can't `StringDataRightTruncation`
+    # 500 on `/signup/complete` or a Google login.
+    op.alter_column(
+        "users", "display_name", existing_type=sa.String(128), type_=sa.String(256)
+    )
+    op.alter_column(
+        "audit_log", "actor", existing_type=sa.String(64), type_=sa.String(256)
+    )
     backfill_email_usernames(op.get_bind())
 
 
