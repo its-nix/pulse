@@ -48,6 +48,11 @@ test("renders the verbatim title, subtitle and security badge", () => {
   ).toBeInTheDocument();
 });
 
+test("renders the alerts bell button in the top bar", () => {
+  renderHeader();
+  expect(screen.getByRole("button", { name: "התראות" })).toBeInTheDocument();
+});
+
 test("live clock renders HH:MM:SS and ticks every second", () => {
   vi.useFakeTimers();
   vi.setSystemTime(new Date("2026-07-08T10:00:00.500Z"));

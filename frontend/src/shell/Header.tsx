@@ -2,6 +2,7 @@ import { Link } from "react-router-dom";
 import auniteLogo from "../assets/aunite-logo.png";
 import { useAuth } from "../auth/AuthContext";
 import { NATIONAL_MANAGER_ROLE } from "../demo/roles";
+import AlertsBell from "./AlertsBell";
 import MobileMenu from "./MobileMenu";
 import TabNav from "./TabNav";
 import { clockFormatter, useClock } from "./useClock";
@@ -67,8 +68,13 @@ export default function Header({ alertsCount = 0 }: HeaderProps) {
           )}
         </div>
 
-        {/* Mobile-only hamburger (md:hidden) — sits at the row end (left in RTL). */}
-        <MobileMenu />
+        {/* Alerts bell (both breakpoints) + mobile-only hamburger, grouped at the row end
+            (left in RTL). On desktop only the bell shows here; on mobile the bell sits next to
+            the hamburger. The bell's badge reuses the same WS-driven `alertsCount`. */}
+        <div className="flex items-center gap-1">
+          <AlertsBell alertsCount={alertsCount} />
+          <MobileMenu />
+        </div>
       </div>
 
       <TabNav alertsCount={alertsCount} />

@@ -3,8 +3,6 @@ import { BrowserRouter, Navigate, Route, Routes, useLocation, useSearchParams } 
 import { AuthProvider, useAuth } from "./auth/AuthContext";
 import LoginPage from "./auth/LoginPage";
 import { NotificationsProvider, useNotifications } from "./notifications/NotificationsContext";
-import PushSubscribeBanner from "./notifications/PushSubscribeBanner";
-import ToastHost from "./notifications/ToastHost";
 import BottomNav from "./shell/BottomNav";
 import Header from "./shell/Header";
 
@@ -50,8 +48,9 @@ function ShellContent() {
   return (
     <div className="min-h-screen bg-white text-slate-900">
       <Header alertsCount={badgeCount} />
-      <ToastHost />
-      <PushSubscribeBanner />
+      {/* Client request: alerts now surface as a LIST behind the Header's bell icon, not as
+          in-app toast popups or a browser-push opt-in banner — both removed. The live
+          `badgeCount` (WebSocket-driven) still feeds the bell's count badge. */}
       {/* Responsive clearance for the fixed header, which is TALLER on desktop (title/badge/clock
           row + tab row → pt-28) than on mobile (brand + hamburger only → pt-16). Mobile also needs
           pb-24 so content clears the fixed BottomNav; desktop has no bottom bar (pb-8). */}
