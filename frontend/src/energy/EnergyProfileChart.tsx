@@ -55,7 +55,13 @@ export default function EnergyProfileChart({
 
       {profile ? (
         <>
-          <EChart option={buildEnergyProfileOption(profile.profile, profile.off_hours_excess_kw)} />
+          <EChart
+            option={buildEnergyProfileOption(
+              profile.profile,
+              profile.off_hours_excess_kw,
+              profile.baseline,
+            )}
+          />
           {profile.explanation !== null && (
             <p className="mt-2 text-sm text-red-700">{profile.explanation}</p>
           )}

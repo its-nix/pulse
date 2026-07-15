@@ -445,12 +445,24 @@ export interface SlaGroup {
  * Energy screen (Plan 8 Task 5, PRD §8). Shapes mirror `backend/app/api/energy.py`'s Pydantic
  * models verbatim — see `task-3-report.md`'s "Response shapes for Task 5" section.
  */
+/** One branch behind `EnergyOverview.waste_branch_count` (`backend/app/api/energy.py`'s
+ * `WasteBranchOut`) — the drillable identity of a flagged off-hours waster. */
+export interface WasteBranch {
+  branch_id: number;
+  branch_name: string;
+  region: string;
+  excess_kwh: number;
+}
+
 export interface EnergyOverview {
   today_kwh: number;
   vs_yesterday_pct: number;
   ytd_savings_ils: number;
   pct_vs_baseline: number;
   waste_branch_count: number;
+  /** Resolved names/regions behind `waste_branch_count`, worst-excess-first. Empty on a healthy
+   * fleet. `waste_branch_count === waste_branches.length` always. */
+  waste_branches: WasteBranch[];
   correction_potential_ils_year: number;
 }
 
@@ -463,10 +475,13 @@ export interface EnergyProfileHour {
  * `GET /api/branches/{id}/energy?day=`. NOTE per task-3-report.md: `off_hours_excess_kw` is
  * actually a kWh quantity (accumulated excess over the day's off-hours window, not an
  * instantaneous rate) — the field name matches the backend's literal spelling verbatim.
+ * `baseline` is the expected healthy-state per-hour curve (deterministic from the branch's
+ * nominals, NOT from readings) overlaid on the actual profile.
  */
 export interface EnergyProfile {
   day: string;
   profile: EnergyProfileHour[];
+  baseline: EnergyProfileHour[];
   off_hours_excess_kw: number;
   explanation: string | null;
 }

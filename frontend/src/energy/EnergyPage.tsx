@@ -10,6 +10,7 @@ import type {
 import ComparisonChart from "./ComparisonChart";
 import EnergyKpiRow from "./EnergyKpiRow";
 import EnergyProfileChart from "./EnergyProfileChart";
+import WasteBranchList from "./WasteBranchList";
 
 const REFRESH_MS = 60_000;
 
@@ -101,6 +102,8 @@ export default function EnergyPage() {
       </Link>
 
       <EnergyKpiRow overview={overview} />
+
+      <WasteBranchList branches={overview.waste_branches} />
 
       <EnergyProfileChart
         branches={branches}

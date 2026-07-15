@@ -52,7 +52,11 @@ function makeOverview(overrides: Partial<EnergyOverview> = {}): EnergyOverview {
     vs_yesterday_pct: -3.2,
     ytd_savings_ils: 48000,
     pct_vs_baseline: 6.7,
-    waste_branch_count: 4,
+    waste_branch_count: 2,
+    waste_branches: [
+      { branch_id: 7, branch_name: "סניף רעננה", region: "מרכז", excess_kwh: 42.5 },
+      { branch_id: 9, branch_name: "סניף אשדוד", region: "שפלה ודרום", excess_kwh: 18.0 },
+    ],
     correction_potential_ils_year: 15800,
     ...overrides,
   };
@@ -68,6 +72,7 @@ function makeProfile(overrides: Partial<EnergyProfile> = {}): EnergyProfile {
   return {
     day: "2026-07-10",
     profile: Array.from({ length: 24 }, (_, h) => ({ hour: h, kw: 30 + h })),
+    baseline: Array.from({ length: 24 }, (_, h) => ({ hour: h, kw: 28 + h })),
     off_hours_excess_kw: 0,
     explanation: null,
     ...overrides,
@@ -114,6 +119,41 @@ test("renders KPI tiles from the overview response", async () => {
   expect(screen.getByText("1,235 kWh")).toBeInTheDocument();
   expect(screen.getByText("₪48,000")).toBeInTheDocument();
   expect(screen.getByText("₪15,800/שנה")).toBeInTheDocument();
+});
+
+test("waste-branch drill-down list renders each flagged branch (name + region) from the overview", async () => {
+  const branches = [branch(1, "סניף חיפה")];
+  apiFetchMock.mockImplementation((url: string) => {
+    if (url === "/api/branches") return Promise.resolve(branches);
+    if (url === "/api/energy/overview") return Promise.resolve(makeOverview());
+    if (url === "/api/energy/comparison") return Promise.resolve(makeComparison());
+    if (url.startsWith("/api/branches/1/energy")) return Promise.resolve(makeProfile());
+    throw new Error(`unexpected url: ${url}`);
+  });
+
+  renderPage();
+  await flush();
+
+  expect(screen.getByText("סניפים בזבזניים")).toBeInTheDocument();
+  expect(screen.getByText("סניף רעננה")).toBeInTheDocument();
+  expect(screen.getByText("סניף אשדוד")).toBeInTheDocument();
+});
+
+test("waste-branch list is hidden when no branches are flagged", async () => {
+  const branches = [branch(1, "סניף חיפה")];
+  apiFetchMock.mockImplementation((url: string) => {
+    if (url === "/api/branches") return Promise.resolve(branches);
+    if (url === "/api/energy/overview")
+      return Promise.resolve(makeOverview({ waste_branch_count: 0, waste_branches: [] }));
+    if (url === "/api/energy/comparison") return Promise.resolve(makeComparison());
+    if (url.startsWith("/api/branches/1/energy")) return Promise.resolve(makeProfile());
+    throw new Error(`unexpected url: ${url}`);
+  });
+
+  renderPage();
+  await flush();
+
+  expect(screen.queryByText("סניפים בזבזניים")).not.toBeInTheDocument();
 });
 
 test("explanation text is shown only when non-null (off-hours excess > 0)", async () => {
@@ -213,6 +253,7 @@ test("empty/zero data renders zeros without crashing", async () => {
           ytd_savings_ils: 0,
           pct_vs_baseline: 0,
           waste_branch_count: 0,
+          waste_branches: [],
           correction_potential_ils_year: 0,
         }),
       );

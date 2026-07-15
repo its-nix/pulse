@@ -134,6 +134,7 @@ async def test_overview_empty_readings_returns_zeros_not_500(client, db):
     assert body["today_kwh"] == 0.0
     assert body["vs_yesterday_pct"] == 0.0
     assert body["waste_branch_count"] == 0
+    assert body["waste_branches"] == []
     assert body["ytd_savings_ils"] >= 0
     assert body["correction_potential_ils_year"] >= 0
 
@@ -246,7 +247,60 @@ async def test_overview_zero_waste_branches_gives_zero_correction_potential(clie
     assert resp.status_code == 200
     body = resp.json()
     assert body["waste_branch_count"] == 0
+    assert body["waste_branches"] == []
     assert body["correction_potential_ils_year"] == 0
+
+
+@pytest.mark.asyncio
+async def test_overview_waste_branches_resolve_names_and_match_count(client, db):
+    """`waste_branches` is the drillable identity behind `waste_branch_count`:
+    one entry per flagged branch, names resolved, region-consistent, ordered
+    worst-excess-first, and `len(waste_branches) == waste_branch_count`."""
+    await persist_fleet(db, seed=1)
+    branch = await _branch_row(db, region="מרכז")
+
+    now_il = datetime.now(UTC).astimezone(IL_TZ)
+    day = (now_il - timedelta(days=1)).date()
+    # 3x the off-hours baseline -> 200% excess, well over the 20% waste margin.
+    await _seed_near_margin_off_hours(db, branch.id, day, factor=3.0)
+
+    await login_as(client, db, Role.NATIONAL_MANAGER)
+    resp = await client.get("/api/energy/overview")
+    assert resp.status_code == 200
+    body = resp.json()
+
+    assert body["waste_branch_count"] >= 1
+    assert len(body["waste_branches"]) == body["waste_branch_count"]
+
+    flagged = {w["branch_id"]: w for w in body["waste_branches"]}
+    assert branch.id in flagged
+    assert flagged[branch.id]["branch_name"] == branch.name
+    assert flagged[branch.id]["region"] == "מרכז"
+    assert flagged[branch.id]["excess_kwh"] > 0
+
+    # Ordered by descending off-hours excess (worst offenders lead the list).
+    excesses = [w["excess_kwh"] for w in body["waste_branches"]]
+    assert excesses == sorted(excesses, reverse=True)
+
+
+@pytest.mark.asyncio
+async def test_overview_waste_branches_region_scoped(client, db):
+    """A regional manager's `waste_branches` never leaks a branch outside
+    their region — the flagged set stays inside the scoped fleet."""
+    await persist_fleet(db, seed=1)
+    center_branch = await _branch_row(db, region="מרכז")
+
+    now_il = datetime.now(UTC).astimezone(IL_TZ)
+    day = (now_il - timedelta(days=1)).date()
+    await _seed_near_margin_off_hours(db, center_branch.id, day, factor=3.0)
+
+    # A different region's manager must NOT see the מרכז branch's waste.
+    await login_as(client, db, Role.REGIONAL_MANAGER, region="צפון", username="dana")
+    resp = await client.get("/api/energy/overview")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert all(w["region"] == "צפון" for w in body["waste_branches"])
+    assert center_branch.id not in {w["branch_id"] for w in body["waste_branches"]}
 
 
 # --- branch profile -------------------------------------------------------
@@ -281,6 +335,13 @@ async def test_branch_profile_shape_and_off_hours_explanation(client, db):
     assert [p["hour"] for p in body["profile"]] == list(range(24))
     for p in body["profile"]:
         assert p["kw"] == pytest.approx(250.0, abs=0.1)
+
+    # Baseline overlay: 24 expected-kW points, deterministic from the branch's
+    # own nominals (positive, NOT the flat 250 actual), hours 0..23.
+    assert len(body["baseline"]) == 24
+    assert [p["hour"] for p in body["baseline"]] == list(range(24))
+    assert all(p["kw"] > 0 for p in body["baseline"])
+    assert any(p["kw"] != 250.0 for p in body["baseline"])
 
     assert body["off_hours_excess_kw"] > 0
     assert body["explanation"] is not None

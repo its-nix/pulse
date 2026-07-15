@@ -10,6 +10,7 @@ function overview(overrides: Partial<EnergyOverview> = {}): EnergyOverview {
     ytd_savings_ils: 48000,
     pct_vs_baseline: 6.7,
     waste_branch_count: 4,
+    waste_branches: [],
     correction_potential_ils_year: 15800,
     ...overrides,
   };

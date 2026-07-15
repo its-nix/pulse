@@ -30,6 +30,7 @@ from app.energy.model import (
     ENERGY_TARIFF_ILS_PER_KWH,
     IL_TZ,
     OUTLIER_STD_MULTIPLIER,
+    baseline_kwh,
     baseline_kwh_bulk,
     branch_nominals_bulk,
     consumption_kwh_by_branch,
@@ -71,12 +72,29 @@ async def _scoped_branch_ids(db: AsyncSession, user: User) -> list[int]:
     return list((await db.execute(stmt)).scalars().all())
 
 
+class WasteBranchOut(BaseModel):
+    """One branch flagged for off-hours waste on the most recently completed
+    Israel calendar day — the resolved identity behind `waste_branch_count`,
+    so the KPI is drillable into WHICH branches are wasting, not just how
+    many. `excess_kwh` is that day's off-hours excess (the same quantity that
+    feeds `correction_potential_ils_year`)."""
+
+    branch_id: int
+    branch_name: str
+    region: str
+    excess_kwh: float
+
+
 class EnergyOverviewOut(BaseModel):
     today_kwh: float
     vs_yesterday_pct: float
     ytd_savings_ils: int
     pct_vs_baseline: float
     waste_branch_count: int
+    # The resolved branches behind `waste_branch_count` (kept alongside it for
+    # back-compat), ordered by descending off-hours excess so the worst
+    # offenders lead the on-screen list.
+    waste_branches: list[WasteBranchOut]
     correction_potential_ils_year: int
 
 
@@ -88,6 +106,12 @@ class HourlyKwOut(BaseModel):
 class BranchEnergyOut(BaseModel):
     day: date
     profile: list[HourlyKwOut]
+    # Expected healthy-state draw per Israel-local hour, computed straight
+    # from the branch's own seeded nominals + the catalog's deterministic
+    # daily/weekly shape (NOT from readings) — see `app.energy.model`'s
+    # baseline docstring. Overlaid on the chart so actual-vs-expected (and
+    # thus the off-hours excess) is visible against a real reference curve.
+    baseline: list[HourlyKwOut]
     # Despite the "_kw" suffix (kept to match the brief's literal field
     # name), this is a kWh quantity (an accumulated excess over the day's
     # off-hours window, not an instantaneous rate) — see
@@ -118,6 +142,7 @@ async def get_energy_overview(
             ytd_savings_ils=0,
             pct_vs_baseline=0.0,
             waste_branch_count=0,
+            waste_branches=[],
             correction_potential_ils_year=0,
         )
 
@@ -213,12 +238,36 @@ async def get_energy_overview(
         * ENERGY_TARIFF_ILS_PER_KWH
     )
 
+    # Resolve the flagged ids to names/regions so the count is drillable. One
+    # extra query for just the waste set (usually a handful of branches, and
+    # empty on a healthy fleet — skipped entirely then), never per-branch.
+    waste_branches: list[WasteBranchOut] = []
+    if waste_ids:
+        name_region = {
+            b.id: (b.name, b.region.value)
+            for b in (
+                await db.execute(select(Branch).where(Branch.id.in_(waste_ids)))
+            ).scalars().all()
+        }
+        # Worst offenders first (same excess figure driving the ₪ potential).
+        for bid in sorted(waste_ids, key=lambda b: recent_excess.get(b, 0.0), reverse=True):
+            name, region = name_region.get(bid, ("", ""))
+            waste_branches.append(
+                WasteBranchOut(
+                    branch_id=bid,
+                    branch_name=name,
+                    region=region,
+                    excess_kwh=round(recent_excess.get(bid, 0.0), 2),
+                )
+            )
+
     return EnergyOverviewOut(
         today_kwh=round(today_kwh, 2),
         vs_yesterday_pct=vs_yesterday_pct,
         ytd_savings_ils=ytd_savings_ils,
         pct_vs_baseline=pct_vs_baseline,
         waste_branch_count=waste_branch_count,
+        waste_branches=waste_branches,
         correction_potential_ils_year=correction_potential_ils_year,
     )
 
@@ -237,6 +286,25 @@ async def get_branch_energy(
     by_hour = await hourly_profile_kw(db, branch_id, target_day)
     profile = [HourlyKwOut(hour=h, kw=round(by_hour.get(h, 0.0), 2)) for h in range(24)]
 
+    # Expected healthy-state curve for the same day, from the branch's own
+    # seeded nominals + the deterministic signal shape. `baseline_kwh` over a
+    # 1h-wide window is numerically the expected avg kW for that hour (kWh/1h
+    # = kW), the same unit `hourly_profile_kw` returns — so the two series are
+    # directly overlayable. Missing nominals degrade to a flat 0 baseline
+    # (still 24 points) rather than dropping the overlay.
+    nominals = await branch_nominals_bulk(db, [branch_id])
+    nominal_e, nominal_l = nominals.get(branch_id, (0.0, 0.0))
+    window_start, window_end = day_bounds_utc(target_day)
+    baseline_by_hour: dict[int, float] = {}
+    hour_start = window_start
+    while hour_start < window_end:
+        il_hour = hour_start.astimezone(IL_TZ).hour
+        baseline_by_hour[il_hour] = baseline_kwh(
+            nominal_e, nominal_l, hour_start, hour_start + timedelta(hours=1)
+        )
+        hour_start += timedelta(hours=1)
+    baseline = [HourlyKwOut(hour=h, kw=round(baseline_by_hour.get(h, 0.0), 2)) for h in range(24)]
+
     excess = await off_hours_excess(db, branch_id, target_day)
     explanation = (
         f"צריכה עודפת של {excess:.1f} kWh מחוץ לשעות הפעילות" if excess > 0 else None
@@ -245,6 +313,7 @@ async def get_branch_energy(
     return BranchEnergyOut(
         day=target_day,
         profile=profile,
+        baseline=baseline,
         off_hours_excess_kw=round(excess, 2),
         explanation=explanation,
     )
