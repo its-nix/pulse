@@ -1121,3 +1121,142 @@ async def test_work_plan_shows_savings_ils_for_done_ai_order(client, db):
     body = (await client.get(f"/api/branches/{branch.id}/work-plan?day={day_param}")).json()
     order = next(o for g in body["groups"] for o in g["orders"] if o["id"] == wo_id)
     assert order["savings_ils"] == order_savings(AlertSeverity.WARNING)
+
+
+# --- GET /api/work-orders (cross-branch manager list) --------------------------
+
+
+@pytest.mark.asyncio
+async def test_list_work_orders_national_sees_all_branches(client, db):
+    center = await make_branch(db, Region.CENTER)
+    north = await make_branch(db, Region.NORTH)
+    a_center = await make_assignee(
+        db, "קבלן מרכז", disciplines=[Discipline.HVAC], regions=[Region.CENTER]
+    )
+    a_north = await make_assignee(
+        db, "קבלן צפון", disciplines=[Discipline.HVAC], regions=[Region.NORTH]
+    )
+    await make_work_order(db, center, a_center, day=today_il())
+    await make_work_order(db, north, a_north, day=today_il())
+    await db.commit()
+
+    await login_as(client, db, Role.NATIONAL_MANAGER, username="national")
+    resp = await client.get("/api/work-orders")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["total"] == 2
+    assert len(body["items"]) == 2
+    branch_names = {item["branch_name"] for item in body["items"]}
+    assert branch_names == {center.name, north.name}
+    item = body["items"][0]
+    # carries the extra list fields
+    assert "discipline_label" in item
+    assert item["discipline_label"] == "מיזוג אוויר"
+    assert item["can_update"] is True
+
+
+@pytest.mark.asyncio
+async def test_list_work_orders_regional_scoped_anti_leak(client, db):
+    center = await make_branch(db, Region.CENTER)
+    north = await make_branch(db, Region.NORTH)
+    a_center = await make_assignee(
+        db, "קבלן מרכז", disciplines=[Discipline.HVAC], regions=[Region.CENTER]
+    )
+    a_north = await make_assignee(
+        db, "קבלן צפון", disciplines=[Discipline.HVAC], regions=[Region.NORTH]
+    )
+    mine = await make_work_order(db, center, a_center, day=today_il())
+    await make_work_order(db, north, a_north, day=today_il())
+    await db.commit()
+
+    await login_as(client, db, Role.REGIONAL_MANAGER, region="מרכז", username="regional")
+    resp = await client.get("/api/work-orders")
+    assert resp.status_code == 200
+    body = resp.json()
+    # only the center order is visible — the north order does not leak.
+    assert body["total"] == 1
+    assert [item["id"] for item in body["items"]] == [mine.id]
+    assert body["items"][0]["branch_name"] == center.name
+
+
+@pytest.mark.asyncio
+async def test_list_work_orders_filters(client, db):
+    center = await make_branch(db, Region.CENTER)
+    other = await make_branch(db, Region.CENTER)
+    a_hvac = await make_assignee(
+        db, "קבלן מיזוג", disciplines=[Discipline.HVAC], regions=[Region.CENTER]
+    )
+    a_elec = await make_assignee(
+        db, "קבלן חשמל", disciplines=[Discipline.ELECTRICAL], regions=[Region.CENTER]
+    )
+    planned_hvac = await make_work_order(
+        db, center, a_hvac, discipline=Discipline.HVAC,
+        status=WorkOrderStatus.PLANNED, day=today_il(),
+    )
+    await make_work_order(
+        db, center, a_elec, discipline=Discipline.ELECTRICAL,
+        status=WorkOrderStatus.IN_PROGRESS, day=today_il(),
+    )
+    await make_work_order(
+        db, other, a_hvac, discipline=Discipline.HVAC,
+        status=WorkOrderStatus.PLANNED, day=today_il(),
+    )
+    await db.commit()
+
+    await login_as(client, db, Role.NATIONAL_MANAGER, username="national")
+
+    by_status = (await client.get("/api/work-orders?status=planned")).json()
+    assert {i["status"] for i in by_status["items"]} == {"planned"}
+    assert by_status["total"] == 2
+
+    by_discipline = (await client.get("/api/work-orders?discipline=electrical")).json()
+    assert {i["discipline"] for i in by_discipline["items"]} == {"electrical"}
+    assert by_discipline["total"] == 1
+
+    by_branch = (await client.get(f"/api/work-orders?branch_id={center.id}")).json()
+    assert {i["branch_id"] for i in by_branch["items"]} == {center.id}
+    assert by_branch["total"] == 2
+
+    combined = (
+        await client.get(
+            f"/api/work-orders?branch_id={center.id}&status=planned&discipline=hvac"
+        )
+    ).json()
+    assert [i["id"] for i in combined["items"]] == [planned_hvac.id]
+
+
+@pytest.mark.asyncio
+async def test_list_work_orders_forbidden_for_technician_and_executive(client, db):
+    await db.commit()
+
+    await login_as(client, db, Role.TECHNICIAN, region="מרכז", username="tech")
+    assert (await client.get("/api/work-orders")).status_code == 403
+
+    await login_as(client, db, Role.EXECUTIVE, username="exec")
+    assert (await client.get("/api/work-orders")).status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_list_assignees_regional_scoped(client, db):
+    await make_assignee(
+        db, "קבלן מרכז", disciplines=[Discipline.HVAC], regions=[Region.CENTER]
+    )
+    await make_assignee(
+        db, "קבלן צפון", disciplines=[Discipline.HVAC], regions=[Region.NORTH]
+    )
+    await db.commit()
+
+    await login_as(client, db, Role.NATIONAL_MANAGER, username="national")
+    national = (await client.get("/api/assignees")).json()
+    assert {a["name"] for a in national} == {"קבלן מרכז", "קבלן צפון"}
+
+    await login_as(client, db, Role.REGIONAL_MANAGER, region="מרכז", username="regional")
+    regional = (await client.get("/api/assignees")).json()
+    assert {a["name"] for a in regional} == {"קבלן מרכז"}
+
+
+@pytest.mark.asyncio
+async def test_list_assignees_forbidden_for_technician(client, db):
+    await db.commit()
+    await login_as(client, db, Role.TECHNICIAN, region="מרכז", username="tech")
+    assert (await client.get("/api/assignees")).status_code == 403

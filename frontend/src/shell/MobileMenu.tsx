@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { useAuth } from "../auth/AuthContext";
-import { NATIONAL_MANAGER_ROLE } from "../demo/roles";
+import { isManagerRole, NATIONAL_MANAGER_ROLE } from "../demo/roles";
 import { clockFormatter, useClock } from "./useClock";
 
 const SECURITY_BADGE_TEXT =
@@ -109,6 +109,15 @@ export default function MobileMenu() {
             >
               התנתקות
             </button>
+
+            {/* Manager-only (national OR regional) work-plan entry point (client request). */}
+            {isManagerRole(user?.role) && (
+              <div className="flex flex-col gap-2 border-t pt-3 text-sm text-slate-600">
+                <Link to="/work-plan" onClick={close} className="hover:text-slate-900">
+                  תכנית עבודה
+                </Link>
+              </div>
+            )}
 
             {/* National-manager-only entry points (spec §4.7 / Plan 11 Task 6). */}
             {user?.role === NATIONAL_MANAGER_ROLE && (

@@ -5,3 +5,14 @@
  * without pulling the (lazy-loaded) `DemoPage` component and its dependencies into the eager
  * app-shell bundle. */
 export const NATIONAL_MANAGER_ROLE = "national_manager";
+
+/** Regional manager — together with the national manager, the two "manager" roles that build the
+ * cross-branch work plan (`/work-plan`, `GET /api/work-orders`). Kept alongside the national
+ * constant so `Header.tsx`/`MobileMenu.tsx` can gate the "תכנית עבודה" link without importing the
+ * lazy-loaded `WorkPlanPage`. */
+export const REGIONAL_MANAGER_ROLE = "regional_manager";
+
+/** Whether a role is a work-plan manager (national or regional). */
+export function isManagerRole(role: string | undefined): boolean {
+  return role === NATIONAL_MANAGER_ROLE || role === REGIONAL_MANAGER_ROLE;
+}

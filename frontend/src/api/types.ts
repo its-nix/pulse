@@ -353,8 +353,12 @@ export interface WorkPlanOut {
 export interface WorkOrderOut {
   id: number;
   branch_id: number;
+  /** Only populated by the cross-branch list (`GET /api/work-orders`); `null` on single-order responses. */
+  branch_name: string | null;
   day: string;
   discipline: Discipline;
+  /** Hebrew label for `discipline` (server-computed from `DISCIPLINE_LABELS`). */
+  discipline_label: string;
   type: WorkOrderType;
   status: WorkOrderStatus;
   window_start: string;
@@ -365,10 +369,29 @@ export interface WorkOrderOut {
   supervisor: string | null;
   execution_notes: string | null;
   alert_id: number | null;
+  /** Linked-alert title (list responses / ai orders); `null` otherwise. */
+  alert_title: string | null;
+  /** Whether the caller may PATCH this order (managers: always true in the list). */
+  can_update: boolean;
   created_by: number;
   created_at: string;
   closed_at: string | null;
   savings_ils: number | null;
+}
+
+/** `GET /api/work-orders` (manager work-plan screen): region-scoped cross-branch list. */
+export interface WorkOrderListOut {
+  items: WorkOrderOut[];
+  total: number;
+}
+
+/** `GET /api/assignees` (manager work-plan screen): the create-form assignee pool. */
+export interface AssigneeOut {
+  id: number;
+  name: string;
+  kind: string;
+  disciplines: Discipline[];
+  regions: string[];
 }
 
 /**

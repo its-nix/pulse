@@ -1,7 +1,7 @@
 import { Link } from "react-router-dom";
 import auniteLogo from "../assets/aunite-logo.png";
 import { useAuth } from "../auth/AuthContext";
-import { NATIONAL_MANAGER_ROLE } from "../demo/roles";
+import { isManagerRole, NATIONAL_MANAGER_ROLE } from "../demo/roles";
 import AlertsBell from "./AlertsBell";
 import MobileMenu from "./MobileMenu";
 import TabNav from "./TabNav";
@@ -52,6 +52,14 @@ export default function Header({ alertsCount = 0 }: HeaderProps) {
           <button onClick={logout} className="text-blue-700">
             התנתקות
           </button>
+          {/* Client request: manager-only (national OR regional) entry point to the dedicated
+              cross-branch work-plan screen. Broader audience than the national-only links below,
+              so it carries its own manager-role check. */}
+          {isManagerRole(user?.role) && (
+            <Link to="/work-plan" className="text-xs text-slate-400 hover:text-slate-600">
+              תכנית עבודה
+            </Link>
+          )}
           {/* Plan 7 Task 5 (spec §4.7): subtle, national-manager-only entry point to `/demo` —
               deliberately not a TabNav tab. */}
           {user?.role === NATIONAL_MANAGER_ROLE && (

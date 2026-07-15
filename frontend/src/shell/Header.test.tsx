@@ -92,6 +92,31 @@ test("hides the demo panel link for every other role", async () => {
   expect(screen.queryByRole("link", { name: "פאנל הדגמה" })).not.toBeInTheDocument();
 });
 
+// Client request: the work-plan screen's header entry point is manager-only (national OR regional).
+test("shows the work-plan link for a national manager, pointing at /work-plan", async () => {
+  renderHeader();
+  const link = await screen.findByRole("link", { name: "תכנית עבודה" });
+  expect(link.getAttribute("href")).toBe("/work-plan");
+});
+
+test("shows the work-plan link for a regional manager too", async () => {
+  renderHeader(["/"], "regional_manager");
+  const link = await screen.findByRole("link", { name: "תכנית עבודה" });
+  expect(link.getAttribute("href")).toBe("/work-plan");
+});
+
+test("hides the work-plan link for a technician", async () => {
+  renderHeader(["/"], "technician");
+  await screen.findByText("אריק — מנהל אחזקה ארצי");
+  expect(screen.queryByRole("link", { name: "תכנית עבודה" })).not.toBeInTheDocument();
+});
+
+test("hides the work-plan link for an executive", async () => {
+  renderHeader(["/"], "executive");
+  await screen.findByText("אריק — מנהל אחזקה ארצי");
+  expect(screen.queryByRole("link", { name: "תכנית עבודה" })).not.toBeInTheDocument();
+});
+
 // Plan 11 Task 6: the allowlist admin screen's header entry point is national-manager-only too.
 test("shows the allowlist admin link for a national manager, pointing at /admin/allowlist", async () => {
   renderHeader();

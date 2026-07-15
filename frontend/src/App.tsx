@@ -13,6 +13,9 @@ const InsightsPage = lazy(() => import("./insights/InsightsPage"));
 const EnergyPage = lazy(() => import("./energy/EnergyPage"));
 const DemoPage = lazy(() => import("./demo/DemoPage"));
 const AllowlistPage = lazy(() => import("./admin/AllowlistPage"));
+// Manager-only cross-branch work-plan screen (client request) — reached via the Header's
+// "תכנית עבודה" link, deliberately not a TabNav tab (the 3-tab set stays intact).
+const WorkPlanPage = lazy(() => import("./workplan/WorkPlanPage"));
 // Plan 10 Task 7/12: the role-adaptive situation view replaces the three old core screens
 // (national overview, branch screen, alerts center) — see the redirects below.
 const SituationPage = lazy(() => import("./situation/SituationView"));
@@ -69,6 +72,9 @@ function ShellContent() {
             {/* Plan 7 Task 5: national-manager-only, deliberately NOT in TabNav (spec §4.7) —
                 reached via Header's small "פאנל הדגמה" link or direct navigation. */}
             <Route path="/demo" element={<DemoPage />} />
+            {/* Manager-only work-plan screen (client request), reached via Header's
+                "תכנית עבודה" link — the page itself gates non-manager roles. */}
+            <Route path="/work-plan" element={<WorkPlanPage />} />
             {/* Plan 11 Task 6: national-manager-only allowlist admin screen, reached via
                 Header's "ניהול הרשאות" link or direct navigation. */}
             <Route path="/admin/allowlist" element={<AllowlistPage />} />

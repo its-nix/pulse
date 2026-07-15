@@ -68,6 +68,10 @@ _WEEKDAY_HE = ["יום ב׳", "יום ג׳", "יום ד׳", "יום ה׳", "יו
 _SERVICE_CALL_ROLES = (Role.NATIONAL_MANAGER, Role.REGIONAL_MANAGER)
 _MANUAL_CREATE_ROLES = (Role.NATIONAL_MANAGER, Role.REGIONAL_MANAGER)
 _PATCH_ROLES = (Role.NATIONAL_MANAGER, Role.REGIONAL_MANAGER, Role.TECHNICIAN)
+# The cross-branch manager work-plan screen (list + assignee pool) is
+# manager-only: national sees the whole fleet, regional is region-scoped via
+# `region_filter` (an executive is view-only elsewhere and never builds the plan).
+_MANAGER_LIST_ROLES = (Role.NATIONAL_MANAGER, Role.REGIONAL_MANAGER)
 
 _VALID_TRANSITIONS: set[tuple[WorkOrderStatus, WorkOrderStatus]] = {
     (WorkOrderStatus.PLANNED, WorkOrderStatus.IN_PROGRESS),
@@ -81,8 +85,10 @@ _VALID_TRANSITIONS: set[tuple[WorkOrderStatus, WorkOrderStatus]] = {
 class WorkOrderOut(BaseModel):
     id: int
     branch_id: int
+    branch_name: str | None = None
     day: date
     discipline: str
+    discipline_label: str
     type: str
     status: str
     window_start: time
@@ -93,6 +99,8 @@ class WorkOrderOut(BaseModel):
     supervisor: str | None
     execution_notes: str | None
     alert_id: int | None
+    alert_title: str | None = None
+    can_update: bool = False
     created_by: int
     created_at: datetime
     closed_at: datetime | None
@@ -208,13 +216,21 @@ def _savings_for(work_order: WorkOrder, alert_severity: AlertSeverity | None) ->
 
 
 def _work_order_out(
-    work_order: WorkOrder, assignee_name: str, alert_severity: AlertSeverity | None = None
+    work_order: WorkOrder,
+    assignee_name: str,
+    alert_severity: AlertSeverity | None = None,
+    *,
+    branch_name: str | None = None,
+    alert_title: str | None = None,
+    can_update: bool = False,
 ) -> WorkOrderOut:
     return WorkOrderOut(
         id=work_order.id,
         branch_id=work_order.branch_id,
+        branch_name=branch_name,
         day=work_order.day,
         discipline=work_order.discipline.value,
+        discipline_label=DISCIPLINE_LABELS[work_order.discipline],
         type=work_order.type.value,
         status=work_order.status.value,
         window_start=work_order.window_start,
@@ -225,6 +241,8 @@ def _work_order_out(
         supervisor=work_order.supervisor,
         execution_notes=work_order.execution_notes,
         alert_id=work_order.alert_id,
+        alert_title=alert_title,
+        can_update=can_update,
         created_by=work_order.created_by,
         created_at=work_order.created_at,
         closed_at=work_order.closed_at,
@@ -516,6 +534,107 @@ async def create_work_order(
     await db.commit()
 
     return _work_order_out(work_order, assignee.name)
+
+
+# --- GET /api/work-orders (cross-branch manager list) -----------------------
+
+
+class WorkOrderListOut(BaseModel):
+    items: list[WorkOrderOut]
+    total: int
+
+
+class AssigneeOut(BaseModel):
+    id: int
+    name: str
+    kind: str
+    disciplines: list[str]
+    regions: list[str]
+
+
+@router.get(
+    "/work-orders",
+    response_model=WorkOrderListOut,
+    dependencies=[require_roles(*_MANAGER_LIST_ROLES)],
+)
+async def list_work_orders(
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    status: Annotated[WorkOrderStatus | None, Query()] = None,
+    branch_id: Annotated[int | None, Query()] = None,
+    discipline: Annotated[Discipline | None, Query()] = None,
+) -> WorkOrderListOut:
+    """Cross-branch work-order list for the manager work-plan screen.
+
+    Region-scoped via `region_filter`: a national manager sees the whole
+    fleet, a regional manager only their region (the join onto `Branch` is
+    what the `Branch.region` predicate filters on — anti-leak). Newest day
+    first, then soonest window. All three query filters are optional.
+    `can_update` is uniformly true here: every row a manager sees is theirs to
+    manage (`PATCH /api/work-orders/{id}` applies the same region scope).
+    """
+    stmt = (
+        select(WorkOrder, Assignee.name, Branch.name, Alert.title, Alert.severity)
+        .join(Assignee, WorkOrder.assignee_id == Assignee.id)
+        .join(Branch, WorkOrder.branch_id == Branch.id)
+        .outerjoin(Alert, WorkOrder.alert_id == Alert.id)
+        .order_by(WorkOrder.day.desc(), WorkOrder.window_start, WorkOrder.id)
+    )
+    scope = region_filter(user)
+    if scope is not None:
+        stmt = stmt.where(scope)
+    if status is not None:
+        stmt = stmt.where(WorkOrder.status == status)
+    if branch_id is not None:
+        stmt = stmt.where(WorkOrder.branch_id == branch_id)
+    if discipline is not None:
+        stmt = stmt.where(WorkOrder.discipline == discipline)
+
+    rows = (await db.execute(stmt)).all()
+    can_update = _can_update_for(user)
+    items = [
+        _work_order_out(
+            wo,
+            assignee_name,
+            alert_severity,
+            branch_name=branch_name,
+            alert_title=alert_title,
+            can_update=can_update,
+        )
+        for wo, assignee_name, branch_name, alert_title, alert_severity in rows
+    ]
+    return WorkOrderListOut(items=items, total=len(items))
+
+
+@router.get(
+    "/assignees",
+    response_model=list[AssigneeOut],
+    dependencies=[require_roles(*_MANAGER_LIST_ROLES)],
+)
+async def list_assignees(
+    user: CurrentUser,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> list[AssigneeOut]:
+    """Assignee pool for the create-work-order form's dropdown.
+
+    A regional manager only sees assignees covering their own region (the
+    create endpoint rejects an out-of-region assignee anyway — this keeps the
+    picker from offering choices that would 422). A national manager (region
+    `None`) sees the whole pool.
+    """
+    assignees = (await db.execute(select(Assignee).order_by(Assignee.id))).scalars().all()
+    if user.region is not None:
+        assignees = [a for a in assignees if user.region in a.regions]
+    return [
+        AssigneeOut(
+            id=a.id,
+            name=a.name,
+            kind=a.kind.value,
+            disciplines=a.disciplines,
+            regions=a.regions,
+        )
+        for a in assignees
+    ]
 
 
 # --- PATCH /api/work-orders/{work_order_id} ---------------------------------
