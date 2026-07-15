@@ -7,7 +7,7 @@ import type {
   EnergyOverview,
   EnergyProfile,
 } from "../api/types";
-import ComparisonChart from "./ComparisonChart";
+import ConsumptionByBranch from "./ConsumptionByBranch";
 import EnergyKpiRow from "./EnergyKpiRow";
 import EnergyProfileChart from "./EnergyProfileChart";
 import WasteBranchList from "./WasteBranchList";
@@ -114,7 +114,7 @@ export default function EnergyPage() {
         onDayChange={setDay}
       />
 
-      <ComparisonChart rows={comparison} />
+      <ConsumptionByBranch rows={comparison} />
 
       <footer className="flex items-center gap-2 text-xs text-slate-400">
         {lastUpdated && <span>עודכן לאחרונה {clockFormatter.format(lastUpdated)}</span>}

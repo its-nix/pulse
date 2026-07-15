@@ -1,25 +1,9 @@
 import { expect, test } from "vitest";
-import type { EnergyComparisonRow, EnergyProfileHour } from "../api/types";
-import {
-  buildComparisonOption,
-  buildEnergyProfileOption,
-  comparisonTooltipFormatter,
-} from "./energyOptions";
+import type { EnergyProfileHour } from "../api/types";
+import { buildEnergyProfileOption } from "./energyOptions";
 
 function profile(hours: number): EnergyProfileHour[] {
   return Array.from({ length: hours }, (_, h) => ({ hour: h, kw: 30 + h }));
-}
-
-function comparisonRow(overrides: Partial<EnergyComparisonRow> = {}): EnergyComparisonRow {
-  return {
-    branch_id: 1,
-    branch_name: "סניף חיפה",
-    region: "צפון",
-    size: "medium",
-    kwh_per_point: 3.2,
-    is_outlier: false,
-    ...overrides,
-  };
 }
 
 test("buildEnergyProfileOption: title is set verbatim", () => {
@@ -105,95 +89,4 @@ test("buildEnergyProfileOption: no baseline series (and no legend) when baseline
   const series = option.series as Record<string, any>[];
   expect(series).toHaveLength(1);
   expect(option.legend).toBeUndefined();
-});
-
-test("buildComparisonOption: title is set verbatim", () => {
-  const option = buildComparisonOption([comparisonRow()]);
-  const title = option.title as Record<string, any>;
-  expect(title.text).toBe("השוואת סניפים — צריכה מנורמלת");
-});
-
-test("buildComparisonOption: one bar per row, matching the category axis labels", () => {
-  const rows = [
-    comparisonRow({ branch_id: 1, branch_name: "סניף חיפה" }),
-    comparisonRow({ branch_id: 2, branch_name: "סניף תל אביב" }),
-  ];
-  const option = buildComparisonOption(rows);
-  const series = (option.series as Record<string, any>[])[0];
-  expect(series.type).toBe("bar");
-  expect(series.data).toHaveLength(2);
-  const yAxis = option.yAxis as Record<string, any>;
-  expect(yAxis.data).toEqual(["סניף חיפה", "סניף תל אביב"]);
-});
-
-test("buildComparisonOption: bar fill encodes the size band (light→dark blue for small→large)", () => {
-  const rows = [
-    comparisonRow({ branch_id: 1, size: "small" }),
-    comparisonRow({ branch_id: 2, size: "medium" }),
-    comparisonRow({ branch_id: 3, size: "large" }),
-  ];
-  const option = buildComparisonOption(rows);
-  const series = (option.series as Record<string, any>[])[0];
-  expect(series.data[0].itemStyle.color).toBe("#93c5fd");
-  expect(series.data[1].itemStyle.color).toBe("#3b82f6");
-  expect(series.data[2].itemStyle.color).toBe("#1e3a8a");
-});
-
-test("buildComparisonOption: outlier keeps a separate orange emphasis border, size fill intact", () => {
-  const rows = [
-    comparisonRow({ branch_id: 1, size: "large", is_outlier: true }),
-    comparisonRow({ branch_id: 2, size: "large", is_outlier: false }),
-  ];
-  const option = buildComparisonOption(rows);
-  const series = (option.series as Record<string, any>[])[0];
-  // Both large → same fill; the outlier is distinguished by the border, not by losing its size shade.
-  expect(series.data[0].itemStyle.color).toBe("#1e3a8a");
-  expect(series.data[1].itemStyle.color).toBe("#1e3a8a");
-  expect(series.data[0].itemStyle.borderColor).toBe("#ea580c");
-  expect(series.data[0].itemStyle.borderWidth).toBeGreaterThan(0);
-  expect(series.data[1].itemStyle.borderColor).toBe("transparent");
-  expect(series.data[1].itemStyle.borderWidth).toBe(0);
-});
-
-test("buildComparisonOption: per-item tooltip formatter shows branch · region · size · kwh/point", () => {
-  const option = buildComparisonOption([comparisonRow()]);
-  const tooltip = option.tooltip as Record<string, any>;
-  expect(tooltip.trigger).toBe("item");
-  const series = (option.series as Record<string, any>[])[0];
-  const text = tooltip.formatter({ data: series.data[0] });
-  expect(text).toContain("סניף חיפה");
-  expect(text).toContain("צפון");
-  expect(text).toContain("בינוני");
-  expect(text).toContain("3.2 kWh/נקודה");
-  expect(text).not.toContain("חריג");
-});
-
-test("comparisonTooltipFormatter: appends חריג only for outliers, maps size to Hebrew", () => {
-  expect(
-    comparisonTooltipFormatter({
-      branchName: "סניף א",
-      region: "צפון",
-      size: "large",
-      value: 5,
-      isOutlier: true,
-    }),
-  ).toBe("סניף א · צפון · גדול · 5 kWh/נקודה · חריג");
-});
-
-test("buildComparisonOption: preserves the given (API-sorted-desc) order rather than re-sorting", () => {
-  const rows = [
-    comparisonRow({ branch_id: 1, branch_name: "גבוה", kwh_per_point: 9 }),
-    comparisonRow({ branch_id: 2, branch_name: "נמוך", kwh_per_point: 1 }),
-  ];
-  const option = buildComparisonOption(rows);
-  const series = (option.series as Record<string, any>[])[0];
-  expect(series.data.map((d: any) => d.value)).toEqual([9, 1]);
-});
-
-test("buildComparisonOption: empty rows produce zero bars without throwing", () => {
-  const option = buildComparisonOption([]);
-  const series = (option.series as Record<string, any>[])[0];
-  expect(series.data).toHaveLength(0);
-  const yAxis = option.yAxis as Record<string, any>;
-  expect(yAxis.data).toEqual([]);
 });

@@ -38,10 +38,14 @@ test("zero vs_yesterday_pct renders a neutral dash", () => {
   expect(screen.getByText(/– 0% לעומת אתמול/)).toBeInTheDocument();
 });
 
-test("YTD savings render as ₪ he-IL with pct_vs_baseline below", () => {
+test("YTD savings render as a prominent ₪ hero labelled 'נחסך עד כה', with pct_vs_baseline", () => {
   render(<EnergyKpiRow overview={overview({ ytd_savings_ils: 48000, pct_vs_baseline: 6.7 })} />);
-  expect(screen.getByText("₪48,000")).toBeInTheDocument();
-  expect(screen.getByText("6.7% מהבסיס")).toBeInTheDocument();
+  expect(screen.getByText("נחסך עד כה")).toBeInTheDocument();
+  const hero = screen.getByText("₪48,000");
+  expect(hero).toBeInTheDocument();
+  // The saved figure is the headline number — rendered large.
+  expect(hero.className).toMatch(/text-4xl|text-5xl/);
+  expect(screen.getByText(/6.7% מהבסיס/)).toBeInTheDocument();
 });
 
 test("waste_branch_count is emphasized orange when > 0, neutral when 0", () => {

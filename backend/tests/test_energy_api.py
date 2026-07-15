@@ -4,7 +4,7 @@
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from app.energy import model
 from app.energy.model import IL_TZ, day_bounds_utc
@@ -184,6 +184,51 @@ async def test_overview_vs_yesterday_pct_ratio(client, db):
     body = resp.json()
     assert body["today_kwh"] > 0
     assert body["vs_yesterday_pct"] == pytest.approx(100.0, abs=0.5)
+
+
+@pytest.mark.asyncio
+async def test_overview_ytd_savings_clamped_to_readings_window(client, db):
+    """YTD savings must NOT credit a full deterministic baseline against
+    months of missing readings. When actual data only exists for a short
+    recent window (the backfill/retention horizon) and every branch reads
+    ABOVE its baseline there, savings is 0 — not an eight-figure artifact of
+    the empty Jan-1..window period. This is the fix for the "there's a zero /
+    a nonsense number in energy" report: baseline and actual are compared over
+    the SAME window (from the first real bucket), not mismatched ones."""
+    await persist_fleet(db, seed=1)
+    branch_ids = (await db.execute(select(Branch.id).order_by(Branch.id))).scalars().all()
+
+    # Seed a high, above-baseline draw at every hour of the last 3 days for
+    # EVERY branch (DB-side, fast), so the earliest bucket is only 3 days back.
+    now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
+    start = now - timedelta(days=3)
+    await db.execute(
+        text(
+            f"""
+            INSERT INTO readings (ts, point_id, value, quality)
+            SELECT gs, mp.id, 100000, 0
+            FROM monitoring_points mp
+            JOIN equipment eq ON eq.id = mp.equipment_id
+            CROSS JOIN generate_series(
+                TIMESTAMPTZ '{start.isoformat()}',
+                TIMESTAMPTZ '{now.isoformat()}',
+                interval '1 hour') gs
+            WHERE mp.parameter IN ('energy_kw','lighting_kw')
+            ON CONFLICT DO NOTHING
+            """
+        )
+    )
+    await db.commit()
+    await _refresh_caggs(db)
+
+    await login_as(client, db, Role.NATIONAL_MANAGER)
+    body = (await client.get("/api/energy/overview")).json()
+    assert len(branch_ids) == 200
+    # Every branch overspent within the only window that has data -> zero
+    # savings. Before the window-clamp fix, the ~empty Jan-1..-3d span would
+    # have been credited its full baseline, producing a large bogus figure.
+    assert body["ytd_savings_ils"] == 0
+    assert body["pct_vs_baseline"] == 0.0
 
 
 @pytest.mark.asyncio

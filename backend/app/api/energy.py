@@ -35,6 +35,7 @@ from app.energy.model import (
     branch_nominals_bulk,
     consumption_kwh_by_branch,
     day_bounds_utc,
+    earliest_reading_bucket,
     hourly_profile_kw,
     is_waste_from_excess,
     monitoring_point_counts,
@@ -155,11 +156,10 @@ async def get_energy_overview(
     # last completed hour boundary.
     today_end_utc = _floor_hour(now)
 
-    # nominals fetched here for the YTD baseline (below) and reused for the
-    # off-hours baseline computed further below -- but `off_hours_excess_by_branch`
-    # (also further below) does its own internal `branch_nominals_bulk` call to
-    # compute `recent_excess`, so nominals are actually fetched twice per request,
-    # not once; the second fetch is a known redundant whole-fleet round trip.
+    # nominals fetched once here and threaded through EVERY consumer this
+    # request has (YTD baseline below + the off-hours baseline + the
+    # `off_hours_excess_by_branch` call, via its `nominals=` param), so the
+    # whole-fleet nominals round trip happens exactly once per request.
     nominals = await branch_nominals_bulk(db, branch_ids)
 
     if today_end_utc <= today_start_utc:
@@ -189,28 +189,48 @@ async def get_energy_overview(
             else 0.0
         )
 
-    # YTD savings: Σ max(0, baseline - actual) over the scoped fleet, Jan 1
-    # Israel -> now (floored to the last completed hour), floored at 0 per
-    # branch (a branch that overspent never subtracts from another's
+    # YTD savings: Σ max(0, baseline - actual) over the scoped fleet, floored
+    # at 0 per branch (a branch that overspent never subtracts from another's
     # savings).
+    #
+    # The window starts at the later of (a) Jan 1 Israel and (b) the earliest
+    # hour we actually HAVE readings for. Actual readings only exist for the
+    # backfill/retention horizon (hourly ≈ the last 90 days), so a fixed Jan-1
+    # start would credit the branch's full deterministic baseline against
+    # MONTHS of missing readings — the bug that made this KPI read a nonsense
+    # ~62% "vs baseline" / an eight-figure ₪ figure. Clamping to the first
+    # real bucket compares baseline vs actual over the SAME period, so the
+    # number reflects genuine below-baseline consumption. With no readings at
+    # all the window is empty and savings is honestly ₪0.
     jan1_il = datetime(now_il.year, 1, 1, tzinfo=IL_TZ)
     jan1_utc = jan1_il.astimezone(UTC)
     ytd_end_utc = max(today_end_utc, jan1_utc)
-    ytd_actual = await consumption_kwh_by_branch(db, branch_ids, jan1_utc, ytd_end_utc)
-    ytd_baseline = baseline_kwh_bulk(nominals, jan1_utc, ytd_end_utc)
-    savings_kwh = sum(
-        max(0.0, ytd_baseline.get(bid, 0.0) - ytd_actual.get(bid, 0.0)) for bid in branch_ids
-    )
-    baseline_total = sum(ytd_baseline.values())
-    ytd_savings_ils = round(savings_kwh * ENERGY_TARIFF_ILS_PER_KWH)
-    pct_vs_baseline = round(savings_kwh / baseline_total * 100, 1) if baseline_total > 0 else 0.0
+    savings_start_utc = await earliest_reading_bucket(db, branch_ids, jan1_utc)
+    if savings_start_utc is None or savings_start_utc >= ytd_end_utc:
+        ytd_savings_ils = 0
+        pct_vs_baseline = 0.0
+    else:
+        ytd_actual = await consumption_kwh_by_branch(
+            db, branch_ids, savings_start_utc, ytd_end_utc
+        )
+        ytd_baseline = baseline_kwh_bulk(nominals, savings_start_utc, ytd_end_utc)
+        savings_kwh = sum(
+            max(0.0, ytd_baseline.get(bid, 0.0) - ytd_actual.get(bid, 0.0)) for bid in branch_ids
+        )
+        baseline_total = sum(ytd_baseline.values())
+        ytd_savings_ils = round(savings_kwh * ENERGY_TARIFF_ILS_PER_KWH)
+        pct_vs_baseline = (
+            round(savings_kwh / baseline_total * 100, 1) if baseline_total > 0 else 0.0
+        )
 
     # Waste + correction potential: the most recently COMPLETED Israel
     # calendar day (yesterday relative to `now`) -- see
     # `app.energy.model.waste_branch_ids`'s docstring for why "today" (still
     # in progress) would understate this.
     recent_day = (now_il - timedelta(days=1)).date()
-    recent_excess = await off_hours_excess_by_branch(db, branch_ids, recent_day)
+    recent_excess = await off_hours_excess_by_branch(
+        db, branch_ids, recent_day, nominals=nominals
+    )
     recent_window_start, recent_window_end = day_bounds_utc(recent_day)
     recent_off_hours_baseline = baseline_kwh_bulk(
         nominals, recent_window_start, recent_window_end, off_hours_only=True

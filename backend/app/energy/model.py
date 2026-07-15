@@ -118,6 +118,47 @@ _HOURLY_ENERGY_SQL = text(
     """
 )
 
+# Per-branch total kWh over a window, SUMMED SQL-side. `readings_hourly`
+# buckets are always exactly 1h wide, so a branch's total kWh is simply
+# Σ(avg_value) over its energy_kw+lighting_kw buckets — the same arithmetic
+# `consumption_kwh` does in Python, but pushed into `GROUP BY` so the DB
+# returns ONE row per branch instead of every hourly bucket. On a whole-fleet
+# YTD window this collapses a ~900k-row result-set (200 branches × 2 points ×
+# ~90 days × 24h) down to ~200 rows — the dominant cost of `/energy/overview`
+# (see the Task perf note). `_HOURLY_ENERGY_SQL` above is kept for the callers
+# that genuinely need per-bucket rows (the single-branch hourly profile and
+# the off-hours time-of-day filter, which classify each bucket individually).
+_HOURLY_ENERGY_SUM_SQL = text(
+    """
+    SELECT eq.branch_id, SUM(rh.avg_value) AS total_kwh
+    FROM readings_hourly rh
+    JOIN monitoring_points mp ON mp.id = rh.point_id
+    JOIN equipment eq ON eq.id = mp.equipment_id
+    WHERE eq.branch_id = ANY(:branch_ids)
+      AND mp.parameter IN ('energy_kw', 'lighting_kw')
+      AND rh.bucket >= :window_start
+      AND rh.bucket < :window_end
+    GROUP BY eq.branch_id
+    """
+)
+
+# Earliest materialized hourly bucket at/after `:not_before` for the scoped
+# set — used to clamp the YTD savings window to where actual readings actually
+# begin (the hourly backfill horizon / raw-retention edge), so "baseline −
+# actual" compares two series over the SAME period instead of crediting a
+# full-YTD baseline against months of missing readings.
+_EARLIEST_BUCKET_SQL = text(
+    """
+    SELECT MIN(rh.bucket)
+    FROM readings_hourly rh
+    JOIN monitoring_points mp ON mp.id = rh.point_id
+    JOIN equipment eq ON eq.id = mp.equipment_id
+    WHERE eq.branch_id = ANY(:branch_ids)
+      AND mp.parameter IN ('energy_kw', 'lighting_kw')
+      AND rh.bucket >= :not_before
+    """
+)
+
 _BRANCH_NOMINALS_SQL = text(
     """
     SELECT eq.branch_id, mp.parameter, mp.nominal
@@ -283,13 +324,16 @@ async def consumption_kwh_by_branch(
     db: AsyncSession, branch_ids: Sequence[int], window_start: datetime, window_end: datetime
 ) -> dict[int, float]:
     """Actual measured kWh per branch over [window_start, window_end), one
-    query for the whole scoped set. Branches with no rows in the window are
+    grouped query for the whole scoped set. The per-branch Σ(avg_value) is
+    done SQL-side (`_HOURLY_ENERGY_SUM_SQL`) so the DB returns one row per
+    branch, not one per hourly bucket — the difference between ~200 rows and
+    ~900k on a whole-fleet YTD window. Branches with no rows in the window are
     simply absent from the result (callers default-missing to 0.0)."""
     if not branch_ids:
         return {}
     rows = (
         await db.execute(
-            _HOURLY_ENERGY_SQL,
+            _HOURLY_ENERGY_SUM_SQL,
             {
                 "branch_ids": list(branch_ids),
                 "window_start": window_start,
@@ -297,10 +341,24 @@ async def consumption_kwh_by_branch(
             },
         )
     ).all()
-    by_branch: dict[int, list[float]] = {}
-    for branch_id, _bucket, avg_value in rows:
-        by_branch.setdefault(branch_id, []).append(avg_value)
-    return {branch_id: consumption_kwh(values) for branch_id, values in by_branch.items()}
+    return {branch_id: float(total or 0.0) for branch_id, total in rows}
+
+
+async def earliest_reading_bucket(
+    db: AsyncSession, branch_ids: Sequence[int], not_before: datetime
+) -> datetime | None:
+    """The earliest materialized hourly bucket at/after `not_before` across
+    the scoped set, or None if there are no readings in that range. Lets the
+    YTD savings window start where actual data actually begins instead of at a
+    fixed Jan-1 that predates the readings horizon."""
+    if not branch_ids:
+        return None
+    return (
+        await db.execute(
+            _EARLIEST_BUCKET_SQL,
+            {"branch_ids": list(branch_ids), "not_before": not_before},
+        )
+    ).scalar_one_or_none()
 
 
 async def hourly_profile_kw(
@@ -354,14 +412,21 @@ async def off_hours_actual_kwh_by_branch(
 
 
 async def off_hours_excess_by_branch(
-    db: AsyncSession, branch_ids: Sequence[int], day: date
+    db: AsyncSession,
+    branch_ids: Sequence[int],
+    day: date,
+    *,
+    nominals: dict[int, tuple[float, float]] | None = None,
 ) -> dict[int, float]:
     """`max(0, off_hours_actual - off_hours_baseline)` per branch for `day`,
     one round-trip for nominals + one for actual readings regardless of how
-    many branches are in scope."""
+    many branches are in scope. Callers that have already fetched the fleet's
+    nominals (e.g. `/energy/overview`, which also needs them for YTD) pass them
+    in via `nominals=` to skip the otherwise-redundant whole-fleet round trip."""
     if not branch_ids:
         return {}
-    nominals = await branch_nominals_bulk(db, branch_ids)
+    if nominals is None:
+        nominals = await branch_nominals_bulk(db, branch_ids)
     window_start, window_end = day_bounds_utc(day)
     baselines = baseline_kwh_bulk(nominals, window_start, window_end, off_hours_only=True)
     actuals = await off_hours_actual_kwh_by_branch(db, branch_ids, day)

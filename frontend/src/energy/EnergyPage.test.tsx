@@ -121,6 +121,52 @@ test("renders KPI tiles from the overview response", async () => {
   expect(screen.getByText("₪15,800/שנה")).toBeInTheDocument();
 });
 
+test("savings is shown as a prominent hero with the 'נחסך עד כה' label", async () => {
+  const branches = [branch(1, "סניף חיפה")];
+  apiFetchMock.mockImplementation((url: string) => {
+    if (url === "/api/branches") return Promise.resolve(branches);
+    if (url === "/api/energy/overview") return Promise.resolve(makeOverview());
+    if (url === "/api/energy/comparison") return Promise.resolve(makeComparison());
+    if (url.startsWith("/api/branches/1/energy")) return Promise.resolve(makeProfile());
+    throw new Error(`unexpected url: ${url}`);
+  });
+
+  renderPage();
+  await flush();
+
+  // The saved figure is the headline: its own label + the big ₪ number.
+  expect(screen.getByText("נחסך עד כה")).toBeInTheDocument();
+  const hero = screen.getByText("₪48,000");
+  expect(hero).toBeInTheDocument();
+  expect(hero.className).toMatch(/text-4xl|text-5xl/);
+});
+
+test("consumption-by-branch list replaces the bar chart: avg-per-point KPI + top consumers", async () => {
+  const branches = [branch(1, "סניף חיפה")];
+  const comparison: EnergyComparisonRow[] = [
+    { branch_id: 1, branch_name: "סניף גבוה", region: "צפון", size: "large", kwh_per_point: 8, is_outlier: true },
+    { branch_id: 2, branch_name: "סניף אמצע", region: "מרכז", size: "medium", kwh_per_point: 4, is_outlier: false },
+    { branch_id: 3, branch_name: "סניף נמוך", region: "מרכז", size: "small", kwh_per_point: 0, is_outlier: false },
+  ];
+  apiFetchMock.mockImplementation((url: string) => {
+    if (url === "/api/branches") return Promise.resolve(branches);
+    if (url === "/api/energy/overview") return Promise.resolve(makeOverview());
+    if (url === "/api/energy/comparison") return Promise.resolve(comparison);
+    if (url.startsWith("/api/branches/1/energy")) return Promise.resolve(makeProfile());
+    throw new Error(`unexpected url: ${url}`);
+  });
+
+  renderPage();
+  await flush();
+
+  // Top consumer listed by name, outlier flagged, and the fleet average kWh/point shown.
+  expect(screen.getByText("סניף גבוה")).toBeInTheDocument();
+  expect(screen.getByText("חריג")).toBeInTheDocument();
+  expect(screen.getByText(/4 kWh\/נקודה/)).toBeInTheDocument(); // (8+4+0)/3 = 4
+  // The old comparison bar chart is gone.
+  expect(screen.queryByText("השוואת סניפים — צריכה מנורמלת")).not.toBeInTheDocument();
+});
+
 test("waste-branch drill-down list renders each flagged branch (name + region) from the overview", async () => {
   const branches = [branch(1, "סניף חיפה")];
   apiFetchMock.mockImplementation((url: string) => {
@@ -267,7 +313,7 @@ test("empty/zero data renders zeros without crashing", async () => {
 
   expect(screen.getByText("0 kWh")).toBeInTheDocument();
   expect(screen.getByText("₪0")).toBeInTheDocument();
-  expect(screen.getByText("אין נתוני השוואה להצגה")).toBeInTheDocument();
+  expect(screen.getByText("אין נתוני צריכה להצגה")).toBeInTheDocument();
 });
 
 test("polls every 60s and stops after unmount", async () => {

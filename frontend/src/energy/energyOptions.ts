@@ -4,27 +4,10 @@
  * unit-testable without jsdom's lack of canvas support).
  */
 import type { EChartsCoreOption } from "echarts/core";
-import type { BranchSize, EnergyComparisonRow, EnergyProfileHour } from "../api/types";
+import type { EnergyProfileHour } from "../api/types";
 
 const OFF_HOURS_RED = "rgba(220, 38, 38, 0.15)";
-const OUTLIER_ORANGE = "#ea580c";
-const NEUTRAL_BLUE = "#2563eb";
 const BASELINE_GREY = "#94a3b8";
-
-// Size band → a blue shade (light→dark for small→large), so the bar fill encodes branch size
-// while the outlier flag stays a SEPARATE emphasis (a red/orange border, below) rather than
-// stealing the fill — both dimensions readable at once.
-const SIZE_SHADE: Record<BranchSize, string> = {
-  small: "#93c5fd",
-  medium: "#3b82f6",
-  large: "#1e3a8a",
-};
-
-const SIZE_LABEL_HE: Record<BranchSize, string> = {
-  small: "קטן",
-  medium: "בינוני",
-  large: "גדול",
-};
 
 // Off-hours window (06:30–22:00 Israel), matching `backend/app/engine/rules.py`'s
 // `_OFF_HOURS_START`/`_OFF_HOURS_END` verbatim — see task-3-report.md.
@@ -96,75 +79,6 @@ export function buildEnergyProfileOption(
             },
           ]
         : []),
-    ],
-  };
-}
-
-/** One bar's tooltip line: `branch · region · size · kwh/point` (+ `חריג` when flagged). Exported
- * for direct unit-testing without a live ECharts instance. */
-export function comparisonTooltipFormatter(data: {
-  branchName: string;
-  region: string;
-  size: BranchSize;
-  value: number;
-  isOutlier: boolean;
-}): string {
-  const parts = [
-    data.branchName,
-    data.region,
-    SIZE_LABEL_HE[data.size] ?? data.size,
-    `${data.value} kWh/נקודה`,
-  ];
-  if (data.isOutlier) parts.push("חריג");
-  return parts.join(" · ");
-}
-
-/**
- * `השוואת סניפים — צריכה מנורמלת`: one horizontal bar per branch (size-normalized kWh/point). The
- * bar FILL encodes the branch's size band (light→dark blue for small→medium→large), while an
- * outlier (`is_outlier`, per `app.energy.model`'s documented margin) keeps a SEPARATE red/orange
- * emphasis border — so size and outlier-ness are both legible at once. Each bar carries a
- * per-item tooltip (`branch · region · size · kwh/point`, + `חריג` if flagged). Rows are rendered
- * in the given order — the API already sorts desc by `kwh_per_point`, so the builder doesn't
- * re-sort.
- */
-export function buildComparisonOption(rows: EnergyComparisonRow[]): EChartsCoreOption {
-  return {
-    title: { text: "השוואת סניפים — צריכה מנורמלת" },
-    tooltip: {
-      trigger: "item",
-      formatter: (params: { data?: unknown }) =>
-        comparisonTooltipFormatter(
-          params.data as {
-            branchName: string;
-            region: string;
-            size: BranchSize;
-            value: number;
-            isOutlier: boolean;
-          },
-        ),
-    },
-    grid: { containLabel: true },
-    xAxis: { type: "value", name: "kWh/נקודה" },
-    // RTL layout: category labels on the right read naturally alongside the horizontal bars.
-    yAxis: { type: "category", data: rows.map((r) => r.branch_name), position: "right" },
-    series: [
-      {
-        type: "bar",
-        data: rows.map((r) => ({
-          value: r.kwh_per_point,
-          // Carried on the datum so the item tooltip formatter can render the full context.
-          branchName: r.branch_name,
-          region: r.region,
-          size: r.size,
-          isOutlier: r.is_outlier,
-          itemStyle: {
-            color: SIZE_SHADE[r.size] ?? NEUTRAL_BLUE,
-            borderColor: r.is_outlier ? OUTLIER_ORANGE : "transparent",
-            borderWidth: r.is_outlier ? 3 : 0,
-          },
-        })),
-      },
     ],
   };
 }
