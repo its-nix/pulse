@@ -128,6 +128,26 @@ async def test_backfill_skips_username_collision_without_crashing(db, db_url):
 
 
 @pytest.mark.asyncio
+async def test_backfill_long_email_no_truncation(db, db_url):
+    """A `signup_completed` row carrying a 200-char email backfills the username
+    without truncating or crashing — the migration widens `users.username` to
+    String(256) BEFORE this backfill runs, so a long email fits."""
+    long_email = "a" * 200 + "@example.com"
+    assert len(long_email) > 64
+    user = await _make_user(db, "longlocal", auth_provider="local")
+    await _audit(db, "signup_completed", user_id=user.id, email=long_email)
+    await db.commit()
+
+    count = await _run_backfill(db_url)
+    assert count == 1
+
+    db.expunge_all()
+    user = (await db.execute(select(User).where(User.id == user.id))).scalar_one()
+    assert user.username == long_email  # already lowercase; not truncated
+    assert len(user.username) == len(long_email)
+
+
+@pytest.mark.asyncio
 async def test_backfill_skips_corrupted_user_id(db, db_url):
     """A corrupted/non-numeric `details.user_id` is skipped, not fatal — a
     valid row in the same batch still applies."""

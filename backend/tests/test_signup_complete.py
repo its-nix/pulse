@@ -233,6 +233,67 @@ async def test_complete_then_login_by_uppercased_email(client, db, monkeypatch):
     assert session_token
 
 
+# --------------------------------------------------- long email / collision --
+
+
+@pytest.mark.asyncio
+async def test_users_username_column_holds_long_email(db):
+    """`users.username` is String(256) (widened to match `approved_email.email`,
+    which has no length cap): a full-email username far longer than the old
+    String(64) column persists without truncation or a
+    `StringDataRightTruncation` 500 on the INSERT. Validated at the column
+    level — the end-to-end `/complete` path also writes the email into
+    `audit_log.actor` (String(64)) and `users.display_name` (String(128)),
+    narrower columns outside THIS fix's scope, so the schema property the
+    username finding is about is asserted here directly."""
+    long_username = "a" * 200 + "@example.com"
+    assert len(long_username) > 64  # would 500 under the old String(64) column
+    user = User(
+        username=long_username, display_name="x", role=Role.TECHNICIAN,
+        region="north", auth_provider="local",
+    )
+    db.add(user)
+    await db.flush()
+
+    fetched = (
+        await db.execute(select(User).where(User.id == user.id))
+    ).scalar_one()
+    assert fetched.username == long_username  # full length preserved
+    assert len(fetched.username) == len(long_username)
+
+
+@pytest.mark.asyncio
+async def test_complete_username_collision_without_audit_row_returns_409(client, db, monkeypatch):
+    """A pre-existing `User` whose `username` already equals the email but that
+    has NO `signup_completed`/`oauth_login` audit row (seeded/imported/hand-
+    migrated) slips past the audit-trail `email_has_account` 409 guard and
+    collides on the `username` unique index at flush. That must surface as the
+    SAME clean 409 already_registered, never a 500 IntegrityError."""
+    email = "collide@example.com"
+    # A hand-imported/seeded account already owns this username, with NO
+    # account-creation audit row — so `email_has_account` cannot see it.
+    existing = User(
+        username=email, display_name=email, role=Role.TECHNICIAN,
+        region="north", auth_provider="local",
+    )
+    db.add(existing)
+    await db.commit()
+
+    token, secret = await _flow_to_verify(client, db, monkeypatch, email)
+    r = await client.post(COMPLETE, json={
+        "signup_token": token, "password": GOOD_PASSWORD, "totp_code": pyotp.TOTP(secret).now(),
+    })
+    assert r.status_code == 409
+    assert r.json() == {"detail": "already_registered"}
+
+    # Still exactly one account for this username — the pre-existing one, and
+    # no partial/duplicate row from the failed flush.
+    users = (
+        await db.execute(select(User).where(User.username == email))
+    ).scalars().all()
+    assert len(users) == 1
+
+
 # ------------------------------------------------------ user-correctable --
 
 

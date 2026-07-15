@@ -22,7 +22,12 @@ class User(Base):
     __tablename__ = "users"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    username: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    # `String(256)` to match `approved_email.email` (allowlisted emails can be
+    # up to 256 chars, `_EMAIL_RE` has no length cap): as of "email IS the
+    # username", provisioning writes `normalize_email(email)` here, so a
+    # narrower column would truncate/500 a long email on signup/OAuth. Widened
+    # for existing DBs by migration `f1a2b3c4d5e6` before its backfill.
+    username: Mapped[str] = mapped_column(String(256), unique=True, index=True)
     # Nullable as of Plan 11 Task 1 (Google OAuth): a `auth_provider='google'`
     # JIT-provisioned user (Task 3) has neither — Google SSO satisfies 2FA on
     # its own (Plan 11 Global Constraints), so there is no app TOTP secret,

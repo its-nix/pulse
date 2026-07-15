@@ -7,6 +7,7 @@ Create Date: 2026-07-15 09:30:00.000000
 """
 from collections.abc import Sequence
 
+import sqlalchemy as sa
 from alembic import op
 
 from app.services.username_backfill import backfill_email_usernames
@@ -38,6 +39,15 @@ def upgrade() -> None:
     skipped rather than crashing on the unique index. Introduces no PG enum,
     so nothing extra to `.drop()` on downgrade (project memory
     `alembic-enum-downgrade-pitfall` does not apply)."""
+    # Widen `users.username` from String(64) to String(256) BEFORE any
+    # backfill write. "Email IS the username" now stores `normalize_email`
+    # here, and an allowlisted email can be up to 256 chars (matching
+    # `approved_emails.email`, whose `_EMAIL_RE` has no length cap), so a
+    # 65+ char email — even one only present in an audit row this backfill
+    # replays — would otherwise `StringDataRightTruncation` on the UPDATE.
+    op.alter_column(
+        "users", "username", existing_type=sa.String(64), type_=sa.String(256)
+    )
     backfill_email_usernames(op.get_bind())
 
 
@@ -48,5 +58,13 @@ def downgrade() -> None:
     are not reliably reconstructable from the email alone, and some accounts
     (e.g. user id=9) were already the email before this migration ran.
     Reversing would risk clobbering usernames that were legitimately the
-    email, so downgrade does nothing."""
+    email, so downgrade does nothing.
+
+    The `username` column is deliberately LEFT at String(256) too: after the
+    backfill above, any full-email username longer than 64 chars would make a
+    narrowing `alter_column` back to String(64) fail with
+    `StringDataRightTruncation`. The wider column is harmless to a downgraded
+    schema (it only permits longer values), so the width is treated as a
+    one-way widening — best-effort/no-op on the way down, matching the
+    irreversible backfill."""
     pass

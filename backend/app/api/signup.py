@@ -87,6 +87,7 @@ from typing import Annotated
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response
 from pydantic import BaseModel
 from sqlalchemy import func, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import SESSION_COOKIE
@@ -565,7 +566,19 @@ async def signup_complete(
         last_totp_step=totp_step_for(session.pending_totp_secret, body.totp_code, now=now),
     )
     db.add(user)
-    await db.flush()  # assigns user.id
+    try:
+        await db.flush()  # assigns user.id
+    except IntegrityError:
+        # The `email_has_account` guard above keys off the AUDIT trail, not the
+        # `users` table, so a `User` whose `username` already equals this email
+        # but that has NO `signup_completed`/`oauth_login` row (seeded, imported
+        # or hand-migrated) slips past the 409 and only collides here on the
+        # `username` unique index. Turn that into the SAME clean 409 the
+        # audit-trail guard raises rather than a 500. Roll back the failed
+        # flush (which also releases the per-email advisory lock this ran
+        # under); the account already exists, so the session is dead anyway.
+        await db.rollback()
+        raise HTTPException(status_code=409, detail="already_registered") from None
 
     session.consumed_at = now
     # This `signup_completed` row (with the normalized email) is ALSO how
