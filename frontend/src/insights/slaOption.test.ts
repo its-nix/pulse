@@ -61,3 +61,24 @@ test("buildSlaOption: empty data produces zero bars without throwing", () => {
   const series = (option.series as Record<string, any>[])[0];
   expect(series.data).toHaveLength(0);
 });
+
+test("buildSlaOption: bar data item carries the raw on_time/total counts", () => {
+  const option = buildSlaOption([group({ on_time: 18, total: 20, pct: 90 })]);
+  const series = (option.series as Record<string, any>[])[0];
+  expect(series.data[0].on_time).toBe(18);
+  expect(series.data[0].total).toBe(20);
+});
+
+test("buildSlaOption: bar label formatter shows on_time/total (pct%)", () => {
+  const option = buildSlaOption([group({ on_time: 18, total: 20, pct: 90 })]);
+  const series = (option.series as Record<string, any>[])[0];
+  expect(series.label.show).toBe(true);
+  expect(series.label.formatter({ data: series.data[0] })).toBe("18/20 (90%)");
+});
+
+test("buildSlaOption: axis tooltip formatter shows the contractor label and on_time/total (pct%)", () => {
+  const option = buildSlaOption([group({ label: "קבלן א׳", on_time: 18, total: 20, pct: 90 })]);
+  const tooltip = option.tooltip as Record<string, any>;
+  const dataItem = (option.series as Record<string, any>[])[0].data[0];
+  expect(tooltip.formatter([{ name: "קבלן א׳", data: dataItem }])).toBe("קבלן א׳: 18/20 (90%)");
+});

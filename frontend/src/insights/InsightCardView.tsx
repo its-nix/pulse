@@ -9,8 +9,22 @@ import type {
 } from "../api/types";
 import ConvertDialog from "./ConvertDialog";
 import { insightIcon } from "./icons";
+import { relativeTimeHe } from "../lib/time";
 
 const ilsFormatter = new Intl.NumberFormat("he-IL");
+const kwhFormatter = new Intl.NumberFormat("he-IL", { maximumFractionDigits: 1 });
+
+/** Defensive readers for the untyped `insight.figures` JSONB grounding map (shape varies by
+ * category — see `backend/app/insights/generate.py`). Every access goes through these so a
+ * missing/malformed key renders nothing rather than crashing the card. */
+function asNum(v: unknown): number | null {
+  return typeof v === "number" && Number.isFinite(v) ? v : null;
+}
+function asRecord(v: unknown): Record<string, unknown> | null {
+  return typeof v === "object" && v !== null && !Array.isArray(v)
+    ? (v as Record<string, unknown>)
+    : null;
+}
 
 interface InsightCardViewProps {
   insight: Insight;
@@ -47,6 +61,41 @@ export default function InsightCardView({
   // source for a fleet-wide card (Task 6a fold-in — see the `Insight` type doc comment).
   // resolvedBranchId: in-session optimistic fallback only (see prop doc comment above).
   const linkBranchId = insight.branch_id ?? insight.linked_branch_id ?? resolvedBranchId;
+
+  // --- grounding "figures" breakdown (surfaces backend data the card used to drop) ----------
+  // `figures` is an untyped Record<string, unknown> whose keys vary by category; read every key
+  // through asNum/asRecord so a missing/renamed key just renders less, never crashes.
+  const figures = insight.figures ?? {};
+  const figCount = asNum(figures.count);
+  const figureParts: string[] = [];
+  let topBranches: Array<[string, number]> = [];
+
+  if (insight.category === "energy") {
+    const totalKwh = asNum(figures.total_off_hours_excess_kwh);
+    const tariff = asNum(figures.tariff_ils_per_kwh);
+    if (figCount !== null) figureParts.push(`${figCount} סניפים`);
+    if (totalKwh !== null) figureParts.push(`${kwhFormatter.format(totalKwh)} קוט"ש עודף`);
+    if (tariff !== null) figureParts.push(`₪${tariff}/קוט"ש`);
+    const byBranch = asRecord(figures.off_hours_excess_kwh_by_branch);
+    if (byBranch) {
+      topBranches = Object.entries(byBranch)
+        .map(([id, kwh]) => [id, asNum(kwh)] as [string, number | null])
+        .filter((entry): entry is [string, number] => entry[1] !== null)
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 3);
+    }
+  } else if (insight.category === "fleet_trend" || insight.category === "bulk_procurement") {
+    // fleet_trend carries per_unit_ils; bulk_procurement carries per_branch_ils — accept either.
+    const perUnit = asNum(figures.per_unit_ils) ?? asNum(figures.per_branch_ils);
+    if (figCount !== null) figureParts.push(`${figCount} סניפים`);
+    if (perUnit !== null) figureParts.push(`₪${ilsFormatter.format(perUnit)} ליחידה`);
+  }
+
+  const hasFigures = figureParts.length > 0 || topBranches.length > 0;
+  const relTime = insight.generated_at ? relativeTimeHe(insight.generated_at, new Date()) : null;
+
+  const branchLabel = (id: string) =>
+    branches?.find((b) => b.id === Number(id))?.name ?? `סניף ${id}`;
 
   async function handleConvert(body: InsightConvertRequest) {
     setBusy(true);
@@ -97,6 +146,11 @@ export default function InsightCardView({
         {insight.branch_name && (
           <span className="text-xs text-slate-400">{insight.branch_name}</span>
         )}
+        {relTime && (
+          <span className="ms-auto text-xs text-slate-400" title={insight.generated_at}>
+            נוצר {relTime}
+          </span>
+        )}
       </div>
 
       <p className="text-base font-bold text-slate-900">{insight.title}</p>
@@ -107,6 +161,29 @@ export default function InsightCardView({
       ) : insight.value_label !== null ? (
         <p className="text-sm font-bold text-emerald-700">{insight.value_label}</p>
       ) : null}
+
+      {hasFigures && (
+        <div
+          data-testid={`insight-figures-${insight.id}`}
+          className="rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-500"
+        >
+          {figureParts.length > 0 && (
+            <p className="font-medium text-slate-600">{figureParts.join(" · ")}</p>
+          )}
+          {topBranches.length > 0 && (
+            <ul className="mt-1 space-y-0.5">
+              {topBranches.map(([id, kwh]) => (
+                <li key={id} className="flex justify-between gap-2">
+                  <span className="truncate">{branchLabel(id)}</span>
+                  <span className="shrink-0 tabular-nums">
+                    {kwhFormatter.format(kwh)} קוט"ש
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
 
       {isLinked ? (
         <p className="text-sm font-medium text-slate-500">

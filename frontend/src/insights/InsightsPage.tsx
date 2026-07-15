@@ -84,6 +84,22 @@ export default function InsightsPage() {
 
   const canManage = user?.role != null && MANAGE_ROLES.has(user.role);
 
+  // Client-side breakdown of the loaded cards by Hebrew category label, preserving first-seen
+  // order (e.g. "2 מגמת צי · 3 ניהול קבלנים · 1 אנרגיה").
+  const categoryCounts: Array<[string, number]> = [];
+  if (data) {
+    const index = new Map<string, number>();
+    for (const card of data.cards) {
+      const at = index.get(card.category_label_he);
+      if (at === undefined) {
+        index.set(card.category_label_he, categoryCounts.length);
+        categoryCounts.push([card.category_label_he, 1]);
+      } else {
+        categoryCounts[at][1] += 1;
+      }
+    }
+  }
+
   return (
     <div className="space-y-4">
       {/* Plan 10 Task 12: bidirectional lens deep-link (spec A.4/A.5) — the situation feed links
@@ -99,6 +115,14 @@ export default function InsightsPage() {
         <p className="mt-1 text-lg font-bold text-emerald-400">
           פוטנציאל מצטבר ₪{new Intl.NumberFormat("he-IL").format(data ? data.weekly_summary.total_potential_ils : 0)}
         </p>
+        {categoryCounts.length > 0 && (
+          <p
+            data-testid="insights-category-strip"
+            className="mt-2 text-sm text-slate-300"
+          >
+            {categoryCounts.map(([label, count]) => `${count} ${label}`).join(" · ")}
+          </p>
+        )}
       </div>
 
       {error && <p className="text-xs text-orange-500">שגיאת רענון</p>}

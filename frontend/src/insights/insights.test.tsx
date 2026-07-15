@@ -362,6 +362,101 @@ test("409 already-converted response shows an inline כבר הומר message", a
   expect(within(card).getByText("כבר הומר")).toBeInTheDocument();
 });
 
+test("energy card renders a figures breakdown: branch count, kWh, and a named top branch", async () => {
+  mockApi({
+    cards: [
+      makeInsight({
+        id: 1,
+        category: "energy",
+        category_label_he: "אנרגיה",
+        figures: {
+          count: 2,
+          total_off_hours_excess_kwh: 123.4,
+          tariff_ils_per_kwh: 0.55,
+          off_hours_excess_kwh_by_branch: { "5": 80.2, "7": 43.2 },
+        },
+      }),
+    ],
+    branches: [
+      { id: 5, name: "סניף חיפה", region: "north", size: "medium", gateway_online: true, points: 10 },
+      { id: 7, name: "סניף עכו", region: "north", size: "small", gateway_online: true, points: 8 },
+    ],
+  });
+  renderPage();
+  await flush();
+
+  const fig = screen.getByTestId("insight-figures-1");
+  expect(within(fig).getByText(/2 סניפים/)).toBeInTheDocument();
+  expect(within(fig).getByText(/קוט"ש עודף/)).toBeInTheDocument();
+  // Top branch by kWh (80.2) resolved to its Hebrew name via the branches prop.
+  expect(within(fig).getByText("סניף חיפה")).toBeInTheDocument();
+});
+
+test("fleet_trend card renders a figures breakdown from count/per_unit_ils", async () => {
+  mockApi({ cards: [makeInsight({ id: 1, figures: { count: 3, per_unit_ils: 16300 } })] });
+  renderPage();
+  await flush();
+
+  const fig = screen.getByTestId("insight-figures-1");
+  expect(within(fig).getByText("3 סניפים · ₪16,300 ליחידה")).toBeInTheDocument();
+});
+
+test("card with empty figures renders no breakdown block and does not crash", async () => {
+  mockApi({
+    cards: [makeInsight({ id: 1, category: "energy", category_label_he: "אנרגיה", figures: {} })],
+  });
+  renderPage();
+  await flush();
+
+  expect(screen.getByTestId("insight-card-1")).toBeInTheDocument();
+  expect(screen.queryByTestId("insight-figures-1")).not.toBeInTheDocument();
+});
+
+test("card with malformed/undefined figures values renders defensively without crashing", async () => {
+  mockApi({
+    cards: [
+      makeInsight({
+        id: 1,
+        category: "energy",
+        category_label_he: "אנרגיה",
+        // count is a wrong type; the whole map key is missing — every read must degrade to nothing.
+        figures: { count: "oops" } as unknown as Record<string, unknown>,
+      }),
+    ],
+  });
+  renderPage();
+  await flush();
+
+  expect(screen.getByTestId("insight-card-1")).toBeInTheDocument();
+  expect(screen.queryByTestId("insight-figures-1")).not.toBeInTheDocument();
+});
+
+test("generated_at renders a 'נוצר לפני' relative-time badge on the card", async () => {
+  const oneHourAgo = new Date(Date.now() - 3_600_000).toISOString();
+  mockApi({ cards: [makeInsight({ id: 1, generated_at: oneHourAgo })] });
+  renderPage();
+  await flush();
+
+  const card = screen.getByTestId("insight-card-1");
+  expect(within(card).getByText(/נוצר לפני/)).toBeInTheDocument();
+});
+
+test("hero category strip counts loaded cards by Hebrew category label, first-seen order", async () => {
+  mockApi({
+    cards: [
+      makeInsight({ id: 1, category: "fleet_trend", category_label_he: "מגמת צי" }),
+      makeInsight({ id: 2, category: "fleet_trend", category_label_he: "מגמת צי" }),
+      makeInsight({ id: 3, category: "contractor_management", category_label_he: "ניהול קבלנים" }),
+      makeInsight({ id: 4, category: "energy", category_label_he: "אנרגיה" }),
+    ],
+  });
+  renderPage();
+  await flush();
+
+  const strip = screen.getByTestId("insights-category-strip");
+  expect(strip).toHaveTextContent("2 מגמת צי · 1 ניהול קבלנים · 1 אנרגיה");
+});
+
 test("dismiss removes the card from the grid", async () => {
   mockApi({ cards: [makeInsight({ id: 1 }), makeInsight({ id: 2 })] });
   renderPage();
