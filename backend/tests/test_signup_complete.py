@@ -123,7 +123,10 @@ async def test_complete_happy_path_creates_local_user_logs_in_and_blocks_replay(
     )
     assert r.status_code == 200
     username = r.json()["username"]
-    assert username == "hire"
+    # "Email IS the username": the created account's login identifier is the
+    # FULL normalized email, not the local-part.
+    assert username == "hire@example.com"
+    assert username == normalize_email(email)
     assert "pdm_session" in r.cookies
 
     user = (await db.execute(select(User).where(User.username == username))).scalar_one()
@@ -189,9 +192,45 @@ async def test_complete_ignores_role_region_in_request_body(client, db, monkeypa
     })
     assert r.status_code == 200
 
-    user = (await db.execute(select(User).where(User.username == "verbatim"))).scalar_one()
+    user = (
+        await db.execute(select(User).where(User.username == "verbatim@example.com"))
+    ).scalar_one()
     assert user.role == Role.TECHNICIAN  # from the allowlist, NOT the body
     assert user.region == "north"
+
+
+@pytest.mark.asyncio
+async def test_complete_then_login_by_uppercased_email(client, db, monkeypatch):
+    """After signup, the user logs in with their EMAIL as the username, in a
+    DIFFERENT case (`CASE.LOGIN@EXAMPLE.COM`) — email login is case-insensitive
+    (`login()` falls back to `normalize_email`). (The happy-path test above
+    already covers exact-email login.)"""
+    email = "case.login@example.com"
+    token, secret = await _flow_to_verify(client, db, monkeypatch, email)
+    r = await client.post(
+        COMPLETE,
+        json={
+            "signup_token": token, "password": GOOD_PASSWORD,
+            "totp_code": pyotp.TOTP(secret).now(),
+        },
+    )
+    assert r.status_code == 200
+    assert r.json()["username"] == normalize_email(email)
+
+    # Reset the replay high-water mark one step into the past so a fresh
+    # current code is accepted, then log in via the UPPERCASED email.
+    now = datetime.now(UTC)
+    user = (
+        await db.execute(select(User).where(User.username == normalize_email(email)))
+    ).scalar_one()
+    user.last_totp_step = pyotp.TOTP(secret).timecode(now) - 1
+    await db.commit()
+
+    got, session_token = await auth_svc.login(
+        db, username=email.upper(), password=GOOD_PASSWORD, totp_code=pyotp.TOTP(secret).at(now)
+    )
+    assert got.username == normalize_email(email)
+    assert session_token
 
 
 # ------------------------------------------------------ user-correctable --

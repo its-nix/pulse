@@ -94,6 +94,63 @@ async def test_unknown_token_is_none(db):
 
 
 @pytest.mark.asyncio
+async def test_login_by_email_username_is_case_insensitive(db):
+    """An account whose `username` is its normalized email
+    (`lior3226@gmail.com`) logs in when the entered identifier is that email in
+    ANY case — `login()` falls back to `normalize_email` after the exact-match
+    miss."""
+    # Two independent users so each logs in with its own fresh TOTP step
+    # without tripping the single-user replay guard.
+    _, pw1, s1 = await make_user(db, username="lior3226@gmail.com")
+    _, pw2, s2 = await make_user(db, username="dana@example.com")
+    now = datetime.now(UTC)
+
+    # Exact (already-normalized) email logs in.
+    got1, t1 = await auth_svc.login(
+        db, username="lior3226@gmail.com", password=pw1, totp_code=pyotp.TOTP(s1).at(now)
+    )
+    assert got1.username == "lior3226@gmail.com"
+    assert t1
+
+    # A DIFFERENT case + surrounding whitespace resolves to the same account —
+    # `login()` falls back to `normalize_email` after the exact-match miss.
+    got2, t2 = await auth_svc.login(
+        db, username="  Dana@Example.COM  ", password=pw2, totp_code=pyotp.TOTP(s2).at(now)
+    )
+    assert got2.username == "dana@example.com"
+    assert t2
+
+
+@pytest.mark.asyncio
+async def test_seeded_non_email_username_still_logs_in_exactly(db):
+    """A seeded-style user with a NON-email username (`arik`) keeps logging in
+    by that exact username — the exact-match lookup wins before the email
+    fallback, and `normalize_email('arik') == 'arik'` skips the redundant
+    second query."""
+    _, password, secret = await make_user(db, username="arik")
+    got, token = await auth_svc.login(
+        db, username="arik", password=password, totp_code=pyotp.TOTP(secret).now()
+    )
+    assert got.username == "arik"
+    assert token
+
+
+@pytest.mark.asyncio
+async def test_unknown_email_identifier_runs_dummy_path_and_401s(db):
+    """An unknown email identifier (no exact NOR normalized match) still hits
+    the timing-equalized dummy-verify path and fails as `bad_credentials` — no
+    user enumeration, same error as any other unknown identifier."""
+    await make_user(db, username="arik")
+    with pytest.raises(auth_svc.LoginError) as exc:
+        await auth_svc.login(
+            db, username="Ghost@Nowhere.com", password="whatever", totp_code="000000"
+        )
+    assert exc.value.reason == "bad_credentials"
+    actions = [a.action for a in (await db.execute(select(AuditLog))).scalars()]
+    assert "login_failed" in actions
+
+
+@pytest.mark.asyncio
 async def test_unknown_user_same_error_as_wrong_password(db):
     await make_user(db)
     with pytest.raises(auth_svc.LoginError) as unknown_exc:

@@ -37,11 +37,12 @@ existing LOCAL account:
   3. Anything else — no existing user, OR an existing user matched by
      username but it is `auth_provider='local'` — is **not linked**. A
      brand-new `auth_provider='google'` user is JIT-provisioned instead,
-     with a username derived from the email's local-part and
-     disambiguated (`_unique_username`) if that collides with anything
-     (including the untouched local account). The local account is never
-     read from beyond this one lookup, never written to, and never
-     logged into via this path.
+     with its `username` set to the full normalized email ("email IS the
+     username"), disambiguated (`_unique_username`) only if that collides
+     with an untouched local account whose username already equals the
+     email (`email-2`, ...). The local account is never read from beyond
+     this one lookup, never written to, and never logged into via this
+     path.
 
 This is deliberate: `User` has no `email` column (only `username`), so
 "the same email" for an existing LOCAL account can only ever mean "a
@@ -230,18 +231,13 @@ def _clear_oauth_state_cookie(response: RedirectResponse) -> None:
     response.delete_cookie(_OAUTH_STATE_COOKIE, path="/api/auth/google")
 
 
-def _username_base(email: str) -> str:
-    local_part = email.split("@", 1)[0].strip()
-    return local_part[:56] or "google-user"
-
-
 async def _unique_username(db: AsyncSession, base: str) -> str:
     """`base`, or `base-2`, `base-3`, ... — the first not already taken by
-    ANY user (local or google). Used only for JIT provisioning, so a
-    collision with an existing LOCAL user's username is resolved by
-    picking a different username for the NEW google user, never by
-    touching the existing one (see module docstring's account-linking
-    rule, case 3)."""
+    ANY user (local or google). Used only for JIT provisioning (with the
+    full normalized email as `base`), so a collision with an existing LOCAL
+    user's username is resolved by picking a different username for the NEW
+    google user, never by touching the existing one (see module docstring's
+    account-linking rule, case 3)."""
     candidate = base
     suffix = 2
     while (
@@ -346,7 +342,16 @@ async def _find_or_provision_user(
     # prevention). JIT-provision a separate google user.
     name = claims.raw.get("name") if claims.raw else None
     display_name = name if isinstance(name, str) and name.strip() else email
-    username = await _unique_username(db, _username_base(email))
+    # "Email IS the username": a JIT-provisioned Google user's login identifier
+    # is the full normalized email. `_unique_username` is retained ONLY as the
+    # takeover-guard's collision resolver (case 3): the sole way to reach here
+    # with the email already taken as a username is an untouched, NON-self-
+    # registered LOCAL account whose username happens to equal this email (no
+    # `signup_completed` row, so `local_account_for_email` returned None above)
+    # — that account must never be hijacked, so the new Google user takes a
+    # disambiguated `email-2` username instead of colliding on the unique index.
+    # In the normal case (no such collision) the username is exactly the email.
+    username = await _unique_username(db, email)
     new_user = User(
         username=username,
         display_name=display_name,

@@ -181,6 +181,10 @@ async def test_callback_happy_path_provisions_google_user(client, db):
     user = (
         await db.execute(select(User).where(User.google_sub == "g-sub-1"))
     ).scalar_one()
+    # "Email IS the username": a JIT-provisioned Google user's username is the
+    # FULL normalized email, not the local-part.
+    assert user.username == "new.hire@example.com"
+    assert user.username == normalize_email("New.Hire@Example.com")
     assert user.role == Role.TECHNICIAN
     assert user.region == "north"
     assert user.auth_provider == "google"
@@ -395,7 +399,12 @@ async def test_local_user_with_same_email_is_not_hijacked(client, db):
         await db.execute(select(User).where(User.google_sub == "sub-hijack"))
     ).scalar_one()
     assert google_user.id != local.id
+    # The untouched LOCAL account already holds `hijack@example.com` as its
+    # username, so "email IS the username" must disambiguate the NEW google
+    # user (email-2) rather than collide on the unique index — the takeover
+    # guard (case 3) is preserved.
     assert google_user.username != local.username
+    assert google_user.username == "hijack@example.com-2"
     assert google_user.role == Role.REGIONAL_MANAGER
     assert google_user.region == "south"
 

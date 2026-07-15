@@ -14,6 +14,7 @@ from app.core.security import (
     totp_step_for,
     verify_password,
 )
+from app.models.approved_email import normalize_email
 from app.models.audit import AuditLog
 from app.models.user import AuthSession, User
 
@@ -55,6 +56,25 @@ async def login(
     user = (
         await db.execute(select(User).where(User.username == username).with_for_update())
     ).scalar_one_or_none()
+
+    # "Email IS the username": email-provisioned accounts store the full
+    # normalized email as their `username` (see `app.api.signup`/`app.api.oauth`
+    # provisioning + the `f1a2b3c4d5e6` backfill), so the entered identifier may
+    # be an email in any case (`Lior3226@Gmail.com`) whose stored form is the
+    # normalized `lior3226@gmail.com`. The exact-match lookup above still wins
+    # first, so a seeded user with a non-email username (`arik`, `dana.north`)
+    # keeps logging in by that exact username; this fallback only runs when the
+    # identifier didn't match verbatim AND normalizing actually changes it
+    # (case/whitespace), keeping the email path case-insensitive. `.with_for_update()`
+    # is preserved so the TOTP-replay TOCTOU lock still covers the matched row.
+    if user is None:
+        normalized = normalize_email(username)
+        if normalized != username:
+            user = (
+                await db.execute(
+                    select(User).where(User.username == normalized).with_for_update()
+                )
+            ).scalar_one_or_none()
 
     if user is None:
         verify_password(_DUMMY_HASH, password)  # equalize timing vs known-user path

@@ -13,9 +13,9 @@ and `signup_completed` (local self-registration,
 mapping.
 
 It lives in `app.services` — deliberately NOT inside either endpoint
-module — so `app.api.signup` (which reuses `app.api.oauth`'s
-`_unique_username`/cookie helper) and `app.api.oauth` (which needs the
-reconciliation resolver) can both import it without a circular import.
+module — so `app.api.signup` (which reuses `app.api.oauth`'s cookie helper) and
+`app.api.oauth` (which needs the reconciliation resolver) can both import it
+without a circular import.
 
 Two questions are answered here:
 

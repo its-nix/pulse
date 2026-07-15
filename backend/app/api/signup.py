@@ -27,11 +27,12 @@ too, which uses the same `get_mailer().enabled()` call rather than the
 `app.mail.mailer.get_mailer()` directly, which a per-module monkeypatch of
 `app.api.signup.get_mailer` would NOT reach).
 
-**Already-registered detection:** `User` has no `email` column (only
-`username`, and a JIT-provisioned Google user's `username` is derived from
-the email's local-part, disambiguated on collision — see
-`app.api.oauth`'s module docstring — so it is not reliably reversible back
-to an email). Rather than guess, this module reuses the same audit-trail
+**Already-registered detection:** `User` has no `email` column. As of
+"email IS the username" an email-provisioned user's `username` IS the
+normalized email, but this module still does NOT key off `username`: a
+seeded/non-email account, or a Google JIT collision disambiguated to
+`email-2`, would be missed, and matching `username` can't tell a genuine
+account from a coincidence. Rather than guess, this module reuses the same audit-trail
 mapping `app.api.allowlist`'s "Revoke-session mapping" already established
 for exactly this reason: every account-creating path is required to write
 an `AuditLog` row carrying `details["email"]` — `oauth_login` (Google JIT
@@ -89,7 +90,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import SESSION_COOKIE
-from app.api.oauth import _cookie_kwargs, _unique_username, _username_base
+from app.api.oauth import _cookie_kwargs
 from app.core.db import SessionLocal, get_db
 from app.core.security import (
     hash_password,
@@ -544,7 +545,14 @@ async def signup_complete(
         await db.commit()
         raise HTTPException(status_code=422, detail="weak_password")
 
-    username = await _unique_username(db, _username_base(email))
+    # "Email IS the username": the account's login identifier is the full
+    # normalized email, not a local-part derivation. `email` is already
+    # normalized (from `/verify`) and unique per the one-email-one-account
+    # invariant — the authoritative `email_has_account` 409 guard above has
+    # already run under the per-email advisory lock, so no `_unique_username`
+    # disambiguation is needed (and a residual `username == email` collision
+    # would mean an account already exists, which that guard rejects).
+    username = normalize_email(email)
     user = User(
         username=username,
         display_name=email,
