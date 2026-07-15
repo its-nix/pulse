@@ -153,6 +153,22 @@ class SnapshotOut(BaseModel):
     coverage: CoverageOut
 
 
+class BranchTileOut(BaseModel):
+    """One branch in the situation view's branch picker + traffic-light grid
+    (רמזור סניפים). Populated ONLY at aggregate scopes (national/region), and
+    ONLY over the endpoint-resolved `branch_ids` — same anti-leak contract as
+    the snapshot: a regional manager's list never carries another region's
+    branch. Empty at leaf/mywork. `band` is the branch's health band
+    (green/orange/red) straight from `branch_scores`, driving the traffic
+    light. One scoped source backs BOTH the picker and the grid."""
+
+    branch_id: int
+    name: str
+    region: str
+    score: float
+    band: str
+
+
 class SituationOut(BaseModel):
     scope: ScopeOut
     breadcrumb: list[CrumbOut]
@@ -161,3 +177,6 @@ class SituationOut(BaseModel):
     rail: RailOut
     # Aggregate scopes (national/region) only; `None` for leaf/mywork.
     snapshot: SnapshotOut | None = None
+    # Aggregate scopes only, scoped to `branch_ids` (anti-leak); empty at
+    # leaf/mywork. Backs both the branch picker and the traffic-light grid.
+    branches: list[BranchTileOut] = []

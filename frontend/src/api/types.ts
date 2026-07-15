@@ -727,6 +727,19 @@ export interface SnapshotOut {
   coverage: CoverageOut;
 }
 
+/**
+ * GET /api/situation — one branch in the branch picker + traffic-light grid (רמזור סניפים).
+ * Populated only at aggregate scopes (national/region), scoped to the endpoint's `branch_ids`
+ * (anti-leak); empty at leaf scopes. `band` drives the traffic-light color.
+ */
+export interface BranchTileOut {
+  branch_id: number;
+  name: string;
+  region: string;
+  score: number;
+  band: string;
+}
+
 /** GET /api/situation — the full envelope for one resolved scope. */
 export interface SituationOut {
   scope: ScopeOut;
@@ -736,4 +749,6 @@ export interface SituationOut {
   rail: RailOut;
   // Aggregate scopes (national/region) only; `null`/absent at leaf scopes.
   snapshot?: SnapshotOut | null;
+  // Aggregate scopes only, scoped to `branch_ids`; empty at leaf. Backs the picker + grid.
+  branches: BranchTileOut[];
 }

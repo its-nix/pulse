@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { ApiError, apiFetch } from "../api/client";
-import type { ActionRef, EvidenceRef, SituationOut, WorkOrderOut } from "../api/types";
+import type { ActionRef, BranchTileOut, EvidenceRef, SituationOut, WorkOrderOut } from "../api/types";
 import { useAuth } from "../auth/AuthContext";
 import Breadcrumb from "./Breadcrumb";
+import BranchPicker from "./BranchPicker";
+import BranchTrafficGrid from "./BranchTrafficGrid";
 import EvidenceDrawer from "./EvidenceDrawer";
 import FleetSnapshot from "./FleetSnapshot";
 import IssueFeed from "./IssueFeed";
@@ -28,6 +30,9 @@ export default function SituationView() {
   const scope = searchParams.get("scope");
 
   const [data, setData] = useState<SituationOut | null>(null);
+  // Last-known aggregate branch list (national/region carry it; a leaf/branch response doesn't).
+  // Cached so the branch picker keeps working after a drill INTO a branch scope.
+  const [branchList, setBranchList] = useState<BranchTileOut[]>([]);
   const [error, setError] = useState(false);
   const [evidence, setEvidence] = useState<EvidenceRef | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -50,6 +55,9 @@ export default function SituationView() {
       const result = await apiFetch<SituationOut>(`/api/situation?scope=${encodeURIComponent(targetScope)}`);
       if (requestId !== requestSeq.current) return; // superseded by a newer request
       setData(result);
+      // Keep the picker's option list fresh from the newest aggregate response; a leaf response
+      // carries no branches, so retain the last-known list instead of blanking the picker.
+      if (result.branches && result.branches.length > 0) setBranchList(result.branches);
       setError(false);
     } catch {
       if (requestId !== requestSeq.current) return;
@@ -141,7 +149,10 @@ export default function SituationView() {
 
   return (
     <div className="space-y-6">
-      <Breadcrumb crumbs={data.breadcrumb} onNavigate={goToScope} />
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Breadcrumb crumbs={data.breadcrumb} onNavigate={goToScope} />
+        <BranchPicker branches={branchList} currentBranchId={branchIdFromScope} onDrill={goToScope} />
+      </div>
 
       {error && <p className="text-xs text-orange-500">שגיאת רענון</p>}
       {actionError && <p className="text-xs text-red-600">{actionError}</p>}
@@ -149,6 +160,9 @@ export default function SituationView() {
       <VerdictBanner verdict={data.verdict} />
 
       {data.snapshot && <FleetSnapshot snapshot={data.snapshot} />}
+      {(data.branches?.length ?? 0) > 0 && (
+        <BranchTrafficGrid branches={data.branches} onDrill={goToScope} />
+      )}
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-[2fr_1fr]">
         <IssueFeed items={data.feed} onDrill={goToScope} onAction={handleAction} onEvidence={setEvidence} />

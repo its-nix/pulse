@@ -25,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.situation_models import (
     ActivityItemOut,
     BandDistributionOut,
+    BranchTileOut,
     BreakdownRowOut,
     CoverageOut,
     SnapshotOut,
@@ -49,6 +50,10 @@ _SEVERITY_LABEL_HE: dict[AlertSeverity, str] = {
 }
 
 _RECENT_ACTIVITY_LIMIT = 6
+
+# Worst-first ordering for the traffic-light grid, so red/orange branches
+# surface above the green mass a national manager rarely needs to act on.
+_BAND_ORDER = {"red": 0, "orange": 1, "green": 2}
 
 
 def _relative_when(ts: datetime, now: datetime) -> str:
@@ -185,6 +190,40 @@ async def _coverage(db: AsyncSession, branch_ids: list[int]) -> CoverageOut:
         monitoring_points=points,
         gateways_online=gateways_online,
     )
+
+
+async def build_branch_tiles(
+    db: AsyncSession, scope: Scope, branch_ids: list[int]
+) -> list[BranchTileOut]:
+    """The scoped branch list backing the situation view's branch picker and
+    traffic-light grid (רמזור סניפים). Aggregate scopes only (national/
+    region); empty at leaf/mywork.
+
+    Computed ENTIRELY over `branch_ids` (already region-scoped upstream by
+    `resolve_branch_ids`) — the module's anti-leak contract applies verbatim:
+    a regional manager's list contains only their own region's branches, never
+    the whole fleet. Sorted worst-first (red → orange → green, ties by name)
+    so problem branches surface for the grid; the picker re-sorts by name
+    client-side.
+    """
+    if scope.level not in _AGGREGATE_LEVELS or not branch_ids:
+        return []
+    branches = (
+        (await db.execute(select(Branch).where(Branch.id.in_(branch_ids)))).scalars().all()
+    )
+    scores = await branch_scores(db, branch_ids)
+    tiles = [
+        BranchTileOut(
+            branch_id=b.id,
+            name=b.name,
+            region=b.region.value,
+            score=scores[b.id].score,
+            band=scores[b.id].band,
+        )
+        for b in branches
+    ]
+    tiles.sort(key=lambda t: (_BAND_ORDER.get(t.band, 3), t.name))
+    return tiles
 
 
 async def build_snapshot(

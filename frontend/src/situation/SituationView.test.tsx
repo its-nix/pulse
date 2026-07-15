@@ -106,6 +106,7 @@ function makeSituation(overrides: Partial<SituationOut> = {}): SituationOut {
       work: { open: 3, in_progress: 1, done: 5, mode: "aggregate" },
     },
     snapshot: null,
+    branches: [],
     ...overrides,
   };
 }

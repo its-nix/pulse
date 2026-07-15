@@ -68,6 +68,7 @@ function makeSituation(overrides: Partial<SituationOut> = {}): SituationOut {
     },
     feed: [],
     rail: { children_title: "פירוק לפי אזור", children: [], work: { open: 0, in_progress: 0, done: 0, mode: "aggregate" } },
+    branches: [],
     ...overrides,
   };
 }
