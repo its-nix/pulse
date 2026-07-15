@@ -22,6 +22,19 @@ class Settings(BaseSettings):
     # into a genuinely empty fleet. Idempotent: a restart on an
     # already-populated DB is a no-op (see the function's guard).
     demo_autopopulate: bool = True
+    # Fleet health-variance seeder (`app.demo.variance.seed_fleet_variance`):
+    # the auto-populate storylines open findings on only ~11 branches, leaving
+    # the other ~189 at a flat, fake-looking 100%. When True (the default), a
+    # real deploy boot seeds open findings of varying severity across a
+    # deterministic slice of the OTHER branches (~60% green / 25% orange /
+    # 15% red) so the traffic-light grid and region breakdown show realistic
+    # spread. Gated in `app.main.lifespan` behind `should_start_scheduler()`
+    # (so tests/CI never seed) as well as this flag. Additive & idempotent:
+    # only branches with no open finding are seeded, so it composes with the
+    # auto-populate set and a restart is a no-op; can also be run standalone
+    # against a live DB via `python -m app.demo.variance`. Set False to boot
+    # into a fleet whose variance comes only from the curated scenarios.
+    demo_variance: bool = True
     tick_seconds: int = 60
     live_tick_seconds: float = 2.0
     # Plan 7 headline fix (`.superpowers/sdd/plan-7-final-review.md`): at a

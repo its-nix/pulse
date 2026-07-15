@@ -34,6 +34,7 @@ from app.core.config import settings
 from app.core.db import SessionLocal
 from app.demo import service as demo_service
 from app.demo.autopopulate import autopopulate_demo
+from app.demo.variance import seed_fleet_variance
 from app.engine.alerts import sync_alerts
 from app.engine.forecast import run_forecast
 from app.engine.rules import close_stale_info_findings, evaluate_tick
@@ -450,6 +451,21 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 logger.info("demo autopopulate: triggered %d startup scenarios", populated)
         except Exception:
             logger.exception("demo autopopulate failed; continuing startup")
+
+        # Seed realistic health variance across the OTHER branches so the fleet
+        # isn't a flat wall of 100% (the ~11 auto-populate scenarios above vary
+        # only ~11 branches). Runs right after auto-populate so it skips those
+        # scenario branches (it only touches branches with no open finding),
+        # gated the same way: `should_start_scheduler()` here (tests never
+        # seed) plus `settings.demo_variance` inside the function. Additive &
+        # idempotent; own try/except so a failure logs and lets boot continue.
+        try:
+            async with SessionLocal() as variance_db:
+                seeded = await seed_fleet_variance(variance_db)
+            if seeded:
+                logger.info("fleet variance: seeded %d findings across branches", seeded)
+        except Exception:
+            logger.exception("fleet variance seed failed; continuing startup")
 
     scheduler: AsyncIOScheduler | None = None
     # Re-read env at lifespan time: `settings.env` may have been frozen before
