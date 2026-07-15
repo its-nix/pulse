@@ -152,8 +152,9 @@ export default function LoginPage() {
           <p className="mb-4 mt-1 text-center text-sm text-slate-500">
             ניטור חכם של מערכות הסניף — בנק הפועלים
           </p>
-          <label className="mb-2 block text-sm" htmlFor="username">שם משתמש</label>
-          <input id="username" className="mb-3 w-full rounded border p-2" dir="ltr"
+          <label className="mb-2 block text-sm" htmlFor="username">אימייל</label>
+          <input id="username" type="email" autoComplete="email" placeholder="name@example.com"
+                 className="mb-3 w-full rounded border p-2" dir="ltr"
                  value={username} onChange={(e) => setUsername(e.target.value)} />
           <label className="mb-2 block text-sm" htmlFor="password">סיסמה</label>
           <input id="password" type="password" className="mb-3 w-full rounded border p-2" dir="ltr"

@@ -52,7 +52,7 @@ test("shows Hebrew error on bad credentials", async () => {
     "/api/auth/login": [{ status: 401, body: { detail: "bad_credentials" } }],
   });
   renderLogin();
-  await userEvent.type(screen.getByLabelText("שם משתמש"), "admin");
+  await userEvent.type(screen.getByLabelText("אימייל"), "admin@example.com");
   await userEvent.type(screen.getByLabelText("סיסמה"), "wrong");
   await userEvent.type(screen.getByLabelText("קוד אימות"), "000000");
   await userEvent.click(screen.getByRole("button", { name: "התחברות" }));
@@ -98,7 +98,7 @@ test("does not render the Google button when disabled", async () => {
   });
   renderLogin();
   // Give the mount-time fetches a tick to resolve before asserting absence.
-  await waitFor(() => expect(screen.getByLabelText("שם משתמש")).toBeInTheDocument());
+  await waitFor(() => expect(screen.getByLabelText("אימייל")).toBeInTheDocument());
   expect(screen.queryByRole("button", { name: "התחבר עם Google" })).not.toBeInTheDocument();
 });
 
@@ -145,7 +145,7 @@ test("local form still renders and works alongside the Google button", async () 
   });
   renderLogin();
   await screen.findByRole("button", { name: "התחבר עם Google" });
-  await userEvent.type(screen.getByLabelText("שם משתמש"), "admin");
+  await userEvent.type(screen.getByLabelText("אימייל"), "admin@example.com");
   await userEvent.type(screen.getByLabelText("סיסמה"), "secret");
   await userEvent.type(screen.getByLabelText("קוד אימות"), "123456");
   await userEvent.click(screen.getByRole("button", { name: "התחברות" }));
@@ -161,7 +161,7 @@ test("does not render the הרשמה button when signup is disabled", async () =
     "/api/auth/password-reset/enabled": [{ status: 200, body: { enabled: false } }],
   });
   renderLogin();
-  await waitFor(() => expect(screen.getByLabelText("שם משתמש")).toBeInTheDocument());
+  await waitFor(() => expect(screen.getByLabelText("אימייל")).toBeInTheDocument());
   expect(screen.queryByRole("button", { name: "הרשמה" })).not.toBeInTheDocument();
 });
 
@@ -195,7 +195,7 @@ test("does not render the שכחתי סיסמה link when password reset is disa
     "/api/auth/password-reset/enabled": [{ status: 200, body: { enabled: false } }],
   });
   renderLogin();
-  await waitFor(() => expect(screen.getByLabelText("שם משתמש")).toBeInTheDocument());
+  await waitFor(() => expect(screen.getByLabelText("אימייל")).toBeInTheDocument());
   expect(screen.queryByRole("button", { name: "שכחתי סיסמה?" })).not.toBeInTheDocument();
 });
 
