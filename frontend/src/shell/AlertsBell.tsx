@@ -126,7 +126,7 @@ export default function AlertsBell({ alertsCount = 0 }: AlertsBellProps) {
         <div
           role="dialog"
           aria-label="התראות פתוחות"
-          className="absolute end-0 top-full z-40 mt-2 flex max-h-[70vh] w-80 max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-lg"
+          className="fixed left-1/2 top-16 z-40 flex max-h-[70vh] w-80 max-w-[calc(100vw-2rem)] -translate-x-1/2 flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-lg"
         >
           <div className="flex items-center justify-between border-b px-4 py-2">
             <span className="text-sm font-semibold text-slate-900">התראות פתוחות</span>
