@@ -182,8 +182,8 @@ export default function SignupPage() {
   }
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-white">
-      <div className="w-96 rounded-xl bg-white p-6 shadow">
+    <div className="flex min-h-screen items-center justify-center bg-white p-4">
+      <div className="w-full max-w-96 rounded-xl bg-white p-6 shadow">
         <h1 className="mb-4 text-center text-xl font-bold">הרשמה</h1>
 
         {enabled === null && (
@@ -287,7 +287,7 @@ export default function SignupPage() {
                 <code
                   data-testid="totp-secret"
                   dir="ltr"
-                  className="flex-1 overflow-x-auto rounded border bg-white p-2 font-mono text-sm"
+                  className="min-w-0 flex-1 break-all rounded border bg-white p-2 font-mono text-sm"
                 >
                   {totpSecret}
                 </code>

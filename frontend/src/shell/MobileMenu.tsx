@@ -71,7 +71,7 @@ export default function MobileMenu() {
             role="dialog"
             aria-modal="true"
             aria-label="תפריט"
-            className="fixed inset-y-0 left-0 z-40 flex w-72 max-w-[80%] flex-col gap-4 overflow-y-auto bg-white p-4 shadow-xl"
+            className="fixed inset-y-0 left-0 z-40 flex w-72 max-w-[80%] flex-col gap-4 overflow-y-auto bg-white px-4 pt-4 pb-24 shadow-xl"
           >
             <div className="flex items-start justify-between">
               <div>

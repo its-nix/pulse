@@ -166,8 +166,8 @@ export default function ResetPasswordPage() {
   }
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-white">
-      <div className="w-96 rounded-xl bg-white p-6 shadow">
+    <div className="flex min-h-screen items-center justify-center bg-white p-4">
+      <div className="w-full max-w-96 rounded-xl bg-white p-6 shadow">
         <h1 className="mb-4 text-center text-xl font-bold">איפוס סיסמה</h1>
 
         {enabled === null && (

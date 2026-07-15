@@ -47,6 +47,8 @@ test("the hamburger opens the drawer, which shows name, logout, security badge a
     within(dialog).getByText("רשת סלולרית נפרדת (APN פרטי) — מנותק מרשת הבנק"),
   ).toBeInTheDocument();
   expect(within(dialog).getByLabelText("שעון").textContent).toMatch(/^\d{2}:\d{2}:\d{2}$/);
+  // Bottom clearance so the clock/badge clear the fixed BottomNav bar (pb-24).
+  expect(dialog).toHaveClass("pb-24");
 });
 
 test("aria-expanded reflects the open state", () => {
