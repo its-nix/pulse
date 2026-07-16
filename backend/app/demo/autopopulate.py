@@ -48,6 +48,7 @@ import logging
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -209,14 +210,27 @@ async def _emit_scenario_readings(
         )
     ).all()
 
-    for now in tick_times:
-        for point_id, parameter, nominal, equipment_id, baseline in point_rows:
-            base = value_at(point_id, parameter, nominal, now, seed)
-            composed = scenario_value(
-                equipment_id, parameter, base, nominal, now, runs_by_equipment,
-                equipment_baseline=baseline,
-            )
-            db.add(Reading(ts=now, point_id=point_id, value=composed, quality=0))
+    # Collision-safe: the live simulator may already have written a reading at
+    # (ts, point_id) for these recent tick_times (a re-seed onto an existing
+    # DB — the demo reset keeps `readings` for history). ON CONFLICT DO UPDATE
+    # so the scenario's ELEVATED value overwrites the sim's normal one (plain
+    # DO NOTHING would keep the normal value and the storyline wouldn't trip).
+    values = [
+        {"ts": now, "point_id": point_id, "value": scenario_value(
+            equipment_id, parameter,
+            value_at(point_id, parameter, nominal, now, seed),
+            nominal, now, runs_by_equipment, equipment_baseline=baseline,
+        ), "quality": 0}
+        for now in tick_times
+        for point_id, parameter, nominal, equipment_id, baseline in point_rows
+    ]
+    if values:
+        stmt = pg_insert(Reading).values(values)
+        stmt = stmt.on_conflict_do_update(
+            index_elements=["ts", "point_id"],
+            set_={"value": stmt.excluded.value, "quality": stmt.excluded.quality},
+        )
+        await db.execute(stmt)
     await db.commit()
 
 
