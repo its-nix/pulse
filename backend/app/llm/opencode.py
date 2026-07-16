@@ -13,6 +13,17 @@ JSON matching the expected shape ("malformed"). A transport-level failure
 returns `None` immediately. So: malformed-then-valid -> exactly 2 calls,
 used; malformed-twice -> exactly 2 calls, `None`; timeout/non-200 -> exactly
 1 call, `None`.
+
+429 exception (rate limiting): a `429 Too Many Requests` is the ONE
+transport failure that does not collapse to `None` — it raises
+`RateLimitedError` out of `narrate()` instead. The narration pass
+(`app.llm.narrate`) treats that as "the free-tier limit is exhausted right
+now", trips a per-pass circuit breaker so it stops hammering the provider,
+and DEFERS the alert (leaves `explanation` NULL) so a later cycle retries it
+once the window resets — rather than burning a permanent template on it. A
+429 is logged at DEBUG (not WARNING): a rate-limited free tier is expected
+and must not spam the logs (the observed failure mode was ~98 429-WARNINGs
+per 2 minutes). See `app.llm.narrate` for the breaker + bounded-defer policy.
 """
 
 from __future__ import annotations
@@ -27,6 +38,15 @@ from app.core.config import settings
 from app.llm.provider import LLMProvider, Narration, NarrationContext
 
 logger = logging.getLogger(__name__)
+
+
+class RateLimitedError(Exception):
+    """The provider returned `429 Too Many Requests`. Raised out of
+    `OpenCodeProvider.narrate()` (not collapsed to `None` like other transport
+    failures) so `app.llm.narrate` can trip its per-pass circuit breaker and
+    defer the alert for a later cycle instead of writing a permanent template.
+    Carries no payload — its type is the whole signal."""
+
 
 _RETRY_NUDGE = "\n\nהחזר JSON תקין בלבד, בפורמט המבוקש, ללא טקסט נוסף ולא markdown."
 
@@ -133,6 +153,16 @@ class OpenCodeProvider(LLMProvider):
             response.raise_for_status()
             data = response.json()
             return str(data["choices"][0]["message"]["content"])
+        except httpx.HTTPStatusError as exc:
+            # 429 is expected on a rate-limited free tier — log at DEBUG (not
+            # WARNING) so it can't spam the logs, and raise so the pass can
+            # defer rather than permanently template. Any other non-2xx is a
+            # real failure: WARNING + None (unchanged behavior).
+            if exc.response.status_code == 429:
+                logger.debug("OpenCode rate limited (429); deferring narration")
+                raise RateLimitedError() from exc
+            logger.warning("OpenCode call failed: %s", exc)
+            return None
         except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
             logger.warning("OpenCode call failed: %s", exc)
             return None
@@ -162,6 +192,10 @@ class OpenCodeProvider(LLMProvider):
             if retry_content is None:
                 return None
             return _parse_narration(retry_content)
+        except RateLimitedError:
+            # Distinct from every other failure: propagate so the pass can
+            # trip its circuit breaker and defer, not fall back to a template.
+            raise
         except Exception:
             logger.exception("OpenCode narrate() failed unexpectedly")
             return None

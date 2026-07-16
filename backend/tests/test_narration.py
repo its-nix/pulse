@@ -531,6 +531,24 @@ async def test_opencode_provider_non_200_returns_none_no_retry(opencode_settings
     assert route.call_count == 1
 
 
+@pytest.mark.asyncio
+@respx.mock
+async def test_opencode_provider_429_raises_rate_limited_no_retry(opencode_settings):
+    """A 429 is the one transport failure that does NOT collapse to None: it
+    raises RateLimitedError (once, no retry) so the pass can defer instead of
+    permanently templating the alert."""
+    from app.llm.opencode import RateLimitedError
+
+    route = respx.post(_CHAT_URL).mock(
+        return_value=httpx.Response(429, json={"error": "rate limited"})
+    )
+    provider = OpenCodeProvider()
+
+    with pytest.raises(RateLimitedError):
+        await provider.narrate(_context("vibration_rms"))
+    assert route.call_count == 1
+
+
 # --- Live VPS deploy finding: timeout must come from settings, not a --------
 # hardcoded constant (`_TIMEOUT_S = 10.0` used to live in app.llm.opencode).
 # The resolved production narration model (qwen3.7-plus, a reasoning model)
@@ -1023,3 +1041,84 @@ async def test_narrate_new_alerts_bounds_provider_concurrency(db, monkeypatch):
         await db.refresh(a)
         assert a.explanation == "הסבר עברי"
         assert a.narration_source == "llm"
+
+
+# --- 429 rate-limit: circuit breaker + bounded defer ------------------------
+
+
+@pytest.mark.asyncio
+async def test_narrate_new_alerts_429_trips_breaker_and_defers(db, monkeypatch):
+    """A rate-limited (429) pass must NOT storm the provider and must NOT
+    permanently template recent alerts: the first 429 trips a per-pass circuit
+    breaker so at most ~one concurrent wave of calls is made (not one per
+    alert), and every rate-limited recent alert is left un-narrated (NULL) so a
+    later cycle retries it with a real LLM answer.
+    """
+    from app.llm.narrate import _CONCURRENCY
+    from app.llm.opencode import RateLimitedError
+
+    monkeypatch.setattr(settings, "opencode_api_key", "test-key")
+
+    state = {"calls": 0}
+
+    class _RateLimitedProvider:
+        async def narrate(self, context):
+            state["calls"] += 1
+            raise RateLimitedError()
+
+    monkeypatch.setattr("app.llm.narrate.OpenCodeProvider", _RateLimitedProvider)
+
+    branch = await make_branch(db)
+    eq = await make_equipment(db, branch)
+    alerts = []
+    now = datetime.now(UTC)
+    for i in range(20):
+        point = await make_point(db, eq, f"vibration_rms_{i}")
+        finding = await make_finding(db, point)
+        # Recent alerts (opened just now) -> deferred, not templated.
+        alert = await make_alert(db, finding, branch, eq, opened_at=now)
+        alerts.append(alert)
+
+    count = await narrate_new_alerts(db, limit=20)
+
+    # Nothing narrated this pass — all deferred for a later cycle.
+    assert count == 0
+    # Storm stopped: the breaker capped provider calls at one concurrent wave,
+    # not one-per-alert (which would be 20).
+    assert state["calls"] <= _CONCURRENCY
+    for a in alerts:
+        await db.refresh(a)
+        assert a.explanation is None  # left NULL, will retry next cycle
+
+
+@pytest.mark.asyncio
+async def test_narrate_new_alerts_429_templates_aged_alerts_bound(db, monkeypatch):
+    """The "never un-narrated indefinitely" bound: an alert older than
+    _DEFER_MAX_AGE that is still un-narrated gets a template even while the
+    provider is rate-limited — so a sustained 429 outage never leaves an alert
+    NULL forever."""
+    from app.llm.narrate import _DEFER_MAX_AGE
+    from app.llm.opencode import RateLimitedError
+
+    monkeypatch.setattr(settings, "opencode_api_key", "test-key")
+
+    class _RateLimitedProvider:
+        async def narrate(self, context):
+            raise RateLimitedError()
+
+    monkeypatch.setattr("app.llm.narrate.OpenCodeProvider", _RateLimitedProvider)
+
+    branch = await make_branch(db)
+    eq = await make_equipment(db, branch)
+    point = await make_point(db, eq)
+    finding = await make_finding(db, point)
+    aged_opened_at = datetime.now(UTC) - _DEFER_MAX_AGE - timedelta(minutes=1)
+    alert = await make_alert(db, finding, branch, eq, opened_at=aged_opened_at)
+
+    count = await narrate_new_alerts(db)
+
+    assert count == 1
+    await db.refresh(alert)
+    assert alert.explanation is not None
+    assert _is_hebrew(alert.explanation)
+    assert alert.narration_source == "template"

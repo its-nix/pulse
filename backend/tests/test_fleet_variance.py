@@ -65,9 +65,30 @@ async def _open_finding_count(db) -> int:
     ).scalar_one()
 
 
+def _band_for_recipe(recipe) -> str:
+    """Recompute the band a recipe drives, from the real scoring deductions."""
+    ded = {
+        FindingSeverity.CRITICAL: 30,
+        FindingSeverity.WARNING: 12,
+        FindingSeverity.TREND: 8,
+    }
+    weights = {
+        BuildingSystem.HVAC: 0.35,
+        BuildingSystem.ELECTRICAL: 0.25,
+        BuildingSystem.UPS: 0.25,
+        BuildingSystem.ENVIRONMENT: 0.15,
+    }
+    sysd: dict[BuildingSystem, int] = {}
+    for system, severity in recipe:
+        sysd[system] = sysd.get(system, 0) + ded[severity]
+    score = 100 - sum(weights[s] * min(100, d) for s, d in sysd.items())
+    return band(score)
+
+
 def test_recipe_for_is_deterministic_and_hits_target_split():
     """The pure assignment: same id -> same recipe, and a contiguous id range
-    splits ~60/25/15 green/orange/red regardless of the starting id."""
+    splits ~88/8/4 green/orange/red (mostly green) regardless of the starting
+    id — 200 contiguous ids == exactly 8 full cycles of the 25-bucket wheel."""
     for base in (1, 141, 5000):
         bands: dict[str, int] = {"green": 0, "orange": 0, "red": 0}
         for offset in range(200):
@@ -77,27 +98,25 @@ def test_recipe_for_is_deterministic_and_hits_target_split():
             if recipe is None:
                 bands["green"] += 1
                 continue
-            # Recompute the band the recipe drives, from the real deductions.
-            sysd: dict[BuildingSystem, int] = {}
-            ded = {
-                FindingSeverity.CRITICAL: 30,
-                FindingSeverity.WARNING: 12,
-                FindingSeverity.TREND: 8,
-            }
-            for system, severity in recipe:
-                sysd[system] = sysd.get(system, 0) + ded[severity]
-            weights = {
-                BuildingSystem.HVAC: 0.35,
-                BuildingSystem.ELECTRICAL: 0.25,
-                BuildingSystem.UPS: 0.25,
-                BuildingSystem.ENVIRONMENT: 0.15,
-            }
-            score = 100 - sum(weights[s] * min(100, d) for s, d in sysd.items())
-            bands[band(score)] += 1
-        # 200 contiguous ids -> exactly 10 full cycles of the 20-bucket wheel.
-        assert bands["green"] == 120  # 60%
-        assert bands["orange"] == 50  # 25%
-        assert bands["red"] == 30  # 15%
+            bands[_band_for_recipe(recipe)] += 1
+        # 8 cycles * (22 green [21 empty + 1 light trend], 2 orange, 1 red).
+        assert bands["green"] == 176  # 88%
+        assert bands["orange"] == 16  # 8%
+        assert bands["red"] == 8  # 4%
+        # Mostly green, meaningful orange, a small red tail.
+        assert bands["green"] > bands["orange"] > bands["red"] > 0
+
+
+def test_total_open_findings_is_bounded():
+    """The whole point of the re-tune: the seeder can't balloon the alert feed.
+    Over a full 200-branch fleet the total findings it would open stays well
+    under ~120 (the old cut opened ~235), so once materialized the alert feed
+    is a short watch-list, not a wall of red."""
+    total = sum(len(_recipe_for(i) or []) for i in range(1, 201))
+    assert total < 120
+    # And it isn't accidentally near-empty either — variance must still be
+    # visible across the fleet.
+    assert total > 20
 
 
 @pytest.mark.asyncio
