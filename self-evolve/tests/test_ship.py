@@ -1,0 +1,316 @@
+"""Tests for selfevolve.ship — deploy/smoke/rollback primitives.
+
+Every test patches ``selfevolve.ship._run`` — the single subprocess seam
+through which every ssh/git-archive/curl invocation in this module flows —
+so no real network or VPS access is exercised, and the real deploy never
+runs here (that happens in Task 6's guarded dry-run).
+"""
+
+from __future__ import annotations
+
+import subprocess
+from unittest.mock import patch
+
+import pytest
+
+from selfevolve.config import Config
+from selfevolve.ship import (
+    DeployError,
+    SmokeResult,
+    deploy,
+    deployed_commit,
+    range_deleted_files,
+    range_has_migration,
+    rollback,
+    smoke,
+)
+
+
+@pytest.fixture
+def cfg(tmp_path) -> Config:
+    return Config(repo_root=tmp_path, vps_host="vps")
+
+
+def _ok(stdout: str = "") -> subprocess.CompletedProcess:
+    return subprocess.CompletedProcess(args=[], returncode=0, stdout=stdout, stderr="")
+
+
+def _fail(stderr: str = "boom") -> subprocess.CompletedProcess:
+    return subprocess.CompletedProcess(args=[], returncode=1, stdout="", stderr=stderr)
+
+
+class TestDeploySequence:
+    def test_minimal_sequence_no_deletes_no_migration(self, cfg):
+        with patch("selfevolve.ship._run", return_value=_ok()) as mock_run:
+            deploy(cfg, "abc123", migrated=False, deleted_files=False)
+
+        cmds = [c.args[0] for c in mock_run.call_args_list]
+        assert cmds == [
+            "git archive --format=tar abc123 | ssh vps 'tar -x -C /root/pdm'",
+            "ssh vps 'cd /root/pdm/frontend && npm run build'",
+            "ssh vps 'cd /root/pdm/deploy && docker compose build backend && "
+            "docker compose up -d --force-recreate --no-deps backend'",
+            "ssh vps 'echo -n abc123 > /root/pdm/.deployed_sha'",
+        ]
+
+    def test_archive_runs_from_repo_root_never_a_subdir(self, cfg):
+        with patch("selfevolve.ship._run", return_value=_ok()) as mock_run:
+            deploy(cfg, "abc123", migrated=False, deleted_files=False)
+
+        archive_call = mock_run.call_args_list[0]
+        assert archive_call.args[0].startswith("git archive --format=tar abc123")
+        assert archive_call.kwargs.get("cwd") == cfg.repo_root
+
+    def test_deleted_files_adds_rm_and_reextract_for_frontend_and_backend(self, cfg):
+        with patch("selfevolve.ship._run", return_value=_ok()) as mock_run:
+            deploy(cfg, "abc123", migrated=False, deleted_files=True)
+
+        cmds = [c.args[0] for c in mock_run.call_args_list]
+        assert cmds == [
+            "git archive --format=tar abc123 | ssh vps 'tar -x -C /root/pdm'",
+            "ssh vps 'rm -rf /root/pdm/frontend/src'",
+            "git archive --format=tar abc123 frontend/src | ssh vps 'tar -x -C /root/pdm'",
+            "ssh vps 'rm -rf /root/pdm/backend/app'",
+            "git archive --format=tar abc123 backend/app | ssh vps 'tar -x -C /root/pdm'",
+            "ssh vps 'cd /root/pdm/frontend && npm run build'",
+            "ssh vps 'cd /root/pdm/deploy && docker compose build backend && "
+            "docker compose up -d --force-recreate --no-deps backend'",
+            "ssh vps 'echo -n abc123 > /root/pdm/.deployed_sha'",
+        ]
+
+    def test_no_delete_steps_when_deleted_files_false(self, cfg):
+        with patch("selfevolve.ship._run", return_value=_ok()) as mock_run:
+            deploy(cfg, "abc123", migrated=False, deleted_files=False)
+
+        cmds = [c.args[0] for c in mock_run.call_args_list]
+        assert not any("rm -rf" in cmd for cmd in cmds)
+
+    def test_migrated_adds_alembic_upgrade_step(self, cfg):
+        with patch("selfevolve.ship._run", return_value=_ok()) as mock_run:
+            deploy(cfg, "abc123", migrated=True, deleted_files=False)
+
+        cmds = [c.args[0] for c in mock_run.call_args_list]
+        assert (
+            "ssh vps 'cd /root/pdm/deploy && docker compose exec -T backend "
+            "uv run --no-sync alembic upgrade head'" in cmds
+        )
+        # migrate happens after backend rebuild, before recording the sha
+        rebuild_idx = next(i for i, c in enumerate(cmds) if "docker compose build backend" in c)
+        migrate_idx = next(i for i, c in enumerate(cmds) if "alembic upgrade head" in c)
+        record_idx = next(i for i, c in enumerate(cmds) if ".deployed_sha" in c)
+        assert rebuild_idx < migrate_idx < record_idx
+
+    def test_no_migrate_step_when_migrated_false(self, cfg):
+        with patch("selfevolve.ship._run", return_value=_ok()) as mock_run:
+            deploy(cfg, "abc123", migrated=False, deleted_files=False)
+
+        cmds = [c.args[0] for c in mock_run.call_args_list]
+        assert not any("alembic" in cmd for cmd in cmds)
+
+    def test_full_sequence_order_with_both_flags(self, cfg):
+        with patch("selfevolve.ship._run", return_value=_ok()) as mock_run:
+            deploy(cfg, "abc123", migrated=True, deleted_files=True)
+
+        cmds = [c.args[0] for c in mock_run.call_args_list]
+
+        def idx(substr):
+            return next(i for i, c in enumerate(cmds) if substr in c)
+
+        assert idx("git archive --format=tar abc123 |") < idx("rm -rf /root/pdm/frontend/src")
+        assert idx("rm -rf /root/pdm/frontend/src") < idx("frontend/src | ssh")
+        assert idx("frontend/src | ssh") < idx("rm -rf /root/pdm/backend/app")
+        assert idx("rm -rf /root/pdm/backend/app") < idx("backend/app | ssh")
+        assert idx("backend/app | ssh") < idx("npm run build")
+        assert idx("npm run build") < idx("docker compose build backend")
+        assert idx("docker compose build backend") < idx("alembic upgrade head")
+        assert idx("alembic upgrade head") < idx(".deployed_sha")
+
+    def test_raises_deploy_error_on_step_failure(self, cfg):
+        with patch("selfevolve.ship._run", return_value=_fail("archive exploded")):
+            with pytest.raises(DeployError):
+                deploy(cfg, "abc123", migrated=False, deleted_files=False)
+
+    def test_stops_after_first_failing_step(self, cfg):
+        # archive succeeds, frontend build fails -> backend rebuild + record must NOT run
+        results = [_ok(), _fail("npm build failed")]
+        with patch("selfevolve.ship._run", side_effect=results) as mock_run:
+            with pytest.raises(DeployError, match="frontend build"):
+                deploy(cfg, "abc123", migrated=False, deleted_files=False)
+        assert mock_run.call_count == 2
+
+    def test_uses_configured_vps_host_not_a_hardcoded_literal(self, tmp_path):
+        cfg = Config(repo_root=tmp_path, vps_host="my-other-host")
+        with patch("selfevolve.ship._run", return_value=_ok()) as mock_run:
+            deploy(cfg, "abc123", migrated=False, deleted_files=False)
+        cmds = [c.args[0] for c in mock_run.call_args_list]
+        assert all("ssh my-other-host" in c for c in cmds if "ssh" in c)
+        assert not any("ssh vps" in c for c in cmds)
+
+
+class TestDeployedCommit:
+    def test_reads_deployed_sha_from_vps(self, cfg):
+        with patch("selfevolve.ship._run", return_value=_ok("abc123\n")) as mock_run:
+            sha = deployed_commit(cfg)
+        assert sha == "abc123"
+        mock_run.assert_called_once_with("ssh vps 'cat /root/pdm/.deployed_sha'")
+
+    def test_raises_deploy_error_when_ssh_fails(self, cfg):
+        with patch("selfevolve.ship._run", return_value=_fail("no such file")):
+            with pytest.raises(DeployError):
+                deployed_commit(cfg)
+
+
+class TestRollback:
+    def test_rollback_redeploys_the_given_sha(self, cfg):
+        with patch("selfevolve.ship.deploy") as mock_deploy:
+            rollback(cfg, "prev999")
+        mock_deploy.assert_called_once_with(cfg, "prev999", migrated=False, deleted_files=True)
+
+    def test_rollback_never_runs_migrations(self, cfg):
+        # end-to-end through the real deploy(), via the _run seam
+        with patch("selfevolve.ship._run", return_value=_ok()) as mock_run:
+            rollback(cfg, "prev999")
+        cmds = [c.args[0] for c in mock_run.call_args_list]
+        assert not any("alembic" in cmd for cmd in cmds)
+
+
+class TestRangeHelpers:
+    def test_range_deleted_files_true_when_diff_lists_paths(self):
+        with patch("selfevolve.ship._run", return_value=_ok("frontend/src/old.ts\n")) as mock_run:
+            assert range_deleted_files("base", "head") is True
+        mock_run.assert_called_once_with("git diff --diff-filter=D --name-only base..head")
+
+    def test_range_deleted_files_false_when_diff_empty(self):
+        with patch("selfevolve.ship._run", return_value=_ok("")):
+            assert range_deleted_files("base", "head") is False
+
+    def test_range_deleted_files_raises_on_git_failure(self):
+        with patch("selfevolve.ship._run", return_value=_fail("bad revision")):
+            with pytest.raises(DeployError):
+                range_deleted_files("base", "head")
+
+    def test_range_has_migration_true_when_versions_path_present(self):
+        diff = "backend/app/api/energy.py\nbackend/migrations/versions/1234_add_col.py\n"
+        with patch("selfevolve.ship._run", return_value=_ok(diff)) as mock_run:
+            assert range_has_migration("base", "head") is True
+        mock_run.assert_called_once_with("git diff --name-only base..head")
+
+    def test_range_has_migration_false_when_no_versions_path(self):
+        diff = "backend/app/api/energy.py\nfrontend/src/App.tsx\n"
+        with patch("selfevolve.ship._run", return_value=_ok(diff)):
+            assert range_has_migration("base", "head") is False
+
+    def test_range_has_migration_raises_on_git_failure(self):
+        with patch("selfevolve.ship._run", return_value=_fail("bad revision")):
+            with pytest.raises(DeployError):
+                range_has_migration("base", "head")
+
+
+class TestSmoke:
+    def test_ok_true_when_all_checks_pass(self, cfg):
+        responses = [
+            _ok("200"),
+            _ok("200"),
+            _ok('{"detail":"bad_credentials"}\n401'),
+            _ok("harmless info line\n"),
+        ]
+        with patch("selfevolve.ship._run", side_effect=responses):
+            result = smoke(cfg)
+        assert isinstance(result, SmokeResult)
+        assert result.ok is True
+        assert result.checks["app_root"] == "200"
+        assert result.checks["signup_enabled"] == "200"
+        assert result.checks["login_bad_credentials"] == "401 bad_credentials"
+        assert result.checks["backend_log"] == "clean"
+
+    def test_ok_false_when_login_body_lacks_bad_credentials_marker(self, cfg):
+        responses = [
+            _ok("200"),
+            _ok("200"),
+            _ok("some body without the word\n401"),
+            _ok("clean log, nothing bad here\n"),
+        ]
+        with patch("selfevolve.ship._run", side_effect=responses):
+            result = smoke(cfg)
+        assert result.ok is False
+        assert result.checks["login_bad_credentials"] != "401 bad_credentials"
+
+    def test_ok_false_when_login_check_returns_500(self, cfg):
+        responses = [
+            _ok("200"),
+            _ok("200"),
+            _ok('{"detail":"internal_error"}\n500'),
+            _ok("harmless info line\n"),
+        ]
+        with patch("selfevolve.ship._run", side_effect=responses):
+            result = smoke(cfg)
+        assert result.ok is False
+        assert "500" in result.checks["login_bad_credentials"]
+        assert result.checks["login_bad_credentials"] != "401 bad_credentials"
+
+    def test_ok_false_when_app_root_non_200(self, cfg):
+        responses = [
+            _ok("502"),
+            _ok("200"),
+            _ok('{"detail":"bad_credentials"}\n401'),
+            _ok("harmless info line\n"),
+        ]
+        with patch("selfevolve.ship._run", side_effect=responses):
+            result = smoke(cfg)
+        assert result.ok is False
+        assert result.checks["app_root"] == "502"
+
+    def test_ok_false_when_signup_endpoint_non_200(self, cfg):
+        responses = [
+            _ok("200"),
+            _ok("404"),
+            _ok('{"detail":"bad_credentials"}\n401'),
+            _ok("harmless info line\n"),
+        ]
+        with patch("selfevolve.ship._run", side_effect=responses):
+            result = smoke(cfg)
+        assert result.ok is False
+        assert result.checks["signup_enabled"] == "404"
+
+    def test_ok_false_when_backend_log_has_error(self, cfg):
+        responses = [
+            _ok("200"),
+            _ok("200"),
+            _ok('{"detail":"bad_credentials"}\n401'),
+            _ok("startup ok\nERROR: something broke\n"),
+        ]
+        with patch("selfevolve.ship._run", side_effect=responses):
+            result = smoke(cfg)
+        assert result.ok is False
+        assert "ERROR" in result.checks["backend_log"]
+
+    def test_ok_false_when_backend_log_has_traceback(self, cfg):
+        responses = [
+            _ok("200"),
+            _ok("200"),
+            _ok('{"detail":"bad_credentials"}\n401'),
+            _ok("Traceback (most recent call last):\n"),
+        ]
+        with patch("selfevolve.ship._run", side_effect=responses):
+            result = smoke(cfg)
+        assert result.ok is False
+
+    def test_login_check_uses_seeded_user_and_a_wrong_password(self, cfg):
+        with patch("selfevolve.ship._run", return_value=_ok("200")) as mock_run:
+            smoke(cfg)
+        login_call = mock_run.call_args_list[2]
+        cmd = login_call.args[0]
+        assert "/api/auth/login" in cmd
+        assert "arik" in cmd
+        assert "-X POST" in cmd
+
+    def test_all_checks_recorded_even_when_some_fail(self, cfg):
+        responses = [_ok("500"), _ok("500"), _ok("body\n500"), _ok("ERROR\n")]
+        with patch("selfevolve.ship._run", side_effect=responses):
+            result = smoke(cfg)
+        assert set(result.checks.keys()) == {
+            "app_root",
+            "signup_enabled",
+            "login_bad_credentials",
+            "backend_log",
+        }
