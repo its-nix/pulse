@@ -54,27 +54,35 @@ class Config:
     poll_seconds: int = 60
     max_deploys_per_hour: int = 4
     labels: Labels = field(default_factory=Labels)
-    pause_file: Path = field(default_factory=lambda: _REPO_ROOT / "self-evolve" / "PAUSE")
-    deploy_count_file: Path = field(
-        default_factory=lambda: _REPO_ROOT / "self-evolve" / ".deploy_count"
-    )
+    # `None` here means "not explicitly provided" — __post_init__ derives the
+    # real default from `repo_root` (not the module-global `_REPO_ROOT`), so
+    # that direct construction (e.g. `Config(repo_root=tmp_path)`) and
+    # `load_config()` behave identically. An explicit value always wins.
+    pause_file: Path | None = None
+    deploy_count_file: Path | None = None
     denylist: tuple[str, ...] = DEFAULT_DENYLIST
     telegram_chat: str = _DEFAULT_TELEGRAM_CHAT
+
+    def __post_init__(self) -> None:
+        if self.pause_file is None:
+            object.__setattr__(self, "pause_file", self.repo_root / "self-evolve" / "PAUSE")
+        if self.deploy_count_file is None:
+            object.__setattr__(
+                self, "deploy_count_file", self.repo_root / "self-evolve" / ".deploy_count"
+            )
 
 
 def load_config() -> Config:
     """Build a `Config` from defaults, overridden by `SELF_EVOLVE_*` env vars."""
     repo_root = Path(os.environ["SELF_EVOLVE_REPO_ROOT"]) if "SELF_EVOLVE_REPO_ROOT" in os.environ else _REPO_ROOT
 
-    pause_file = (
-        Path(os.environ["SELF_EVOLVE_PAUSE_FILE"])
-        if "SELF_EVOLVE_PAUSE_FILE" in os.environ
-        else repo_root / "self-evolve" / "PAUSE"
-    )
+    # Leave pause_file/deploy_count_file unset (None) unless an env override
+    # is present — Config.__post_init__ derives the default from repo_root.
+    pause_file = Path(os.environ["SELF_EVOLVE_PAUSE_FILE"]) if "SELF_EVOLVE_PAUSE_FILE" in os.environ else None
     deploy_count_file = (
         Path(os.environ["SELF_EVOLVE_DEPLOY_COUNT_FILE"])
         if "SELF_EVOLVE_DEPLOY_COUNT_FILE" in os.environ
-        else repo_root / "self-evolve" / ".deploy_count"
+        else None
     )
 
     return Config(

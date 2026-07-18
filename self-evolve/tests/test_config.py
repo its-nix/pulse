@@ -91,6 +91,29 @@ def test_load_config_path_env_overrides(monkeypatch, tmp_path):
     assert cfg.deploy_count_file == custom_count
 
 
+def test_direct_construction_derives_paths_from_given_repo_root(tmp_path):
+    """Config(repo_root=tmp_path) must NOT silently fall back to the real
+    repo's self-evolve/PAUSE and .deploy_count (regression: the old
+    default_factory closed over the module-global _REPO_ROOT instead of the
+    instance's repo_root field)."""
+    cfg = Config(repo_root=tmp_path)
+
+    assert cfg.pause_file == tmp_path / "self-evolve" / "PAUSE"
+    assert cfg.deploy_count_file == tmp_path / "self-evolve" / ".deploy_count"
+    assert str(tmp_path) in str(cfg.pause_file)
+    assert str(tmp_path) in str(cfg.deploy_count_file)
+
+
+def test_direct_construction_explicit_paths_win_over_derived_default(tmp_path):
+    custom_pause = tmp_path / "elsewhere" / "PAUSE"
+    custom_count = tmp_path / "elsewhere" / "count"
+
+    cfg = Config(repo_root=tmp_path, pause_file=custom_pause, deploy_count_file=custom_count)
+
+    assert cfg.pause_file == custom_pause
+    assert cfg.deploy_count_file == custom_count
+
+
 def test_denylist_is_a_tuple_of_str():
     cfg = load_config()
     assert isinstance(cfg.denylist, tuple)
