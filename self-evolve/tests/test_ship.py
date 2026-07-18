@@ -8,6 +8,7 @@ runs here (that happens in Task 6's guarded dry-run).
 
 from __future__ import annotations
 
+import shlex
 import subprocess
 from unittest.mock import patch
 
@@ -146,6 +147,28 @@ class TestDeploySequence:
         assert all("ssh my-other-host" in c for c in cmds if "ssh" in c)
         assert not any("ssh vps" in c for c in cmds)
 
+    def test_sha_with_shell_metacharacters_is_quoted_in_archive_command(self, cfg):
+        dangerous_sha = "abc; touch /tmp/pwned"
+        with patch("selfevolve.ship._run", return_value=_ok()) as mock_run:
+            deploy(cfg, dangerous_sha, migrated=False, deleted_files=False)
+        cmds = [c.args[0] for c in mock_run.call_args_list]
+        archive_cmd = cmds[0]
+        assert "git archive --format=tar abc; touch /tmp/pwned" not in archive_cmd
+        assert shlex.quote(dangerous_sha) in archive_cmd
+        record_cmd = next(c for c in cmds if ".deployed_sha" in c)
+        assert f"echo -n {dangerous_sha} >" not in record_cmd
+        assert shlex.quote(dangerous_sha) in record_cmd
+
+    def test_vps_host_with_shell_metacharacters_is_quoted(self, tmp_path):
+        dangerous_host = "vps; rm -rf /"
+        cfg = Config(repo_root=tmp_path, vps_host=dangerous_host)
+        with patch("selfevolve.ship._run", return_value=_ok()) as mock_run:
+            deploy(cfg, "abc123", migrated=False, deleted_files=False)
+        cmds = [c.args[0] for c in mock_run.call_args_list]
+        for cmd in cmds:
+            assert f"ssh {dangerous_host} " not in cmd
+        assert any(shlex.quote(dangerous_host) in c for c in cmds)
+
 
 class TestDeployedCommit:
     def test_reads_deployed_sha_from_vps(self, cfg):
@@ -204,6 +227,16 @@ class TestRangeHelpers:
         with patch("selfevolve.ship._run", return_value=_fail("bad revision")):
             with pytest.raises(DeployError):
                 range_has_migration("base", "head")
+
+    def test_range_has_migration_false_for_non_backend_versions_path(self):
+        diff = "docs/migrations/versions/example.py\nfrontend/src/App.tsx\n"
+        with patch("selfevolve.ship._run", return_value=_ok(diff)):
+            assert range_has_migration("base", "head") is False
+
+    def test_range_has_migration_true_for_backend_versions_path(self):
+        diff = "backend/migrations/versions/1234_add.py\n"
+        with patch("selfevolve.ship._run", return_value=_ok(diff)):
+            assert range_has_migration("base", "head") is True
 
 
 class TestSmoke:

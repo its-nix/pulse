@@ -80,7 +80,7 @@ def _run(cmd: str, *, cwd: Path | None = None) -> subprocess.CompletedProcess[st
 
 def _ssh(cfg: Config, remote_cmd: str) -> subprocess.CompletedProcess[str]:
     """Run `remote_cmd` on the VPS over the passwordless ssh alias."""
-    return _run(f"ssh {cfg.vps_host} {shlex.quote(remote_cmd)}")
+    return _run(f"ssh {shlex.quote(cfg.vps_host)} {shlex.quote(remote_cmd)}")
 
 
 def _archive_to_vps(cfg: Config, sha: str, pathspec: str = "") -> subprocess.CompletedProcess[str]:
@@ -88,12 +88,18 @@ def _archive_to_vps(cfg: Config, sha: str, pathspec: str = "") -> subprocess.Com
 
     Run from `cfg.repo_root` (never a subdir — a subdir mangles the paths
     `tar` extracts on the other end).
+
+    `sha` is `shlex.quote`d before entering this shell string — it can be an
+    attacker-influenced ref (self-evolve ships LLM-authored branches), and
+    this whole command runs under `subprocess.run(..., shell=True)` on the
+    *local* host, so an unquoted sha with shell metacharacters would execute
+    locally, not just on the VPS.
     """
-    archive_cmd = f"git archive --format=tar {sha}"
+    archive_cmd = f"git archive --format=tar {shlex.quote(sha)}"
     if pathspec:
         archive_cmd = f"{archive_cmd} {pathspec}"
     remote_cmd = shlex.quote(f"tar -x -C {_REMOTE_ROOT}")
-    return _run(f"{archive_cmd} | ssh {cfg.vps_host} {remote_cmd}", cwd=cfg.repo_root)
+    return _run(f"{archive_cmd} | ssh {shlex.quote(cfg.vps_host)} {remote_cmd}", cwd=cfg.repo_root)
 
 
 def _require_ok(step: str, result: subprocess.CompletedProcess[str]) -> None:
@@ -135,6 +141,15 @@ def deploy(cfg: Config, sha: str, *, migrated: bool, deleted_files: bool) -> Non
         ),
     )
 
+    # Migration runs AFTER `docker compose up --force-recreate` above, not
+    # before — this is mechanism-forced, not a bug: alembic runs via
+    # `docker compose exec -T backend`, so it must exec into the already
+    # rebuilt+running container. Mitigated by: (a) migration-bearing changes
+    # are on the self-evolve DENYLIST, so an autonomous ship blocks+flags
+    # them for a human instead of auto-deploying — `migrated=True` only
+    # happens under human supervision; (b) Postgres DDL is transactional, so
+    # a failed migration self-rolls-back its own schema change; (c) any
+    # `DeployError` here still triggers the daemon's (Task 5) code rollback.
     if migrated:
         _require_ok(
             "migrate",
@@ -147,7 +162,7 @@ def deploy(cfg: Config, sha: str, *, migrated: bool, deleted_files: bool) -> Non
 
     _require_ok(
         "record deployed sha",
-        _ssh(cfg, f"echo -n {sha} > {_DEPLOYED_SHA_FILE}"),
+        _ssh(cfg, f"echo -n {shlex.quote(sha)} > {_DEPLOYED_SHA_FILE}"),
     )
 
 
@@ -158,7 +173,12 @@ def rollback(cfg: Config, to_sha: str) -> None:
     "downgrade to sha" primitive, and blindly running it while pointing
     older code at a possibly-newer schema is unsafe; schema rollback safety
     is out of scope here and is the caller's responsibility before
-    triggering one. `deleted_files` is always treated as True: since the
+    triggering one. This `migrated=False` rollback is safe in autonomous
+    mode precisely because migration-bearing changes are denylisted
+    (human-gated) — an autonomous ship never produces a deployed schema an
+    auto-rollback would need to downgrade; a human running a supervised
+    migration deploy owns schema rollback for that deploy.
+    `deleted_files` is always treated as True: since the
     direction of the rollback (older-vs-newer file layout) is not tracked
     by this function's signature, always cleaning + re-extracting the
     delete-gated paths is the safe default (a no-op re-extract is cheap;
@@ -180,7 +200,7 @@ def range_has_migration(base: str, head: str) -> bool:
     result = _run(f"git diff --name-only {base}..{head}")
     if result.returncode != 0:
         raise DeployError(f"git diff failed (exit {result.returncode}): {result.stderr.strip()}")
-    return any("migrations/versions/" in line for line in result.stdout.splitlines())
+    return any("backend/migrations/versions/" in line for line in result.stdout.splitlines())
 
 
 def _curl_status(cfg: Config, method: str, path: str) -> str:
