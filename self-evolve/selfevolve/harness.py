@@ -17,7 +17,6 @@ never invoke the real `git worktree` machinery or the real `claude` binary.
 from __future__ import annotations
 
 import json
-import re
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -129,43 +128,57 @@ def _extract_final_text(stdout: str) -> str | None:
     return text
 
 
-_JSON_OBJECT_RE = re.compile(r"\{.*\}", re.DOTALL)
+_DETAIL_TRUNCATE_LIMIT = 4000
+
+
+def _truncate(text: str, limit: int = _DETAIL_TRUNCATE_LIMIT) -> str:
+    if len(text) <= limit:
+        return text
+    return text[:limit] + f"... [truncated, {len(text)} chars total]"
 
 
 def _extract_outcome_json(text: str) -> dict | None:
-    """Layer 2: find the harness's own `{"outcome": ...}` JSON line inside
-    the final assistant text. Defensive against trailing prose, code
-    fences, or the object not being alone on its own line — tries, in
-    order: the whole text verbatim, each non-blank line from the bottom up,
-    then the last brace-delimited substring."""
+    """Layer 2, STRICT and fail-closed: find the harness's own final
+    `{"outcome": ...}` JSON line inside the final assistant text.
 
-    def _as_outcome_dict(candidate: str) -> dict | None:
-        try:
-            parsed = json.loads(candidate)
-        except (json.JSONDecodeError, ValueError):
-            return None
-        if isinstance(parsed, dict) and "outcome" in parsed:
-            return parsed
-        return None
+    The contract (see `prompts.py`) is that Claude's very last message ends
+    with exactly one STANDALONE JSON line. To defend against a failure
+    narration that merely *mentions* an example like
+    `{"outcome": "implemented"}` mid-sentence — Claude explaining what a
+    success report would have looked like, say — this deliberately does
+    NOT scan for brace-delimited substrings anywhere in the text, and does
+    NOT match a JSON object embedded inside a longer prose line.
 
-    whole = _as_outcome_dict(text.strip())
-    if whole is not None:
-        return whole
+    Scans non-blank lines from the END of `text`. A line that is only a
+    markdown code-fence marker (```` ``` ```` or ```` ```json ````) is
+    treated as blank and skipped rather than merged into an adjacent line.
+    Returns the parsed dict from the FIRST (bottom-most) line whose ENTIRE
+    stripped content is a JSON object — starts with `{`, ends with `}` —
+    that parses via `json.loads` into a `dict` containing an `"outcome"`
+    key. Any other content sharing that line disqualifies it: a regex
+    substring match is NOT sufficient, the whole stripped line must be the
+    JSON object.
 
-    for line in reversed(text.splitlines()):
-        stripped = line.strip().removeprefix("```json").removeprefix("```").removesuffix("```").strip()
+    Returns `None` if no line qualifies. Callers MUST treat `None` as
+    `outcome="error"` (fail closed) and must NOT fall back to any
+    substring/regex harvesting of prose to recover an outcome.
+    """
+    for raw_line in reversed(text.splitlines()):
+        stripped = raw_line.strip()
+        if stripped in ("```", "```json"):
+            continue
+        if len(stripped) >= 6 and stripped.startswith("```") and stripped.endswith("```"):
+            stripped = stripped[3:-3].strip()
         if not stripped:
             continue
-        found = _as_outcome_dict(stripped)
-        if found is not None:
-            return found
-
-    match = _JSON_OBJECT_RE.search(text)
-    if match is not None:
-        found = _as_outcome_dict(match.group(0))
-        if found is not None:
-            return found
-
+        if not (stripped.startswith("{") and stripped.endswith("}")):
+            continue
+        try:
+            parsed = json.loads(stripped)
+        except (json.JSONDecodeError, ValueError):
+            continue
+        if isinstance(parsed, dict) and "outcome" in parsed:
+            return parsed
     return None
 
 
@@ -204,8 +217,62 @@ def run_issue(cfg: Config, issue: Issue) -> HarnessResult:
         prompt = build_harness_prompt(issue)
         argv = _build_claude_argv(prompt, HARNESS_SYSTEM)
 
+        # FAIL CLOSED region: from invoking the claude seam through parsing
+        # its output, ANY exception — a missing `claude` binary
+        # (FileNotFoundError), any other OSError, a timeout, or a bug in our
+        # own parsing code — must become outcome="error", never propagate
+        # out of run_issue and never be mistaken for outcome="implemented".
+        # Explicit `return`s below (nonzero exit, unparseable envelope, no
+        # standalone outcome JSON, invalid outcome literal) exit this `try`
+        # normally and are NOT routed through the `except` clauses.
         try:
             claude_result = _run_claude(argv, cwd=worktree, timeout=CLAUDE_TIMEOUT_SECONDS)
+
+            if claude_result.returncode != 0:
+                return HarnessResult(
+                    outcome="error",
+                    branch=None,
+                    head_sha=None,
+                    summary="",
+                    question=None,
+                    detail=f"claude exited {claude_result.returncode}: "
+                    f"{claude_result.stderr.strip()}",
+                )
+
+            final_text = _extract_final_text(claude_result.stdout)
+            if final_text is None:
+                return HarnessResult(
+                    outcome="error",
+                    branch=None,
+                    head_sha=None,
+                    summary="",
+                    question=None,
+                    detail="unparseable claude --output-format json envelope: "
+                    f"{_truncate(claude_result.stdout)!r}",
+                )
+
+            parsed = _extract_outcome_json(final_text)
+            if parsed is None:
+                return HarnessResult(
+                    outcome="error",
+                    branch=None,
+                    head_sha=None,
+                    summary="",
+                    question=None,
+                    detail="no standalone final outcome JSON line in final message: "
+                    f"{_truncate(final_text)!r}",
+                )
+
+            outcome = parsed.get("outcome")
+            if outcome not in _VALID_OUTCOMES:
+                return HarnessResult(
+                    outcome="error",
+                    branch=None,
+                    head_sha=None,
+                    summary="",
+                    question=None,
+                    detail=f"invalid outcome value {outcome!r} in: {_truncate(final_text)!r}",
+                )
         except subprocess.TimeoutExpired:
             return HarnessResult(
                 outcome="error",
@@ -215,61 +282,43 @@ def run_issue(cfg: Config, issue: Issue) -> HarnessResult:
                 question=None,
                 detail=f"claude run exceeded {CLAUDE_TIMEOUT_SECONDS}s timeout",
             )
-
-        if claude_result.returncode != 0:
+        except Exception as exc:
             return HarnessResult(
                 outcome="error",
                 branch=None,
                 head_sha=None,
                 summary="",
                 question=None,
-                detail=f"claude exited {claude_result.returncode}: "
-                f"{claude_result.stderr.strip()}",
-            )
-
-        final_text = _extract_final_text(claude_result.stdout)
-        if final_text is None:
-            return HarnessResult(
-                outcome="error",
-                branch=None,
-                head_sha=None,
-                summary="",
-                question=None,
-                detail=f"unparseable claude --output-format json envelope: "
-                f"{claude_result.stdout!r}",
-            )
-
-        parsed = _extract_outcome_json(final_text)
-        if parsed is None:
-            return HarnessResult(
-                outcome="error",
-                branch=None,
-                head_sha=None,
-                summary="",
-                question=None,
-                detail=f"no parseable outcome JSON in final message: {final_text!r}",
-            )
-
-        outcome = parsed.get("outcome")
-        if outcome not in _VALID_OUTCOMES:
-            return HarnessResult(
-                outcome="error",
-                branch=None,
-                head_sha=None,
-                summary="",
-                question=None,
-                detail=f"invalid outcome value {outcome!r} in: {final_text!r}",
+                detail=f"claude invocation/parsing failed: {exc!r}",
             )
 
         head_sha = _current_head(cfg, worktree)
         made_commits = bool(head_sha) and head_sha != base_sha
-        result_branch = branch if made_commits else None
-        result_head_sha = head_sha if made_commits else None
 
         summary = parsed.get("summary") or ""
         question = parsed.get("question")
         if not isinstance(question, str):
             question = None
+
+        if outcome == "implemented":
+            # Only outcome that may ever expose branch/head_sha — the
+            # daemon in Task 5 ships to production keyed off
+            # outcome=="implemented", but as defense-in-depth it must also
+            # be unable to accidentally ship a known-failed/ambiguous run
+            # by keying off branch presence alone.
+            result_branch = branch if made_commits else None
+            result_head_sha = head_sha if made_commits else None
+            result_detail = ""
+        else:
+            result_branch = None
+            result_head_sha = None
+            result_detail = (
+                f"outcome={outcome!r}; a commit exists on branch {branch!r} at "
+                f"{head_sha!r} but is not exposed via branch/head_sha because "
+                "the outcome is not 'implemented'"
+                if made_commits
+                else ""
+            )
 
         return HarnessResult(
             outcome=outcome,
@@ -277,7 +326,7 @@ def run_issue(cfg: Config, issue: Issue) -> HarnessResult:
             head_sha=result_head_sha,
             summary=summary,
             question=question,
-            detail="",
+            detail=result_detail,
         )
     finally:
         _run_git(["worktree", "remove", "--force", str(worktree)], cwd=cfg.repo_root)

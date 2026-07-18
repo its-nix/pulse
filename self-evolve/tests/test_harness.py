@@ -329,3 +329,149 @@ class TestErrorPaths:
 
         assert result.outcome == "error"
         mock_claude.assert_not_called()
+
+    def test_missing_claude_binary_is_error(self, cfg, issue):
+        """`FileNotFoundError` (claude not on PATH) must be caught and
+        fail-closed to outcome="error" — never propagate out of run_issue,
+        and never leave behind a branch/head_sha."""
+        git = _GitRecorder(head_shas=["sha1"])
+
+        with patch("selfevolve.harness._run_git", side_effect=git), patch(
+            "selfevolve.harness._run_claude",
+            side_effect=FileNotFoundError("claude: not found"),
+        ):
+            result = run_issue(cfg, issue)
+
+        assert result.outcome == "error"
+        assert result.branch is None
+        assert result.head_sha is None
+        assert "claude" in result.detail.lower()
+
+    def test_generic_exception_during_invocation_is_error(self, cfg, issue):
+        """Any other exception raised while invoking/parsing the claude
+        seam (OSError, a bug in our own parsing, etc.) must also fail
+        closed to outcome="error", not propagate."""
+        git = _GitRecorder(head_shas=["sha1"])
+
+        with patch("selfevolve.harness._run_git", side_effect=git), patch(
+            "selfevolve.harness._run_claude",
+            side_effect=RuntimeError("unexpected boom"),
+        ):
+            result = run_issue(cfg, issue)
+
+        assert result.outcome == "error"
+        assert result.branch is None
+        assert result.head_sha is None
+        assert "boom" in result.detail
+
+
+# ---------------------------------------------------------------------------
+# run_issue — strict, fail-closed outcome JSON extraction
+# ---------------------------------------------------------------------------
+
+
+class TestStrictOutcomeParsing:
+    def test_embedded_example_in_prose_does_not_override_final_standalone_line(
+        self, cfg, issue
+    ):
+        """An EXAMPLE `{"outcome": "implemented"}` embedded mid-sentence in
+        the narration must NOT be picked up — only the real final standalone
+        JSON line (here, gate_failed) counts."""
+        final_text = (
+            "I was unable to finish the task; a successful run would have ended "
+            'with something like {"outcome": "implemented", "summary": "ok", '
+            '"question": null} but that is not what happened here.\n'
+            + json.dumps(
+                {"outcome": "gate_failed", "summary": "gates red", "question": None}
+            )
+        )
+        git = _GitRecorder(head_shas=["sha1", "sha1"])
+        claude_proc = _proc(0, stdout=_envelope(final_text))
+
+        with patch("selfevolve.harness._run_git", side_effect=git), patch(
+            "selfevolve.harness._run_claude", return_value=claude_proc
+        ):
+            result = run_issue(cfg, issue)
+
+        assert result.outcome == "gate_failed"
+        assert result.outcome != "implemented"
+        assert result.branch is None
+        assert result.head_sha is None
+
+    def test_embedded_example_with_no_standalone_final_line_is_error(self, cfg, issue):
+        """An embedded `{"outcome": "implemented"}` inside a prose sentence,
+        with NO standalone final JSON line anywhere, must fail closed to
+        error — never implemented."""
+        final_text = (
+            "I failed to implement this. Note that a success report would "
+            'look like {"outcome": "implemented", "summary": "ok", '
+            '"question": null} in general terms.'
+        )
+        git = _GitRecorder(head_shas=["sha1", "sha1"])
+        claude_proc = _proc(0, stdout=_envelope(final_text))
+
+        with patch("selfevolve.harness._run_git", side_effect=git), patch(
+            "selfevolve.harness._run_claude", return_value=claude_proc
+        ):
+            result = run_issue(cfg, issue)
+
+        assert result.outcome == "error"
+        assert result.branch is None
+        assert result.head_sha is None
+
+    def test_garbage_final_text_is_error(self, cfg, issue):
+        final_text = "??? not json {{{ broken nonsense )))"
+        git = _GitRecorder(head_shas=["sha1", "sha1"])
+        claude_proc = _proc(0, stdout=_envelope(final_text))
+
+        with patch("selfevolve.harness._run_git", side_effect=git), patch(
+            "selfevolve.harness._run_claude", return_value=claude_proc
+        ):
+            result = run_issue(cfg, issue)
+
+        assert result.outcome == "error"
+
+    def test_clean_successful_run_is_implemented_with_branch_and_head_sha(
+        self, cfg, issue
+    ):
+        final_text = (
+            "Implemented the widget counter and ran all gates green.\n"
+            + json.dumps(
+                {
+                    "outcome": "implemented",
+                    "summary": "added the widget counter",
+                    "question": None,
+                }
+            )
+        )
+        git = _GitRecorder(head_shas=["base_sha", "commit_sha"])
+        claude_proc = _proc(0, stdout=_envelope(final_text))
+
+        with patch("selfevolve.harness._run_git", side_effect=git), patch(
+            "selfevolve.harness._run_claude", return_value=claude_proc
+        ):
+            result = run_issue(cfg, issue)
+
+        assert result.outcome == "implemented"
+        assert result.branch == "auto/issue-42"
+        assert result.head_sha == "commit_sha"
+
+    def test_gate_failed_with_commit_hides_branch_and_head_sha(self, cfg, issue):
+        """Fix 4: even if a commit landed, a non-'implemented' outcome must
+        NEVER expose branch/head_sha — a daemon must not be able to ship a
+        known-failed run by keying off branch presence."""
+        final_text = json.dumps(
+            {"outcome": "gate_failed", "summary": "gates red", "question": None}
+        )
+        git = _GitRecorder(head_shas=["base_sha", "commit_sha_that_exists"])
+        claude_proc = _proc(0, stdout=_envelope(final_text))
+
+        with patch("selfevolve.harness._run_git", side_effect=git), patch(
+            "selfevolve.harness._run_claude", return_value=claude_proc
+        ):
+            result = run_issue(cfg, issue)
+
+        assert result.outcome == "gate_failed"
+        assert result.branch is None
+        assert result.head_sha is None
+        assert "commit_sha_that_exists" in result.detail
