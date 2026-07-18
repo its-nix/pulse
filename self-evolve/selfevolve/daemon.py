@@ -12,9 +12,11 @@ before `ship.deploy` is reachable at all.
 
 Three git operations belong to THIS module rather than `selfevolve.harness`
 or `selfevolve.ship`: diffing changed paths for the denylist check,
-fast-forward-merging the harness's branch into `main`, and resolving the
-resulting `main` sha. All three flow through the single seam `_run_git`, so
-tests patch `selfevolve.daemon._run_git` and never touch the real repo.
+fast-forward-merging `main` to the harness's VETTED `head_sha` (the exact
+immutable commit that was denylist-checked — never the mutable branch ref;
+see `_merge_to_main`), and resolving the resulting `main` sha. All three flow
+through the single seam `_run_git`, so tests patch `selfevolve.daemon._run_git`
+and never touch the real repo.
 
 Process-wide requirement: `main`/`process_one` must run with the OS process
 cwd == `cfg.repo_root`. `selfevolve.github`'s `gh` invocations and this
@@ -23,15 +25,28 @@ ambient `gh`/git-repo-discovery context matches `cfg.repo_root` (the `git`
 calls pass `cwd=cfg.repo_root` explicitly, but `gh` has no `--repo-root`
 equivalent seam here and resolves the target repo from the process's actual
 cwd) — start the daemon process itself from `cfg.repo_root`.
+
+Single-instance requirement: exactly ONE daemon process may run against a
+given `cfg.repo_root` at a time. The issue claim in `process_one` (list ->
+`select_next` -> add the `building` label) is a check-then-act sequence and
+GitHub exposes no atomic "claim this issue" primitive, so two concurrent
+daemon processes could both select and both enter the ship path for the same
+issue. The design is single-daemon-per-repo (systemd is expected to run
+exactly one unit); `main` additionally takes an exclusive, non-blocking
+`flock` on `cfg.repo_root / "self-evolve" / ".daemon.lock"` as a backstop —
+see `_acquire_lock`/`main`. This does not guard cross-host runs (only one VPS
+runs the daemon).
 """
 
 from __future__ import annotations
 
+import fcntl
 import signal
 import subprocess
 import time
 from pathlib import Path
 from types import FrameType
+from typing import IO
 
 from selfevolve import github, harness, limits, ship
 from selfevolve.config import Config
@@ -68,23 +83,33 @@ def _changed_paths(cfg: Config, head_sha: str) -> list[str]:
     return [line for line in result.stdout.splitlines() if line]
 
 
-def _merge_to_main(cfg: Config, branch: str) -> str | None:
-    """Fast-forward `main` to `branch` and return the resulting `main` sha.
+def _merge_to_main(cfg: Config, head_sha: str) -> str | None:
+    """Fast-forward `main` to the VETTED `head_sha` and return the resulting
+    `main` sha.
 
-    Returns `None` on ANY failure — checkout failure, a non-fast-forward
-    (diverged/conflicting) merge, or a rev-parse failure — so the caller
-    treats it exactly like a merge conflict: no deploy, `failed` label.
-    `--ff-only` is deliberate: the harness always branches off `main` inside
-    a throwaway worktree (see `selfevolve.harness._work_dir`/`run_issue`),
-    so under the loop's one-issue-at-a-time invariant this is always a
-    fast-forward unless `main` moved out from under it (a human pushed, or a
-    bug) — in which case failing closed, rather than auto-merging, is the
-    safe behavior.
+    Deliberately merges the exact, immutable commit sha that was diffed by
+    `_changed_paths`/denylist-checked — NEVER the mutable branch ref. The
+    branch tip can move (a retry, a stray push, a bug) between the moment
+    `_changed_paths(cfg, head_sha)` vets it and the moment we merge; merging
+    the branch name instead of the sha would deploy whatever the branch
+    happens to point at THEN, which may include commits nobody vetted. By
+    passing `head_sha` straight to `git merge --ff-only`, what lands on
+    `main` is provably identical to what was denylist-checked.
+
+    Returns `None` on ANY failure — checkout failure, an unresolvable sha, a
+    non-fast-forward (diverged/conflicting) merge, or a rev-parse failure —
+    so the caller treats it exactly like a merge conflict: no deploy,
+    `failed` label. `--ff-only` is deliberate: the harness always branches
+    off `main` inside a throwaway worktree (see
+    `selfevolve.harness._work_dir`/`run_issue`), so under the loop's
+    one-issue-at-a-time invariant this is always a fast-forward unless `main`
+    moved out from under it (a human pushed, or a bug) — in which case
+    failing closed, rather than auto-merging, is the safe behavior.
     """
     checkout = _run_git(["checkout", "main"], cwd=cfg.repo_root)
     if checkout.returncode != 0:
         return None
-    merge = _run_git(["merge", "--ff-only", branch], cwd=cfg.repo_root)
+    merge = _run_git(["merge", "--ff-only", head_sha], cwd=cfg.repo_root)
     if merge.returncode != 0:
         return None
     rev = _run_git(["rev-parse", "main"], cwd=cfg.repo_root)
@@ -183,13 +208,38 @@ def process_one(cfg: Config) -> str:
                 f"issue #{number}: {result.outcome}",
             )
 
-        # Only remaining outcome is "implemented" — the deterministic ship
-        # gate. `head_sha`/`branch` are guaranteed non-None here (see
-        # `selfevolve.harness.run_issue`'s docstring: they are populated
-        # ONLY for outcome=="implemented").
-        assert result.outcome == "implemented"
-        assert result.head_sha is not None
-        assert result.branch is not None
+        # Only remaining EXPECTED outcome is "implemented" — the
+        # deterministic ship gate. This must be a real `if` guard, not an
+        # `assert`: asserts are stripped under `PYTHONOPTIMIZE=1`/`python
+        # -O`, which would let an unexpected outcome value fall straight
+        # through into the code below and be treated as implemented. Any
+        # outcome outside the known set (a harness bug, a future outcome
+        # literal added to `harness.Outcome` without updating this module,
+        # etc.) must fail closed here instead.
+        if result.outcome != "implemented":
+            return _failed(
+                cfg,
+                number,
+                f"unexpected outcome {result.outcome!r} — needs human review",
+                f"issue #{number}: unexpected outcome {result.outcome!r}",
+            )
+
+        # `head_sha`/`branch` are populated ONLY for outcome=="implemented"
+        # per `selfevolve.harness.run_issue`'s contract, but a falsy/empty
+        # value (e.g. `head_sha == ""`) must still fail closed here rather
+        # than being trusted — an empty `head_sha` would make
+        # `_changed_paths`'s `main..{head_sha}` diff degrade to `main..HEAD`,
+        # silently vetting the wrong range. Real `if` guards, not asserts,
+        # for the same PYTHONOPTIMIZE reason as above.
+        if not result.head_sha or not result.branch:
+            return _failed(
+                cfg,
+                number,
+                "outcome='implemented' but head_sha/branch is empty — needs human review",
+                f"issue #{number}: implemented result missing head_sha/branch",
+            )
+        head_sha = result.head_sha
+        branch = result.branch
 
         # Fail-closed: any unexpected exception while diffing/checking the
         # denylist or resolving the pre-deploy commit (a git seam failure,
@@ -198,7 +248,7 @@ def process_one(cfg: Config) -> str:
         # of `process_one` and leave the issue stuck on `building` forever
         # with `ship.deploy` never having been reached.
         try:
-            changed = _changed_paths(cfg, result.head_sha)
+            changed = _changed_paths(cfg, head_sha)
             violations = denylist_violations(changed, cfg.denylist)
             if violations:
                 return _blocked(
@@ -217,23 +267,43 @@ def process_one(cfg: Config) -> str:
                 f"issue #{number}: pre-deploy check failed",
             )
 
-        sha = _merge_to_main(cfg, result.branch)
+        # Merge the VETTED sha (not the mutable branch — see
+        # `_merge_to_main`'s docstring), so what deploys is provably exactly
+        # what `_changed_paths` just diffed/denylist-checked above.
+        sha = _merge_to_main(cfg, head_sha)
         if sha is None:
             return _failed(
                 cfg,
                 number,
-                f"merge of {result.branch} into main failed — needs human review",
+                f"merge of {head_sha} (branch {branch}) into main failed — needs human review",
                 f"issue #{number}: merge to main failed",
             )
 
+        # Compute the deploy-shape flags BEFORE anything touches production
+        # and BEFORE this is wrapped in the rollback-on-`DeployError` try
+        # below. `range_has_migration`/`range_deleted_files` are just git
+        # diffs — if the diff itself fails (an unreachable/garbled range),
+        # NOTHING has been deployed yet, so this must fail closed WITHOUT
+        # calling `ship.rollback`: a rollback here would be spurious —
+        # redeploying `prev` to production for no reason when production was
+        # never touched in the first place.
+        try:
+            migrated = ship.range_has_migration(prev, sha)
+            deleted_files = ship.range_deleted_files(prev, sha)
+        except DeployError as exc:
+            return _failed(
+                cfg,
+                number,
+                f"pre-deploy diff check failed: {exc} — needs human review",
+                f"issue #{number}: pre-deploy diff check failed",
+            )
+
+        # From here on, `ship.deploy`/`ship.smoke` genuinely touch
+        # production — this is the ONLY block whose `DeployError` triggers
+        # `_rollback_and_report`.
         try:
             limits.record_deploy(cfg)
-            ship.deploy(
-                cfg,
-                sha,
-                migrated=ship.range_has_migration(prev, sha),
-                deleted_files=ship.range_deleted_files(prev, sha),
-            )
+            ship.deploy(cfg, sha, migrated=migrated, deleted_files=deleted_files)
             smoke_result = ship.smoke(cfg)
         except DeployError as exc:
             return _rollback_and_report(cfg, number, prev, f"deploy error: {exc}")
@@ -250,6 +320,37 @@ def process_one(cfg: Config) -> str:
         )
     finally:
         _cleanup_worktree(cfg)
+
+
+# ---------------------------------------------------------------------------
+# single-instance lock — the TOCTOU backstop for the issue-claim race
+# ---------------------------------------------------------------------------
+
+
+def _lock_path(cfg: Config) -> Path:
+    return cfg.repo_root / "self-evolve" / ".daemon.lock"
+
+
+def _acquire_lock(cfg: Config) -> IO[str] | None:
+    """Try to take an exclusive, non-blocking `flock` on `_lock_path(cfg)`.
+
+    Returns the open file handle on success — the caller MUST keep a
+    reference to it for the life of the process; the lock is released when
+    the handle is closed or garbage-collected (i.e. at process exit at the
+    latest). Returns `None` if another process already holds the lock
+    (`flock(..., LOCK_NB)` raises `BlockingIOError`, a subclass of
+    `OSError`) — this function never blocks waiting for the lock, by design:
+    a second daemon instance must fail fast, not queue up behind the first.
+    """
+    lock_path = _lock_path(cfg)
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    fh = lock_path.open("w")
+    try:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        fh.close()
+        return None
+    return fh
 
 
 # ---------------------------------------------------------------------------
@@ -271,7 +372,27 @@ def main(cfg: Config) -> None:
 
     Must be started with the OS process cwd == `cfg.repo_root` — see the
     module docstring.
+
+    SINGLE-INSTANCE: exactly one daemon process may run against a given
+    `cfg.repo_root` at a time — see the module docstring for why
+    (`process_one`'s issue claim is check-then-act with no atomic GitHub
+    primitive). systemd is expected to enforce this by running exactly one
+    unit; as a backstop, `main` takes an exclusive non-blocking `flock` on
+    `cfg.repo_root / "self-evolve" / ".daemon.lock"` for the process
+    lifetime before entering the loop. If the lock is already held, `main`
+    logs + notifies and returns immediately WITHOUT running the loop — it
+    never spins up a second concurrent loop, not even briefly.
     """
+    lock = _acquire_lock(cfg)
+    if lock is None:
+        message = (
+            f"daemon: another instance already holds {_lock_path(cfg)} — "
+            "refusing to start a second loop"
+        )
+        print(message)
+        notify(cfg, message)
+        return
+
     global _stop_requested
     _stop_requested = False
     signal.signal(signal.SIGINT, _handle_stop_signal)

@@ -12,6 +12,11 @@ Every test patches:
   test targets `limits` itself — that's in test_limits.py)
 - `selfevolve.daemon.notify` (never the real `hermes` binary)
 - `selfevolve.daemon._run_git` (never the real repo's git state)
+
+`TestLock` exercises the real `fcntl.flock`-based `_acquire_lock` against a
+`tmp_path`-backed lock file (no seam to patch there — flock IS the seam);
+`TestMainRefusesSecondInstance` patches `selfevolve.daemon._acquire_lock`
+itself to drive `main`'s refuse-to-start-a-second-loop path.
 """
 
 from __future__ import annotations
@@ -224,6 +229,68 @@ class TestError:
 
 
 # ---------------------------------------------------------------------------
+# Fix 2 / Fix 3 — fail-closed guards ahead of the denylist/merge gate
+# (formerly `assert`s, which are stripped under PYTHONOPTIMIZE/`python -O`)
+# ---------------------------------------------------------------------------
+
+
+class TestEmptyHeadShaOrBranch:
+    def test_implemented_with_empty_head_sha_fails_closed_no_deploy(self, cfg, issue):
+        """Fix 2: `head_sha == ""` must fail closed rather than let
+        `main..{head_sha}` degrade to `main..HEAD` in the denylist diff."""
+        with _patch_github(issue) as gh, patch(
+            "selfevolve.daemon.harness.run_issue",
+            return_value=_result("implemented", branch="auto/issue-7", head_sha=""),
+        ), patch("selfevolve.daemon.ship.deploy") as mock_deploy, patch(
+            "selfevolve.daemon.ship.deployed_commit"
+        ) as mock_deployed_commit, patch("selfevolve.daemon.notify") as mock_notify:
+            outcome = process_one(cfg)
+
+        assert outcome == "failed"
+        mock_deploy.assert_not_called()
+        # must fail before even reaching the pre-deploy check.
+        mock_deployed_commit.assert_not_called()
+        gh["add_label"].assert_any_call(cfg, issue.number, cfg.labels.failed)
+        assert mock_notify.called
+
+    def test_implemented_with_empty_branch_fails_closed_no_deploy(self, cfg, issue):
+        with _patch_github(issue) as gh, patch(
+            "selfevolve.daemon.harness.run_issue",
+            return_value=_result("implemented", branch="", head_sha="abc123"),
+        ), patch("selfevolve.daemon.ship.deploy") as mock_deploy, patch(
+            "selfevolve.daemon.notify"
+        ) as mock_notify:
+            outcome = process_one(cfg)
+
+        assert outcome == "failed"
+        mock_deploy.assert_not_called()
+        gh["add_label"].assert_any_call(cfg, issue.number, cfg.labels.failed)
+        assert mock_notify.called
+
+
+class TestUnexpectedOutcomeFailsClosed:
+    def test_unknown_outcome_value_fails_closed_no_deploy(self, cfg, issue):
+        """Fix 3: an `outcome` outside the known set (simulating what an
+        `assert` would have let through under `python -O`) must resolve to
+        `"failed"` via a real `if` guard — never reach the ship gate."""
+        weird_result = _result(
+            "mystery_outcome", branch="auto/issue-7", head_sha="abc123"
+        )
+        with _patch_github(issue) as gh, patch(
+            "selfevolve.daemon.harness.run_issue", return_value=weird_result
+        ), patch("selfevolve.daemon.ship.deploy") as mock_deploy, patch(
+            "selfevolve.daemon.ship.deployed_commit"
+        ) as mock_deployed_commit, patch("selfevolve.daemon.notify") as mock_notify:
+            outcome = process_one(cfg)
+
+        assert outcome == "failed"
+        mock_deploy.assert_not_called()
+        mock_deployed_commit.assert_not_called()
+        gh["add_label"].assert_any_call(cfg, issue.number, cfg.labels.failed)
+        assert mock_notify.called
+
+
+# ---------------------------------------------------------------------------
 # implemented + denylist violation — deploy must be UNREACHABLE
 # ---------------------------------------------------------------------------
 
@@ -421,6 +488,57 @@ class TestShipSuccess:
         mock_deploy.assert_called_once_with(cfg, "mergedsha", migrated=True, deleted_files=True)
 
 
+class TestMergeUsesVettedSha:
+    def test_merge_invoked_with_head_sha_not_branch(self, cfg, issue):
+        """Fix 1: the merge must operate on the VETTED `head_sha` (an
+        immutable commit), never the mutable `branch` ref. Feed a result
+        whose `branch` name differs from `head_sha` and assert the sha —
+        not the branch name — is what actually reaches
+        `git merge --ff-only`."""
+        git = _GitRecorder(diff_paths="backend/app/api/energy.py\n", rev_parse_sha="mergedsha")
+        with _patch_github(issue), patch(
+            "selfevolve.daemon.harness.run_issue",
+            return_value=_result(
+                "implemented", branch="auto/issue-7", head_sha="deadbeefvettedsha"
+            ),
+        ), patch("selfevolve.daemon._run_git", side_effect=git), patch(
+            "selfevolve.daemon.ship.deployed_commit", return_value="prevsha"
+        ), patch("selfevolve.daemon.ship.range_has_migration", return_value=False), patch(
+            "selfevolve.daemon.ship.range_deleted_files", return_value=False
+        ), patch("selfevolve.daemon.ship.deploy") as mock_deploy, patch(
+            "selfevolve.daemon.ship.smoke", return_value=SmokeResult(ok=True, checks={})
+        ), patch("selfevolve.daemon.limits.record_deploy"), patch("selfevolve.daemon.notify"):
+            outcome = process_one(cfg)
+
+        merge_calls = [c[0] for c in git.calls if c[0][:2] == ["merge", "--ff-only"]]
+        assert merge_calls == [["merge", "--ff-only", "deadbeefvettedsha"]]
+        assert outcome == "shipped"
+        mock_deploy.assert_called_once_with(cfg, "mergedsha", migrated=False, deleted_files=False)
+
+    def test_denylist_diff_also_uses_head_sha_not_branch(self, cfg, issue):
+        """The denylist gate diffs `main..head_sha` too (pre-existing
+        behavior) — confirm the vetted sha, not the branch name, drives
+        that diff as well, so what's vetted and what's merged are
+        provably the same commit."""
+        git = _GitRecorder(diff_paths="backend/app/api/energy.py\n")
+        with _patch_github(issue), patch(
+            "selfevolve.daemon.harness.run_issue",
+            return_value=_result(
+                "implemented", branch="auto/issue-7", head_sha="deadbeefvettedsha"
+            ),
+        ), patch("selfevolve.daemon._run_git", side_effect=git), patch(
+            "selfevolve.daemon.ship.deployed_commit", return_value="prevsha"
+        ), patch("selfevolve.daemon.ship.range_has_migration", return_value=False), patch(
+            "selfevolve.daemon.ship.range_deleted_files", return_value=False
+        ), patch("selfevolve.daemon.ship.deploy"), patch(
+            "selfevolve.daemon.ship.smoke", return_value=SmokeResult(ok=True, checks={})
+        ), patch("selfevolve.daemon.limits.record_deploy"), patch("selfevolve.daemon.notify"):
+            process_one(cfg)
+
+        diff_calls = [c[0] for c in git.calls if c[0][:2] == ["diff", "--name-only"]]
+        assert diff_calls == [["diff", "--name-only", "main..deadbeefvettedsha"]]
+
+
 class TestShipSmokeFail:
     def test_smoke_fail_rolls_back_in_order_deploy_then_rollback(self, cfg, issue):
         git = _clean_git()
@@ -504,6 +622,64 @@ class TestShipDeployError:
 
 
 # ---------------------------------------------------------------------------
+# Fix 4 — a diff-error BEFORE anything deployed must fail closed WITHOUT a
+# spurious rollback (nothing was ever deployed, so there is nothing to undo).
+# ---------------------------------------------------------------------------
+
+
+class TestPreDeployDiffFailsClosedNoRollback:
+    def test_range_has_migration_raising_deployerror_no_rollback_no_deploy(self, cfg, issue):
+        git = _clean_git()
+        with _patch_github(issue) as gh, patch(
+            "selfevolve.daemon.harness.run_issue",
+            return_value=_result("implemented", branch="auto/issue-7", head_sha="abc123"),
+        ), patch("selfevolve.daemon._run_git", side_effect=git), patch(
+            "selfevolve.daemon.ship.deployed_commit", return_value="prevsha"
+        ), patch(
+            "selfevolve.daemon.ship.range_has_migration",
+            side_effect=DeployError("git diff failed"),
+        ), patch("selfevolve.daemon.ship.range_deleted_files"), patch(
+            "selfevolve.daemon.ship.deploy"
+        ) as mock_deploy, patch("selfevolve.daemon.ship.rollback") as mock_rollback, patch(
+            "selfevolve.daemon.limits.record_deploy"
+        ) as mock_record_deploy, patch("selfevolve.daemon.notify") as mock_notify:
+            outcome = process_one(cfg)  # must not raise, must not touch production
+
+        assert outcome == "failed"
+        mock_deploy.assert_not_called()
+        mock_rollback.assert_not_called()
+        mock_record_deploy.assert_not_called()
+        gh["add_label"].assert_any_call(cfg, issue.number, cfg.labels.failed)
+        assert mock_notify.called
+
+    def test_range_deleted_files_raising_deployerror_no_rollback_no_deploy(self, cfg, issue):
+        git = _clean_git()
+        with _patch_github(issue) as gh, patch(
+            "selfevolve.daemon.harness.run_issue",
+            return_value=_result("implemented", branch="auto/issue-7", head_sha="abc123"),
+        ), patch("selfevolve.daemon._run_git", side_effect=git), patch(
+            "selfevolve.daemon.ship.deployed_commit", return_value="prevsha"
+        ), patch(
+            "selfevolve.daemon.ship.range_has_migration", return_value=False
+        ), patch(
+            "selfevolve.daemon.ship.range_deleted_files",
+            side_effect=DeployError("git diff failed"),
+        ), patch("selfevolve.daemon.ship.deploy") as mock_deploy, patch(
+            "selfevolve.daemon.ship.rollback"
+        ) as mock_rollback, patch("selfevolve.daemon.limits.record_deploy") as mock_record_deploy, patch(
+            "selfevolve.daemon.notify"
+        ) as mock_notify:
+            outcome = process_one(cfg)
+
+        assert outcome == "failed"
+        mock_deploy.assert_not_called()
+        mock_rollback.assert_not_called()
+        mock_record_deploy.assert_not_called()
+        gh["add_label"].assert_any_call(cfg, issue.number, cfg.labels.failed)
+        assert mock_notify.called
+
+
+# ---------------------------------------------------------------------------
 # worktree cleanup — always attempted, on every path
 # ---------------------------------------------------------------------------
 
@@ -525,6 +701,77 @@ class TestWorktreeCleanup:
             process_one(cfg)
 
         assert any(c[0] == ["worktree", "prune"] for c in git.calls)
+
+
+# ---------------------------------------------------------------------------
+# Fix 5 — single-instance process lock (TOCTOU backstop for the issue claim)
+# ---------------------------------------------------------------------------
+
+
+class TestLock:
+    def test_acquire_lock_succeeds_and_creates_lock_file(self, cfg):
+        fh = daemon_module._acquire_lock(cfg)
+        try:
+            assert fh is not None
+            assert daemon_module._lock_path(cfg).exists()
+        finally:
+            if fh is not None:
+                fh.close()
+
+    def test_second_acquire_while_first_held_returns_none(self, cfg):
+        """The core TOCTOU backstop: a second process (or a second call in
+        this one) must NOT be able to acquire the lock while the first
+        holder is still alive."""
+        first = daemon_module._acquire_lock(cfg)
+        assert first is not None
+        try:
+            second = daemon_module._acquire_lock(cfg)
+            assert second is None
+        finally:
+            first.close()
+
+    def test_lock_acquirable_again_after_release(self, cfg):
+        first = daemon_module._acquire_lock(cfg)
+        assert first is not None
+        first.close()
+
+        second = daemon_module._acquire_lock(cfg)
+        try:
+            assert second is not None
+        finally:
+            if second is not None:
+                second.close()
+
+
+class TestMainRefusesSecondInstance:
+    def test_main_returns_without_looping_when_lock_already_held(self, cfg):
+        with patch("selfevolve.daemon._acquire_lock", return_value=None), patch(
+            "selfevolve.daemon.process_one"
+        ) as mock_process_one, patch("selfevolve.daemon.notify") as mock_notify, patch(
+            "selfevolve.daemon.time.sleep"
+        ) as mock_sleep, patch("selfevolve.daemon.limits.is_paused") as mock_is_paused:
+            daemon_module.main(cfg)
+
+        # must never even enter the loop — no process_one, no sleep, no
+        # limits check — just log + notify + return.
+        mock_process_one.assert_not_called()
+        mock_sleep.assert_not_called()
+        mock_is_paused.assert_not_called()
+        assert mock_notify.called
+
+    def test_main_runs_loop_normally_when_lock_free(self, cfg):
+        """Sanity check: with the real (unmocked) `_acquire_lock`, `main`
+        still runs its loop when no other instance holds the lock."""
+        with patch("selfevolve.daemon.limits.is_paused", return_value=False), patch(
+            "selfevolve.daemon.limits.over_rate", return_value=False
+        ), patch(
+            "selfevolve.daemon.process_one", return_value="idle"
+        ) as mock_process_one, patch(
+            "selfevolve.daemon.time.sleep", side_effect=_stop_after(1)
+        ):
+            daemon_module.main(cfg)
+
+        mock_process_one.assert_called_once_with(cfg)
 
 
 # ---------------------------------------------------------------------------
