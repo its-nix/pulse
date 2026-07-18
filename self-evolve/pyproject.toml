@@ -1,0 +1,15 @@
+[project]
+name = "selfevolve"
+version = "0.1.0"
+description = "Self-evolve: turns labelled GitHub issues into autonomous, gated code changes deployed to the VPS"
+requires-python = ">=3.12"
+dependencies = []
+
+[dependency-groups]
+dev = [
+    "pytest>=8.2",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
