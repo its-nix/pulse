@@ -26,7 +26,7 @@ DEFAULT_DENYLIST: tuple[str, ...] = (
     "backend/app/core/security.py",
     "backend/app/models/user.py",
     "**/self-evolve/**",
-    "migrations/versions/*",
+    "**/migrations/versions/**",
 )
 
 # self-evolve/selfevolve/config.py -> self-evolve/selfevolve -> self-evolve -> repo root
