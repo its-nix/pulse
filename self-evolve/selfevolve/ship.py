@@ -221,8 +221,17 @@ def rollback(cfg: Config, to_sha: str) -> None:
 
 
 def range_deleted_files(base: str, head: str) -> bool:
-    """True if any commit in `base..head` deleted a file."""
-    result = _run(f"git diff --diff-filter=D --name-only {base}..{head}")
+    """True if any commit in `base..head` deleted a file.
+
+    `--no-renames` is deliberate: with rename detection on, an in-tree
+    rename under `frontend/src`/`backend/app` (the two `_DELETE_GATED_PATHS`)
+    shows up as a rename, not a delete, and would never trip this flag — so
+    `deploy` would skip the `rm -rf` + re-extract cleanup and leave the
+    stale pre-rename file sitting on the VPS. `--no-renames` forces git to
+    report a rename as delete(old path)+add(new path), so the cleanup is
+    correctly triggered.
+    """
+    result = _run(f"git diff --diff-filter=D --no-renames --name-only {base}..{head}")
     if result.returncode != 0:
         raise DeployError(f"git diff failed (exit {result.returncode}): {result.stderr.strip()}")
     return bool(result.stdout.strip())

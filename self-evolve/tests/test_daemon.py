@@ -94,7 +94,7 @@ class _GitRecorder:
 
     def __call__(self, args: list[str], *, cwd) -> subprocess.CompletedProcess:
         self.calls.append((args, cwd))
-        if args[:2] == ["diff", "--name-only"]:
+        if args[:3] == ["diff", "--no-renames", "--name-only"]:
             return _proc(0, stdout=self.diff_paths)
         if args == ["checkout", "main"]:
             return _proc(0 if self.checkout_ok else 1, stderr="" if self.checkout_ok else "checkout failed")
@@ -321,6 +321,37 @@ class TestImplementedDenylistViolation:
         gh["add_label"].assert_any_call(cfg, issue.number, cfg.labels.blocked)
         assert mock_notify.called
 
+    def test_changed_paths_diffs_with_no_renames_so_git_mv_cant_hide_denylisted_source(
+        self, cfg, issue
+    ):
+        """Regression for the rename-detection denylist bypass: with rename
+        detection ON (git's default), `git mv backend/app/services/auth.py
+        backend/app/api_auth.py` shows up in `--name-only` output as ONLY
+        the new path, so the denylisted OLD path never reaches
+        `denylist_violations` and the gate wrongly passes. `_changed_paths`
+        must invoke the git seam with `--no-renames` so a rename is reported
+        as delete(old)+add(new) and the denylisted source path stays
+        visible."""
+        git = _GitRecorder(
+            diff_paths="backend/app/services/auth.py\nbackend/app/api_auth.py\n"
+        )
+        with _patch_github(issue) as gh, patch(
+            "selfevolve.daemon.harness.run_issue",
+            return_value=_result("implemented", branch="auto/issue-7", head_sha="abc123"),
+        ), patch("selfevolve.daemon._run_git", side_effect=git), patch(
+            "selfevolve.daemon.ship.deploy"
+        ) as mock_deploy, patch("selfevolve.daemon.notify"):
+            outcome = process_one(cfg)
+
+        diff_calls = [c[0] for c in git.calls if c[0][0] == "diff"]
+        assert len(diff_calls) == 1
+        assert "--no-renames" in diff_calls[0]
+        assert "--name-only" in diff_calls[0]
+        assert outcome == "blocked"
+        mock_deploy.assert_not_called()
+        comment_bodies = [c.args[2] for c in gh["comment"].call_args_list]
+        assert any("backend/app/services/auth.py" in body for body in comment_bodies)
+
     def test_migration_violation_blocks_and_never_deploys(self, cfg, issue):
         git = _GitRecorder(diff_paths="backend/migrations/versions/0007_add_col.py\n")
         with _patch_github(issue) as gh, patch(
@@ -356,7 +387,7 @@ class TestPreDeployCheckFailsClosed:
         `process_one`, and never reach `ship.deploy`."""
 
         def _broken_git(args, *, cwd):
-            if args[:2] == ["diff", "--name-only"]:
+            if args[:3] == ["diff", "--no-renames", "--name-only"]:
                 return _proc(1, stderr="fatal: bad revision")
             if args == ["worktree", "prune"]:
                 return _proc(0)
@@ -535,8 +566,12 @@ class TestMergeUsesVettedSha:
         ), patch("selfevolve.daemon.limits.record_deploy"), patch("selfevolve.daemon.notify"):
             process_one(cfg)
 
-        diff_calls = [c[0] for c in git.calls if c[0][:2] == ["diff", "--name-only"]]
-        assert diff_calls == [["diff", "--name-only", "main..deadbeefvettedsha"]]
+        diff_calls = [
+            c[0] for c in git.calls if c[0][:3] == ["diff", "--no-renames", "--name-only"]
+        ]
+        assert diff_calls == [
+            ["diff", "--no-renames", "--name-only", "main..deadbeefvettedsha"]
+        ]
 
 
 class TestShipSmokeFail:

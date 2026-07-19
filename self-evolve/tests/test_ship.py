@@ -273,7 +273,9 @@ class TestRangeHelpers:
     def test_range_deleted_files_true_when_diff_lists_paths(self):
         with patch("selfevolve.ship._run", return_value=_ok("frontend/src/old.ts\n")) as mock_run:
             assert range_deleted_files("base", "head") is True
-        mock_run.assert_called_once_with("git diff --diff-filter=D --name-only base..head")
+        mock_run.assert_called_once_with(
+            "git diff --diff-filter=D --no-renames --name-only base..head"
+        )
 
     def test_range_deleted_files_false_when_diff_empty(self):
         with patch("selfevolve.ship._run", return_value=_ok("")):

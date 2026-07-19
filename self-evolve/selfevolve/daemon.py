@@ -73,8 +73,19 @@ def _changed_paths(cfg: Config, head_sha: str) -> list[str]:
     treated as "no violations found", it must abort the ship (the caller,
     `process_one`, is only invoked from within a try/except that routes any
     exception to a safe `"failed"` outcome without ever reaching `deploy`).
+
+    `--no-renames` is deliberate and load-bearing, not cosmetic: with rename
+    detection on (git's default), `git mv backend/app/services/auth.py
+    backend/app/api_auth.py` shows up in `--name-only` output as ONLY the new
+    path — the denylisted OLD path vanishes from the diff entirely, so
+    `denylist_violations` never sees it and the gate passes a protected-file
+    change straight through. `--no-renames` forces git to report a rename as
+    delete(old path)+add(new path) instead, so the denylisted source path is
+    always visible to this NOT-LLM-trusted safety gate.
     """
-    result = _run_git(["diff", "--name-only", f"main..{head_sha}"], cwd=cfg.repo_root)
+    result = _run_git(
+        ["diff", "--no-renames", "--name-only", f"main..{head_sha}"], cwd=cfg.repo_root
+    )
     if result.returncode != 0:
         raise RuntimeError(
             f"git diff main..{head_sha} failed (exit {result.returncode}): "
