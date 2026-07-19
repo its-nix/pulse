@@ -1,0 +1,87 @@
+# self-evolve.service — systemd unit for the self-evolve daemon
+# (`python -m selfevolve.daemon`, see selfevolve/daemon.py).
+#
+# INSTALL (on the VPS, as root):
+#   1. Copy this file to /etc/systemd/system/self-evolve.service
+#   2. Fill in the placeholder paths/user below (search for "CHANGE ME")
+#   3. systemctl daemon-reload
+#   4. systemctl enable self-evolve.service   # do NOT `start` yet
+#   5. Only after the human-gated dry-run + one supervised real run have
+#      both passed (see self-evolve/README.md, "SETUP" + "the denylist"),
+#      run: systemctl start self-evolve.service
+#
+# See self-evolve/README.md for the full setup + safety-model writeup.
+
+[Unit]
+Description=self-evolve autonomous issue-to-deploy daemon
+# Only makes sense once the network/VPS the daemon deploys to is reachable.
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+
+# --- WHO ---
+# A dedicated, non-root, non-privileged user. Do NOT run this as root — the
+# daemon shells out to `git`, `gh`, `claude`, and `docker` against a real
+# git checkout; a bug or an LLM-authored branch escaping the denylist gate
+# should not have root on the box. This user needs: read/write on
+# WorkingDirectory, membership in the `docker` group (to run `docker
+# compose` — see selfevolve/ship.py), and passwordless `git`/`gh`/`claude`
+# usable non-interactively.
+User=self-evolve
+Group=self-evolve
+
+# --- WHERE ---
+# MUST be a REAL git clone/checkout (i.e. it has a `.git` directory and
+# `git status`/`git diff`/`git merge` work in it) that the daemon owns and
+# mutates — NOT the VPS's plain `/root/pdm` extracted tree that `ship.deploy`
+# ships TO via `git archive | tar -x` (see selfevolve/selfevolve/ship.py's
+# module docstring: `/root/pdm` is deliberately not a git checkout). Those
+# are two different directories on the same box. This is also the directory
+# `selfevolve.config.load_config()` defaults `SELF_EVOLVE_REPO_ROOT` to (the
+# repo root two levels above selfevolve/selfevolve/config.py) unless
+# SELF_EVOLVE_REPO_ROOT overrides it in the EnvironmentFile below.
+WorkingDirectory=/CHANGE-ME/path/to/a/real/git-clone/pdm
+
+# The daemon's own module docstring (selfevolve/daemon.py) requires the OS
+# process cwd == cfg.repo_root, because `gh`'s CLI resolves its target repo
+# from the ambient cwd (it has no --repo-root flag) — WorkingDirectory above
+# satisfies that.
+
+# --- HOW ---
+# Run via this project's `uv` so the daemon's pinned deps (self-evolve/uv.lock)
+# are used rather than whatever `python3`/pip environment happens to be on
+# PATH. Replace /CHANGE-ME/... with the real absolute path to `uv` (e.g.
+# `which uv` as the self-evolve user, commonly ~/.local/bin/uv or
+# /usr/local/bin/uv) and confirm the self-evolve subdirectory of
+# WorkingDirectory is where `pyproject.toml`/`uv.lock` live.
+ExecStart=/CHANGE-ME/path/to/uv run --project /CHANGE-ME/path/to/a/real/git-clone/pdm/self-evolve python -m selfevolve.daemon
+
+# --- SECRETS ---
+# Mode-600, owned by the self-evolve user, NEVER committed to git. Holds the
+# GitHub token (gh auth), the Anthropic API key (claude auth), any
+# Codex/opencode keys, and the SELF_EVOLVE_* overrides below — see
+# self-evolve/.env.example for the full list of names (no real values).
+#   chown self-evolve:self-evolve /CHANGE-ME/path/to/self-evolve/.env
+#   chmod 600 /CHANGE-ME/path/to/self-evolve/.env
+EnvironmentFile=/CHANGE-ME/path/to/self-evolve/.env
+
+# --- RESTART POLICY ---
+# The daemon's own main() loop is expected to run "forever"; if the process
+# dies (an unhandled crash outside process_one's try/except, an OOM, etc.)
+# restart it automatically rather than silently going dark. RestartSec gives
+# a cooldown so a fast crash-loop doesn't hammer the GitHub API / VPS.
+Restart=on-failure
+RestartSec=30
+
+# --- KILL SWITCH ---
+# The PAUSE kill-switch (self-evolve/README.md, "OPERATING") is a file the
+# daemon checks itself (selfevolve/limits.py: is_paused) — it does NOT stop
+# this systemd unit. Use `touch self-evolve/PAUSE` (inside WorkingDirectory)
+# to pause the loop between issues without touching systemd at all; use
+# `systemctl stop self-evolve.service` only when you want the process gone
+# entirely (e.g. before a migration/maintenance window).
+
+[Install]
+WantedBy=multi-user.target

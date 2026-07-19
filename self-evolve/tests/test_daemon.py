@@ -845,3 +845,34 @@ class TestMainLoop:
             "selfevolve.daemon.notify", side_effect=RuntimeError("notify also broken")
         ), patch("selfevolve.daemon.time.sleep", side_effect=_stop_after(1)):
             daemon_module.main(cfg)  # must not raise
+
+
+class TestEntrypoint:
+    """Task 6: `python -m selfevolve.daemon` must run `main(load_config())`.
+
+    This inspects the module's source for the `if __name__ == "__main__":`
+    guard rather than executing it — actually running the guard would start
+    the real persistent loop against the real repo, which is explicitly out
+    of scope here (the real end-to-end run is a separate human-gated step;
+    see the module docstring on single-instance/cwd requirements).
+    """
+
+    def test_module_has_dunder_main_guard_calling_main_of_load_config(self):
+        import inspect
+
+        source = inspect.getsource(daemon_module)
+        assert 'if __name__ == "__main__":' in source
+        guard_body = source.split('if __name__ == "__main__":', 1)[1]
+        # the guard body must call main(load_config()) — not e.g. be left as
+        # a stub, or call some other/no entry point.
+        assert "main(load_config())" in guard_body
+
+    def test_load_config_is_importable_from_the_daemon_module(self):
+        assert callable(daemon_module.load_config)
+        assert callable(daemon_module.main)
+
+    def test_selfevolve_daemon_is_a_resolvable_module_path_for_dash_m(self):
+        import importlib.util
+
+        spec = importlib.util.find_spec("selfevolve.daemon")
+        assert spec is not None

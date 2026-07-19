@@ -49,7 +49,7 @@ from types import FrameType
 from typing import IO
 
 from selfevolve import github, harness, limits, ship
-from selfevolve.config import Config
+from selfevolve.config import Config, load_config
 from selfevolve.denylist import denylist_violations
 from selfevolve.github import Issue
 from selfevolve.notify import notify
@@ -413,3 +413,11 @@ def main(cfg: Config) -> None:
             except Exception:
                 pass
         time.sleep(cfg.poll_seconds)
+
+
+if __name__ == "__main__":
+    # Entry point for `python -m selfevolve.daemon` (see
+    # self-evolve/systemd/self-evolve.service). Must be started with the OS
+    # process cwd == the intended `cfg.repo_root` — see the module docstring
+    # for why (`gh`/`git` context resolution).
+    main(load_config())

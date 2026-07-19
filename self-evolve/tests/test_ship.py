@@ -170,6 +170,78 @@ class TestDeploySequence:
         assert any(shlex.quote(dangerous_host) in c for c in cmds)
 
 
+class TestDryRun:
+    """Task 6: `cfg.dry_run` gates ONLY the write path (`deploy`/`rollback`,
+    since `rollback` calls `deploy`). Read-only calls (`smoke`,
+    `deployed_commit`) are exercised separately and are NOT gated — see
+    TestDeployedCommit/TestSmoke, which construct `cfg` with the default
+    `dry_run=False` and still hit `_run` for real (mocked)."""
+
+    def test_deploy_dry_run_never_calls_the_subprocess_seam(self, tmp_path):
+        cfg = Config(repo_root=tmp_path, vps_host="vps", dry_run=True)
+        with patch("selfevolve.ship._run") as mock_run:
+            result = deploy(cfg, "abc123", migrated=True, deleted_files=True)
+        mock_run.assert_not_called()
+        assert result is None
+
+    def test_deploy_dry_run_never_calls_ssh_or_archive_helpers(self, tmp_path):
+        cfg = Config(repo_root=tmp_path, vps_host="vps", dry_run=True)
+        with (
+            patch("selfevolve.ship._ssh") as mock_ssh,
+            patch("selfevolve.ship._archive_to_vps") as mock_archive,
+        ):
+            deploy(cfg, "abc123", migrated=True, deleted_files=True)
+        mock_ssh.assert_not_called()
+        mock_archive.assert_not_called()
+
+    def test_deploy_dry_run_logs_the_would_run_sequence(self, tmp_path, caplog):
+        import logging
+
+        cfg = Config(repo_root=tmp_path, vps_host="vps", dry_run=True)
+        with caplog.at_level(logging.INFO, logger="selfevolve.ship"):
+            deploy(cfg, "abc123", migrated=True, deleted_files=True)
+        logged = "\n".join(caplog.messages)
+        assert "abc123" in logged
+        assert "npm run build" in logged
+        assert "alembic upgrade head" in logged
+        assert "rm -rf" in logged
+        assert "record deployed sha" in logged.lower() or "deployed sha" in logged
+
+    def test_deploy_dry_run_false_behaves_exactly_as_before(self, cfg):
+        # cfg fixture has dry_run=False (the dataclass default) — the real
+        # sequence must still run through _run, unaffected by Task 6.
+        assert cfg.dry_run is False
+        with patch("selfevolve.ship._run", return_value=_ok()) as mock_run:
+            deploy(cfg, "abc123", migrated=False, deleted_files=False)
+        assert mock_run.called
+
+    def test_rollback_dry_run_never_calls_the_subprocess_seam(self, tmp_path):
+        cfg = Config(repo_root=tmp_path, vps_host="vps", dry_run=True)
+        with patch("selfevolve.ship._run") as mock_run:
+            rollback(cfg, "prev999")
+        mock_run.assert_not_called()
+
+    def test_dry_run_does_not_affect_smoke(self, tmp_path):
+        cfg = Config(repo_root=tmp_path, vps_host="vps", dry_run=True)
+        responses = [
+            _ok("200"),
+            _ok("200"),
+            _ok('{"detail":"bad_credentials"}\n401'),
+            _ok("harmless info line\n"),
+        ]
+        with patch("selfevolve.ship._run", side_effect=responses) as mock_run:
+            result = smoke(cfg)
+        assert mock_run.called
+        assert result.ok is True
+
+    def test_dry_run_does_not_affect_deployed_commit(self, tmp_path):
+        cfg = Config(repo_root=tmp_path, vps_host="vps", dry_run=True)
+        with patch("selfevolve.ship._run", return_value=_ok("abc123\n")) as mock_run:
+            sha = deployed_commit(cfg)
+        assert mock_run.called
+        assert sha == "abc123"
+
+
 class TestDeployedCommit:
     def test_reads_deployed_sha_from_vps(self, cfg):
         with patch("selfevolve.ship._run", return_value=_ok("abc123\n")) as mock_run:

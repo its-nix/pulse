@@ -34,6 +34,14 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 
 _DEFAULT_TELEGRAM_CHAT = "6926015052"
 
+# Values that count as "truthy" for boolean env vars (case-insensitive).
+# Anything else, including unset/empty, is falsy.
+_TRUTHY_ENV_VALUES = frozenset({"1", "true", "yes", "on"})
+
+
+def _env_flag(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in _TRUTHY_ENV_VALUES
+
 
 @dataclass(frozen=True)
 class Labels:
@@ -62,6 +70,12 @@ class Config:
     deploy_count_file: Path | None = None
     denylist: tuple[str, ...] = DEFAULT_DENYLIST
     telegram_chat: str = _DEFAULT_TELEGRAM_CHAT
+    # Guarded no-write rehearsal mode (Task 6). Gates ONLY `ship.deploy` (and
+    # therefore `ship.rollback`, which calls `deploy`) — see `selfevolve.ship`
+    # for the exact behavior. Read-only production calls (`ship.smoke`,
+    # `ship.deployed_commit`) are NOT gated by this flag: they're safe/useful
+    # to run for real during a dry-run rehearsal.
+    dry_run: bool = False
 
     def __post_init__(self) -> None:
         if self.pause_file is None:
@@ -95,4 +109,5 @@ def load_config() -> Config:
         deploy_count_file=deploy_count_file,
         denylist=DEFAULT_DENYLIST,
         telegram_chat=os.environ.get("SELF_EVOLVE_TELEGRAM_CHAT", _DEFAULT_TELEGRAM_CHAT),
+        dry_run=_env_flag("SELF_EVOLVE_DRY_RUN"),
     )

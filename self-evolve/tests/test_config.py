@@ -118,3 +118,32 @@ def test_denylist_is_a_tuple_of_str():
     cfg = load_config()
     assert isinstance(cfg.denylist, tuple)
     assert all(isinstance(p, str) for p in cfg.denylist)
+
+
+class TestDryRunEnv:
+    """Task 6: `SELF_EVOLVE_DRY_RUN` -> `Config.dry_run`."""
+
+    def test_dry_run_defaults_false_when_absent(self, monkeypatch):
+        monkeypatch.delenv("SELF_EVOLVE_DRY_RUN", raising=False)
+        cfg = load_config()
+        assert cfg.dry_run is False
+
+    @pytest.mark.parametrize("value", ["1", "true", "True", "TRUE", "yes", "on"])
+    def test_dry_run_truthy_values(self, monkeypatch, value):
+        monkeypatch.setenv("SELF_EVOLVE_DRY_RUN", value)
+        cfg = load_config()
+        assert cfg.dry_run is True
+
+    @pytest.mark.parametrize("value", ["0", "false", "False", "no", "off", ""])
+    def test_dry_run_falsy_values(self, monkeypatch, value):
+        monkeypatch.setenv("SELF_EVOLVE_DRY_RUN", value)
+        cfg = load_config()
+        assert cfg.dry_run is False
+
+    def test_direct_construction_dry_run_defaults_false(self, tmp_path):
+        cfg = Config(repo_root=tmp_path)
+        assert cfg.dry_run is False
+
+    def test_direct_construction_dry_run_explicit_true(self, tmp_path):
+        cfg = Config(repo_root=tmp_path, dry_run=True)
+        assert cfg.dry_run is True

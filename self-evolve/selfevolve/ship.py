@@ -22,12 +22,15 @@ function in this module calls `subprocess` directly.
 from __future__ import annotations
 
 import json
+import logging
 import shlex
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
 from selfevolve.config import Config
+
+logger = logging.getLogger(__name__)
 
 # Tailnet-only HTTPS endpoint the live demo is served on (see
 # .superpowers/sdd/deploy-report.md) — reachable from the VPS itself via its
@@ -114,13 +117,43 @@ def deployed_commit(cfg: Config) -> str:
     return result.stdout.strip()
 
 
+def _dry_run_steps(sha: str, *, migrated: bool, deleted_files: bool) -> list[str]:
+    """The step sequence `deploy` WOULD run for `sha`, in order — mirrors the
+    real conditional logic in `deploy` below exactly, so the logged plan is
+    never allowed to drift from what a real (non-dry-run) deploy would do."""
+    steps = [f"archive {sha} -> {_REMOTE_ROOT}"]
+    if deleted_files:
+        for path in _DELETE_GATED_PATHS:
+            steps.append(f"rm -rf {_REMOTE_ROOT}/{path}")
+            steps.append(f"re-extract {path} from {sha}")
+    steps.append(f"{_REMOTE_ROOT}/frontend: npm run build")
+    steps.append(f"{_REMOTE_ROOT}/deploy: docker compose build backend && up -d --force-recreate backend")
+    if migrated:
+        steps.append(f"{_REMOTE_ROOT}/deploy: docker compose exec backend alembic upgrade head")
+    steps.append(f"record deployed sha -> {sha}")
+    return steps
+
+
 def deploy(cfg: Config, sha: str, *, migrated: bool, deleted_files: bool) -> None:
     """Ship `sha` to the VPS: archive -> (conditional stale-file cleanup) ->
     frontend build -> backend rebuild -> (conditional migration) -> record.
 
     Raises `DeployError` on the first step that exits non-zero (later steps
     are not attempted).
+
+    DRY_RUN (`cfg.dry_run`): logs the exact step sequence this call WOULD run
+    and returns immediately WITHOUT making any real ssh/subprocess call —
+    i.e. without ever reaching `_run` (the single subprocess seam this whole
+    module funnels through). Because `rollback` calls `deploy`, this also
+    neutralizes `rollback` under dry-run. Read-only production calls
+    (`smoke`, `deployed_commit`) are NOT gated by `cfg.dry_run` — they stay
+    real so a dry-run rehearsal can still observe live state.
     """
+    if cfg.dry_run:
+        for step in _dry_run_steps(sha, migrated=migrated, deleted_files=deleted_files):
+            logger.info("[DRY_RUN] would run: %s", step)
+        return
+
     _require_ok("archive", _archive_to_vps(cfg, sha))
 
     if deleted_files:
