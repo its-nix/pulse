@@ -18,6 +18,7 @@ never invoke the real `git worktree` machinery or the real `claude` binary.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -198,6 +199,31 @@ def _current_head(cfg: Config, worktree: Path) -> str | None:
     return result.stdout.strip()
 
 
+# Untracked dependency dirs a fresh `git worktree` lacks (a worktree contains
+# only TRACKED files; these are gitignored), without which the gates fail for
+# missing deps rather than a real defect. Shared read-only from the main
+# checkout via symlink so the gates run against already-installed deps.
+_SHARED_DEP_DIRS: tuple[str, ...] = ("frontend/node_modules", "backend/.venv")
+
+
+def _provision_worktree_deps(cfg: Config, worktree: Path) -> None:
+    """Best-effort: symlink the main checkout's untracked dependency dirs into
+    the fresh worktree so `npm`/`uv` gates are runnable. Skips silently if a
+    source is missing or the link cannot be created — a genuine dep problem
+    then surfaces as an honest gate failure, not a masked one."""
+    for rel in _SHARED_DEP_DIRS:
+        src = cfg.repo_root / rel
+        dst = worktree / rel
+        try:
+            if src.exists() and not dst.exists():
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                os.symlink(src, dst, target_is_directory=True)
+        except OSError:
+            # Best-effort only: a failed link just means that gate must
+            # install its own deps (or fail honestly). Never abort the run.
+            pass
+
+
 def run_issue(cfg: Config, issue: Issue) -> HarnessResult:
     """Run one issue end-to-end through the harness: worktree -> headless
     Claude Code -> parsed result -> worktree cleanup (always, via finally).
@@ -222,6 +248,10 @@ def run_issue(cfg: Config, issue: Issue) -> HarnessResult:
             )
 
         base_sha = _current_head(cfg, worktree)
+
+        # Make the worktree's gates runnable by sharing the main checkout's
+        # installed deps (node_modules, .venv) — a fresh worktree lacks them.
+        _provision_worktree_deps(cfg, worktree)
 
         prompt = build_harness_prompt(issue)
         argv = _build_claude_argv(prompt, HARNESS_SYSTEM)

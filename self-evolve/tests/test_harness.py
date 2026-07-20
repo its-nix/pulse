@@ -660,3 +660,58 @@ class TestBranchCleanup:
         assert result.outcome == "error"
         branch_delete_calls = [c for c in git.calls if c[0][:2] == ["branch", "-D"]]
         assert branch_delete_calls == [(["branch", "-D", "auto/issue-42"], cfg.repo_root)]
+
+
+class TestProvisionWorktreeDeps:
+    """`_provision_worktree_deps` symlinks the main checkout's untracked dep
+    dirs (node_modules, .venv) into a fresh worktree so the gates can run."""
+
+    def test_symlinks_existing_dep_dirs_into_worktree(self, tmp_path):
+        from selfevolve.harness import _provision_worktree_deps
+
+        repo_root = tmp_path / "repo"
+        (repo_root / "frontend" / "node_modules").mkdir(parents=True)
+        (repo_root / "backend" / ".venv").mkdir(parents=True)
+        (repo_root / "frontend" / "node_modules" / "marker").write_text("x")
+
+        worktree = tmp_path / "wt"
+        (worktree / "frontend").mkdir(parents=True)
+        (worktree / "backend").mkdir(parents=True)
+
+        cfg = Config(repo_root=repo_root)
+        _provision_worktree_deps(cfg, worktree)
+
+        nm = worktree / "frontend" / "node_modules"
+        venv = worktree / "backend" / ".venv"
+        assert nm.is_symlink() and (nm / "marker").read_text() == "x"
+        assert venv.is_symlink()
+        assert nm.resolve() == (repo_root / "frontend" / "node_modules").resolve()
+
+    def test_best_effort_when_source_missing(self, tmp_path):
+        from selfevolve.harness import _provision_worktree_deps
+
+        repo_root = tmp_path / "repo"
+        repo_root.mkdir()
+        worktree = tmp_path / "wt"
+        (worktree / "frontend").mkdir(parents=True)
+
+        cfg = Config(repo_root=repo_root)
+        # No source dep dirs exist — must not raise, must not create links.
+        _provision_worktree_deps(cfg, worktree)
+        assert not (worktree / "frontend" / "node_modules").exists()
+
+    def test_does_not_clobber_existing_dir(self, tmp_path):
+        from selfevolve.harness import _provision_worktree_deps
+
+        repo_root = tmp_path / "repo"
+        (repo_root / "frontend" / "node_modules").mkdir(parents=True)
+        worktree = tmp_path / "wt"
+        existing = worktree / "frontend" / "node_modules"
+        existing.mkdir(parents=True)
+        (existing / "already").write_text("keep")
+
+        cfg = Config(repo_root=repo_root)
+        _provision_worktree_deps(cfg, worktree)
+        # Pre-existing real dir is left untouched (not replaced by a symlink).
+        assert not existing.is_symlink()
+        assert (existing / "already").read_text() == "keep"
