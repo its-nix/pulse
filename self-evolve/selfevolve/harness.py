@@ -77,13 +77,21 @@ def _build_claude_argv(prompt: str, system_prompt: str) -> list[str]:
       instead of interactive/streaming output.
     - `--append-system-prompt`: layer our guardrails on top of the default
       system prompt (rather than replacing it wholesale).
-    - `--permission-mode acceptEdits`: file edits proceed without a human
-      approving each one (there is no human in this loop), while still
-      going through Claude Code's normal tool gating rather than
-      `--dangerously-skip-permissions`.
+    - `--permission-mode bypassPermissions`: the agent runs its tools —
+      including the MUTATING ones autonomous implementation requires
+      (`git commit`, `npm`/`uv` for the gates) — without a per-action
+      approver, because there is no human in this loop. A live dry-run
+      proved `acceptEdits` blocks exactly these operations ("requires
+      approval" with no approver), so the agent could edit but never
+      commit or gate. This is user-authorized and safe within the design:
+      the agent runs in an ISOLATED throwaway git worktree, it CANNOT
+      deploy, and the real production boundary is the DOWNSTREAM
+      deterministic ship-gate (denylist diff-check + vetted-sha merge +
+      smoke + auto-rollback in daemon.py/ship.py), NOT this permission
+      level.
 
     Kept as its own function precisely so tests can assert on the exact
-    argv, and so Task 6 can adjust flags in one place.
+    argv, and so the flags live in one place.
     """
     return [
         "claude",
@@ -94,7 +102,7 @@ def _build_claude_argv(prompt: str, system_prompt: str) -> list[str]:
         "--append-system-prompt",
         system_prompt,
         "--permission-mode",
-        "acceptEdits",
+        "bypassPermissions",
     ]
 
 

@@ -153,7 +153,7 @@ class TestBuildClaudeArgv:
             "--append-system-prompt",
             "my system",
             "--permission-mode",
-            "acceptEdits",
+            "bypassPermissions",
         ]
 
 

@@ -120,7 +120,10 @@ Run on the box that will host the daemon (a real git checkout — see
 
 1. **Install and authenticate `claude` (Claude Code CLI).** The daemon
    invokes it headlessly (`claude -p ... --output-format json
-   --permission-mode acceptEdits`, see `selfevolve/harness.py`). This must
+   --permission-mode bypassPermissions`, see `selfevolve/harness.py`) — the
+   agent runs unrestricted inside its isolated throwaway worktree (it cannot
+   deploy; the deterministic ship-gate + denylist + smoke + auto-rollback are
+   the production boundary). This must
    be real Claude with real coding capability — set `ANTHROPIC_API_KEY` in
    the environment (see `.env.example`) and verify with:
    ```
