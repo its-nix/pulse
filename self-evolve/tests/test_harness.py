@@ -167,6 +167,21 @@ class TestWorktreeLifecycle:
         assert str(cfg.repo_root / "self-evolve" / ".work" / "issue-42") in add_args
         assert add_cwd == cfg.repo_root
 
+    def test_worktree_add_branches_off_configured_base_branch(self, tmp_path, issue):
+        cfg = Config(repo_root=tmp_path, base_branch="pdm_v0.1")
+        git = _GitRecorder(head_shas=["sha1", "sha1"])
+        claude_proc = _proc(0, stdout=_envelope(_outcome_text("gate_failed")))
+
+        with patch("selfevolve.harness._run_git", side_effect=git), patch(
+            "selfevolve.harness._run_claude", return_value=claude_proc
+        ):
+            run_issue(cfg, issue)
+
+        add_calls = [c for c in git.calls if c[0][:2] == ["worktree", "add"]]
+        assert len(add_calls) == 1
+        add_args, _ = add_calls[0]
+        assert add_args[-1] == "pdm_v0.1"
+
     def test_removes_worktree_in_finally_on_success(self, cfg, issue):
         git = _GitRecorder(head_shas=["sha1", "sha1"])
         claude_proc = _proc(0, stdout=_envelope(_outcome_text("implemented")))

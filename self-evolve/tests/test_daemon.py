@@ -85,22 +85,24 @@ class _GitRecorder:
         checkout_ok: bool = True,
         merge_ok: bool = True,
         rev_parse_sha: str = "mergedsha",
+        base_branch: str = "main",
     ):
         self.diff_paths = diff_paths
         self.checkout_ok = checkout_ok
         self.merge_ok = merge_ok
         self.rev_parse_sha = rev_parse_sha
+        self.base_branch = base_branch
         self.calls: list[tuple[list[str], object]] = []
 
     def __call__(self, args: list[str], *, cwd) -> subprocess.CompletedProcess:
         self.calls.append((args, cwd))
         if args[:3] == ["diff", "--no-renames", "--name-only"]:
             return _proc(0, stdout=self.diff_paths)
-        if args == ["checkout", "main"]:
+        if args == ["checkout", self.base_branch]:
             return _proc(0 if self.checkout_ok else 1, stderr="" if self.checkout_ok else "checkout failed")
         if args[:2] == ["merge", "--ff-only"]:
             return _proc(0 if self.merge_ok else 1, stderr="" if self.merge_ok else "not a fast-forward")
-        if args == ["rev-parse", "main"]:
+        if args == ["rev-parse", self.base_branch]:
             return _proc(0, stdout=f"{self.rev_parse_sha}\n")
         if args == ["worktree", "prune"]:
             return _proc(0)
@@ -468,8 +470,10 @@ class TestMergeFailure:
 # ---------------------------------------------------------------------------
 
 
-def _clean_git(head_sha="abc123", merged_sha="mergedsha") -> _GitRecorder:
-    return _GitRecorder(diff_paths="backend/app/api/energy.py\n", rev_parse_sha=merged_sha)
+def _clean_git(head_sha="abc123", merged_sha="mergedsha", base_branch="main") -> _GitRecorder:
+    return _GitRecorder(
+        diff_paths="backend/app/api/energy.py\n", rev_parse_sha=merged_sha, base_branch=base_branch
+    )
 
 
 class TestShipSuccess:
@@ -572,6 +576,45 @@ class TestMergeUsesVettedSha:
         assert diff_calls == [
             ["diff", "--no-renames", "--name-only", "main..deadbeefvettedsha"]
         ]
+
+
+class TestConfigurableBaseBranch:
+    """`cfg.base_branch` (default `"main"`) is the base/deploy branch the
+    daemon diffs against and merges into — for repos (like this one) whose
+    real deploy branch isn't `main`, `SELF_EVOLVE_BASE_BRANCH` must redirect
+    every one of those git operations, not just some of them."""
+
+    def test_denylist_diff_and_merge_use_configured_base_branch_not_main(
+        self, tmp_path, issue
+    ):
+        cfg = Config(repo_root=tmp_path, base_branch="pdm_v0.1")
+        git = _clean_git(base_branch="pdm_v0.1")
+        with _patch_github(issue), patch(
+            "selfevolve.daemon.harness.run_issue",
+            return_value=_result(
+                "implemented", branch="auto/issue-7", head_sha="deadbeefvettedsha"
+            ),
+        ), patch("selfevolve.daemon._run_git", side_effect=git), patch(
+            "selfevolve.daemon.ship.deployed_commit", return_value="prevsha"
+        ), patch("selfevolve.daemon.ship.range_has_migration", return_value=False), patch(
+            "selfevolve.daemon.ship.range_deleted_files", return_value=False
+        ), patch("selfevolve.daemon.ship.deploy") as mock_deploy, patch(
+            "selfevolve.daemon.ship.smoke", return_value=SmokeResult(ok=True, checks={})
+        ), patch("selfevolve.daemon.limits.record_deploy"), patch("selfevolve.daemon.notify"):
+            outcome = process_one(cfg)
+
+        diff_calls = [
+            c[0] for c in git.calls if c[0][:3] == ["diff", "--no-renames", "--name-only"]
+        ]
+        assert diff_calls == [
+            ["diff", "--no-renames", "--name-only", "pdm_v0.1..deadbeefvettedsha"]
+        ]
+        assert any(c[0] == ["checkout", "pdm_v0.1"] for c in git.calls)
+        assert not any(c[0] == ["checkout", "main"] for c in git.calls)
+        assert any(c[0] == ["rev-parse", "pdm_v0.1"] for c in git.calls)
+        assert not any(c[0] == ["rev-parse", "main"] for c in git.calls)
+        assert outcome == "shipped"
+        assert mock_deploy.called
 
 
 class TestShipSmokeFail:

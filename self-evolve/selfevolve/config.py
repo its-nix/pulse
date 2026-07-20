@@ -70,6 +70,12 @@ class Config:
     deploy_count_file: Path | None = None
     denylist: tuple[str, ...] = DEFAULT_DENYLIST
     telegram_chat: str = _DEFAULT_TELEGRAM_CHAT
+    # The base/deploy branch the harness branches worktrees off of, the
+    # daemon diffs `head_sha` against for the denylist gate, and the daemon
+    # fast-forward-merges the vetted `head_sha` into before deploying. MUST
+    # be the repo's actual deploy branch (e.g. `pdm_v0.1`, not `main`, in
+    # repos where `main` isn't what's deployed).
+    base_branch: str = "main"
     # Guarded no-write rehearsal mode (Task 6). Gates ONLY `ship.deploy` (and
     # therefore `ship.rollback`, which calls `deploy`) — see `selfevolve.ship`
     # for the exact behavior. Read-only production calls (`ship.smoke`,
@@ -110,4 +116,5 @@ def load_config() -> Config:
         denylist=DEFAULT_DENYLIST,
         telegram_chat=os.environ.get("SELF_EVOLVE_TELEGRAM_CHAT", _DEFAULT_TELEGRAM_CHAT),
         dry_run=_env_flag("SELF_EVOLVE_DRY_RUN"),
+        base_branch=os.environ.get("SELF_EVOLVE_BASE_BRANCH", "main"),
     )

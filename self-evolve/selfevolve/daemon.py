@@ -6,17 +6,18 @@ set — `selfevolve.harness` only populates those for `outcome=="implemented"`
 precisely so this module can't be tricked by keying off their presence
 instead). Only the `"implemented"` branch can ever reach `ship.deploy`, and
 even then only after the denylist diff-check passes and the branch merges
-cleanly into `main`. Every other outcome (`needs_clarification`,
-`gate_failed`, `error`, a denylist violation, a merge failure) returns
-before `ship.deploy` is reachable at all.
+cleanly into `cfg.base_branch` (the repo's configured deploy branch — `main`
+by default, see `selfevolve.config.Config.base_branch`). Every other outcome
+(`needs_clarification`, `gate_failed`, `error`, a denylist violation, a merge
+failure) returns before `ship.deploy` is reachable at all.
 
 Three git operations belong to THIS module rather than `selfevolve.harness`
 or `selfevolve.ship`: diffing changed paths for the denylist check,
-fast-forward-merging `main` to the harness's VETTED `head_sha` (the exact
-immutable commit that was denylist-checked — never the mutable branch ref;
-see `_merge_to_main`), and resolving the resulting `main` sha. All three flow
-through the single seam `_run_git`, so tests patch `selfevolve.daemon._run_git`
-and never touch the real repo.
+fast-forward-merging `cfg.base_branch` to the harness's VETTED `head_sha`
+(the exact immutable commit that was denylist-checked — never the mutable
+branch ref; see `_merge_to_main`), and resolving the resulting
+`cfg.base_branch` sha. All three flow through the single seam `_run_git`, so
+tests patch `selfevolve.daemon._run_git` and never touch the real repo.
 
 Process-wide requirement: `main`/`process_one` must run with the OS process
 cwd == `cfg.repo_root`. `selfevolve.github`'s `gh` invocations and this
@@ -66,7 +67,7 @@ def _run_git(args: list[str], *, cwd: Path) -> subprocess.CompletedProcess[str]:
 
 
 def _changed_paths(cfg: Config, head_sha: str) -> list[str]:
-    """Paths changed on `main..head_sha`, for the denylist gate.
+    """Paths changed on `cfg.base_branch..head_sha`, for the denylist gate.
 
     Raises `RuntimeError` if the diff itself fails (e.g. an unreachable sha)
     — this is deliberately fail-closed: an undiffable range must never be
@@ -84,19 +85,20 @@ def _changed_paths(cfg: Config, head_sha: str) -> list[str]:
     always visible to this NOT-LLM-trusted safety gate.
     """
     result = _run_git(
-        ["diff", "--no-renames", "--name-only", f"main..{head_sha}"], cwd=cfg.repo_root
+        ["diff", "--no-renames", "--name-only", f"{cfg.base_branch}..{head_sha}"],
+        cwd=cfg.repo_root,
     )
     if result.returncode != 0:
         raise RuntimeError(
-            f"git diff main..{head_sha} failed (exit {result.returncode}): "
+            f"git diff {cfg.base_branch}..{head_sha} failed (exit {result.returncode}): "
             f"{result.stderr.strip()}"
         )
     return [line for line in result.stdout.splitlines() if line]
 
 
 def _merge_to_main(cfg: Config, head_sha: str) -> str | None:
-    """Fast-forward `main` to the VETTED `head_sha` and return the resulting
-    `main` sha.
+    """Fast-forward `cfg.base_branch` to the VETTED `head_sha` and return the
+    resulting `cfg.base_branch` sha.
 
     Deliberately merges the exact, immutable commit sha that was diffed by
     `_changed_paths`/denylist-checked — NEVER the mutable branch ref. The
@@ -105,25 +107,26 @@ def _merge_to_main(cfg: Config, head_sha: str) -> str | None:
     the branch name instead of the sha would deploy whatever the branch
     happens to point at THEN, which may include commits nobody vetted. By
     passing `head_sha` straight to `git merge --ff-only`, what lands on
-    `main` is provably identical to what was denylist-checked.
+    `cfg.base_branch` is provably identical to what was denylist-checked.
 
     Returns `None` on ANY failure — checkout failure, an unresolvable sha, a
     non-fast-forward (diverged/conflicting) merge, or a rev-parse failure —
     so the caller treats it exactly like a merge conflict: no deploy,
     `failed` label. `--ff-only` is deliberate: the harness always branches
-    off `main` inside a throwaway worktree (see
+    off `cfg.base_branch` inside a throwaway worktree (see
     `selfevolve.harness._work_dir`/`run_issue`), so under the loop's
-    one-issue-at-a-time invariant this is always a fast-forward unless `main`
-    moved out from under it (a human pushed, or a bug) — in which case
-    failing closed, rather than auto-merging, is the safe behavior.
+    one-issue-at-a-time invariant this is always a fast-forward unless
+    `cfg.base_branch` moved out from under it (a human pushed, or a bug) — in
+    which case failing closed, rather than auto-merging, is the safe
+    behavior.
     """
-    checkout = _run_git(["checkout", "main"], cwd=cfg.repo_root)
+    checkout = _run_git(["checkout", cfg.base_branch], cwd=cfg.repo_root)
     if checkout.returncode != 0:
         return None
     merge = _run_git(["merge", "--ff-only", head_sha], cwd=cfg.repo_root)
     if merge.returncode != 0:
         return None
-    rev = _run_git(["rev-parse", "main"], cwd=cfg.repo_root)
+    rev = _run_git(["rev-parse", cfg.base_branch], cwd=cfg.repo_root)
     if rev.returncode != 0:
         return None
     return rev.stdout.strip()
@@ -239,7 +242,8 @@ def process_one(cfg: Config) -> str:
         # per `selfevolve.harness.run_issue`'s contract, but a falsy/empty
         # value (e.g. `head_sha == ""`) must still fail closed here rather
         # than being trusted — an empty `head_sha` would make
-        # `_changed_paths`'s `main..{head_sha}` diff degrade to `main..HEAD`,
+        # `_changed_paths`'s `{cfg.base_branch}..{head_sha}` diff degrade to
+        # `{cfg.base_branch}..HEAD`,
         # silently vetting the wrong range. Real `if` guards, not asserts,
         # for the same PYTHONOPTIMIZE reason as above.
         if not result.head_sha or not result.branch:
@@ -286,8 +290,9 @@ def process_one(cfg: Config) -> str:
             return _failed(
                 cfg,
                 number,
-                f"merge of {head_sha} (branch {branch}) into main failed — needs human review",
-                f"issue #{number}: merge to main failed",
+                f"merge of {head_sha} (branch {branch}) into {cfg.base_branch} failed "
+                "— needs human review",
+                f"issue #{number}: merge to {cfg.base_branch} failed",
             )
 
         # Compute the deploy-shape flags BEFORE anything touches production

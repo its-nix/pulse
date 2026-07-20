@@ -5,9 +5,10 @@ self-evolve loop (see docs/superpowers/plans/2026-07-18-A-self-evolve-ship-loop.
 "Global Constraints"): this module makes Claude Code IMPLEMENT one issue,
 run ALL gates, and COMMIT to a throwaway branch inside a throwaway worktree,
 then returns a structured `HarnessResult`. It never deploys, never pushes to
-`main`, and never touches the VPS — all of that is deterministic Python in
-`selfevolve.ship`, invoked later by the daemon (Task 5) only after the
-daemon's own denylist check on the diff.
+`cfg.base_branch` (the repo's configured deploy branch), and never touches
+the VPS — all of that is deterministic Python in `selfevolve.ship`, invoked
+later by the daemon (Task 5) only after the daemon's own denylist check on
+the diff.
 
 Two subprocess seams, and only two — `_run_git` and `_run_claude` — carry
 every process this module launches. Tests patch exactly those two names and
@@ -198,7 +199,7 @@ def run_issue(cfg: Config, issue: Issue) -> HarnessResult:
 
     try:
         add_result = _run_git(
-            ["worktree", "add", "-b", branch, str(worktree), "main"],
+            ["worktree", "add", "-b", branch, str(worktree), cfg.base_branch],
             cwd=cfg.repo_root,
         )
         if add_result.returncode != 0:

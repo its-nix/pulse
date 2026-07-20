@@ -23,6 +23,7 @@ def test_load_config_defaults(monkeypatch):
         "SELF_EVOLVE_REPO_ROOT",
         "SELF_EVOLVE_PAUSE_FILE",
         "SELF_EVOLVE_DEPLOY_COUNT_FILE",
+        "SELF_EVOLVE_BASE_BRANCH",
     ]:
         monkeypatch.delenv(var, raising=False)
 
@@ -34,6 +35,7 @@ def test_load_config_defaults(monkeypatch):
     assert cfg.max_deploys_per_hour == 4
     assert cfg.telegram_chat == "6926015052"
     assert cfg.denylist == DEFAULT_DENYLIST
+    assert cfg.base_branch == "main"
     assert isinstance(cfg.repo_root, Path)
     assert isinstance(cfg.pause_file, Path)
     assert isinstance(cfg.deploy_count_file, Path)
@@ -147,3 +149,28 @@ class TestDryRunEnv:
     def test_direct_construction_dry_run_explicit_true(self, tmp_path):
         cfg = Config(repo_root=tmp_path, dry_run=True)
         assert cfg.dry_run is True
+
+
+class TestBaseBranchEnv:
+    """`SELF_EVOLVE_BASE_BRANCH` -> `Config.base_branch` — the base/deploy
+    branch the harness branches off of and the daemon diffs/merges against.
+    Defaults to `"main"`, but repos whose real deploy branch isn't `main`
+    (e.g. this repo's `pdm_v0.1`) must be able to override it."""
+
+    def test_defaults_to_main_when_absent(self, monkeypatch):
+        monkeypatch.delenv("SELF_EVOLVE_BASE_BRANCH", raising=False)
+        cfg = load_config()
+        assert cfg.base_branch == "main"
+
+    def test_env_override(self, monkeypatch):
+        monkeypatch.setenv("SELF_EVOLVE_BASE_BRANCH", "pdm_v0.1")
+        cfg = load_config()
+        assert cfg.base_branch == "pdm_v0.1"
+
+    def test_direct_construction_defaults_to_main(self, tmp_path):
+        cfg = Config(repo_root=tmp_path)
+        assert cfg.base_branch == "main"
+
+    def test_direct_construction_explicit_value(self, tmp_path):
+        cfg = Config(repo_root=tmp_path, base_branch="pdm_v0.1")
+        assert cfg.base_branch == "pdm_v0.1"

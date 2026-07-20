@@ -144,7 +144,14 @@ Run on the box that will host the daemon (a real git checkout — see
    (`selfevolve/notify.py`) — it reads its own config, not
    `SELF_EVOLVE_*` vars; see `.env.example` for the one-line verify command.
 5. **The working directory must be a real `git checkout`** (see "Running").
-6. Copy `self-evolve/.env.example` to `self-evolve/.env`, fill in real
+6. **Set `SELF_EVOLVE_BASE_BRANCH` to this repo's actual deploy branch** —
+   the daemon branches worktrees off it, diffs implementations against it
+   for the denylist gate, and fast-forward-merges into it before deploying.
+   Defaults to `"main"`, but this repo deploys `pdm_v0.1`, not `main` — set
+   `SELF_EVOLVE_BASE_BRANCH=pdm_v0.1` (see `.env.example`). Getting this
+   wrong means the loop branches/diffs/merges against the wrong branch
+   entirely.
+7. Copy `self-evolve/.env.example` to `self-evolve/.env`, fill in real
    values, and `chmod 600` it.
 
 ## Running
