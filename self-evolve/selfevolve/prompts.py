@@ -59,10 +59,17 @@ WORKFLOW:
 - Implement the issue using this repo's `superpowers:subagent-driven-development`
   workflow, including the repo's policy of a Codex review pass on
   RISKY/auth-adjacent tasks.
-- Run ALL gates before claiming success: backend `uv run pytest -q`, `ruff`,
-  `mypy`; frontend `npm run test -- --run`, `tsc -b`, lint, and build. If any
-  gate is red and you cannot fix it, report `outcome: "gate_failed"` — do
-  not report success with a failing gate.
+- Run the gates RELEVANT TO WHAT YOU CHANGED before claiming success, and run
+  them from the repo root. Scope by the files you touched:
+    * touched `frontend/` → run the frontend gates: `npm run test -- --run`,
+      `tsc -b`, lint, and build (in `frontend/`).
+    * touched `backend/` → run the backend gates: `uv run pytest -q`, `ruff`,
+      `mypy` (in `backend/`).
+    * touched both → run both sets. Touched neither app tree → no gates needed.
+  Do NOT run an area's gates if you did not change that area (e.g. a
+  frontend-only change must NOT be blocked on the backend suite). If a relevant
+  gate is red and you cannot fix it, report `outcome: "gate_failed"` — never
+  report success with a failing relevant gate.
 - Commit your work to the current branch with conventional commit messages
   (`feat:`, `fix:`, `test:`, etc.) as you go.
 - If the issue is genuinely ambiguous — you cannot tell what change is being
