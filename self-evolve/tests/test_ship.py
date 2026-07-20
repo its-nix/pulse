@@ -244,13 +244,43 @@ class TestDryRun:
 
 class TestDeployedCommit:
     def test_reads_deployed_sha_from_vps(self, cfg):
+        # Probe returns a real sha (not the missing-marker sentinel) → returned
+        # verbatim, and no bootstrap git rev-parse is needed (single call).
         with patch("selfevolve.ship._run", return_value=_ok("abc123\n")) as mock_run:
             sha = deployed_commit(cfg)
         assert sha == "abc123"
-        mock_run.assert_called_once_with("ssh vps 'cat /root/pdm/.deployed_sha'")
+        mock_run.assert_called_once()
+        probe_cmd = mock_run.call_args_list[0].args[0]
+        assert "/root/pdm/.deployed_sha" in probe_cmd
+        assert "ssh vps" in probe_cmd
 
     def test_raises_deploy_error_when_ssh_fails(self, cfg):
-        with patch("selfevolve.ship._run", return_value=_fail("no such file")):
+        # SSH itself failing (non-zero) is NOT bootstrap — it must raise, never
+        # silently fall back to the base branch as if the box were fresh.
+        with patch("selfevolve.ship._run", return_value=_fail("connection refused")):
+            with pytest.raises(DeployError):
+                deployed_commit(cfg)
+
+    def test_bootstrap_falls_back_to_base_branch_when_marker_missing(self, tmp_path):
+        cfg = Config(repo_root=tmp_path, vps_host="vps", base_branch="pdm_v0.1")
+        # 1st _run = the ssh probe → SSH ok but file absent → sentinel.
+        # 2nd _run = git rev-parse <base_branch> → the bootstrap fallback sha.
+        with patch(
+            "selfevolve.ship._run",
+            side_effect=[_ok("__SELFEVOLVE_NO_DEPLOYED_SHA__\n"), _ok("basetip9\n")],
+        ) as mock_run:
+            sha = deployed_commit(cfg)
+        assert sha == "basetip9"
+        assert mock_run.call_count == 2
+        assert "git rev-parse" in mock_run.call_args_list[1].args[0]
+        assert "pdm_v0.1" in mock_run.call_args_list[1].args[0]
+
+    def test_bootstrap_raises_if_base_branch_unresolved(self, tmp_path):
+        cfg = Config(repo_root=tmp_path, vps_host="vps", base_branch="pdm_v0.1")
+        with patch(
+            "selfevolve.ship._run",
+            side_effect=[_ok("__SELFEVOLVE_NO_DEPLOYED_SHA__\n"), _fail("unknown revision")],
+        ):
             with pytest.raises(DeployError):
                 deployed_commit(cfg)
 

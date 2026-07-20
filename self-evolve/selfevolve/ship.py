@@ -110,11 +110,39 @@ def _require_ok(step: str, result: subprocess.CompletedProcess[str]) -> None:
         raise DeployError(f"{step} failed (exit {result.returncode}): {result.stderr.strip()}")
 
 
+# Sentinel the remote probe echoes when `.deployed_sha` does not exist yet, so
+# a genuinely-missing marker (bootstrap) is distinguishable from an SSH failure.
+_NO_DEPLOYED_SHA = "__SELFEVOLVE_NO_DEPLOYED_SHA__"
+
+
 def deployed_commit(cfg: Config) -> str:
-    """The git sha currently live on the VPS, as recorded by the last `deploy`."""
-    result = _ssh(cfg, f"cat {_DEPLOYED_SHA_FILE}")
-    _require_ok("read deployed sha", result)
-    return result.stdout.strip()
+    """The git sha currently live on the VPS, as recorded by the last `deploy`.
+
+    BOOTSTRAP: on a VPS the daemon has never deployed to, `.deployed_sha` does
+    not exist. Rather than fail, fall back to the `base_branch` tip — the
+    last-known-good the current change branched from — so a first-run rollback
+    still targets a sane commit; the first successful `deploy` then writes the
+    marker for every subsequent run. An SSH/connectivity failure is NOT treated
+    as bootstrap: the probe below only reports "missing" when SSH itself
+    SUCCEEDED but the file was absent, so a broken link raises instead of
+    silently masquerading as a fresh box.
+    """
+    probe = _ssh(
+        cfg,
+        f"if [ -f {_DEPLOYED_SHA_FILE} ]; then cat {_DEPLOYED_SHA_FILE}; "
+        f"else echo {_NO_DEPLOYED_SHA}; fi",
+    )
+    _require_ok("read deployed sha", probe)  # SSH itself must have succeeded.
+    value = probe.stdout.strip()
+    if value == _NO_DEPLOYED_SHA:
+        fallback = _run(f"git rev-parse {shlex.quote(cfg.base_branch)}", cwd=cfg.repo_root)
+        if fallback.returncode != 0:
+            raise DeployError(
+                f"bootstrap: {_DEPLOYED_SHA_FILE} missing and base_branch "
+                f"{cfg.base_branch!r} could not be resolved: {fallback.stderr.strip()}"
+            )
+        return fallback.stdout.strip()
+    return value
 
 
 def _dry_run_steps(sha: str, *, migrated: bool, deleted_files: bool) -> list[str]:
