@@ -61,10 +61,18 @@ class _GitRecorder:
     HEAD` with successive shas from `head_shas`, so tests can simulate
     "no commits made" (same sha twice) vs "commits made" (sha advances)."""
 
-    def __init__(self, head_shas: list[str], *, add_ok: bool = True, remove_ok: bool = True):
+    def __init__(
+        self,
+        head_shas: list[str],
+        *,
+        add_ok: bool = True,
+        remove_ok: bool = True,
+        branch_delete_ok: bool = True,
+    ):
         self.head_shas = list(head_shas)
         self.add_ok = add_ok
         self.remove_ok = remove_ok
+        self.branch_delete_ok = branch_delete_ok
         self.calls: list[tuple[list[str], object]] = []
 
     def __call__(self, args: list[str], *, cwd) -> subprocess.CompletedProcess:
@@ -73,6 +81,11 @@ class _GitRecorder:
             return _proc(0 if self.add_ok else 1, stderr="" if self.add_ok else "add failed")
         if args[:2] == ["worktree", "remove"]:
             return _proc(0 if self.remove_ok else 1, stderr="" if self.remove_ok else "remove failed")
+        if args[:2] == ["branch", "-D"]:
+            return _proc(
+                0 if self.branch_delete_ok else 1,
+                stderr="" if self.branch_delete_ok else "branch not found",
+            )
         if args == ["rev-parse", "HEAD"]:
             sha = self.head_shas.pop(0) if self.head_shas else "deadbeef"
             return _proc(0, stdout=f"{sha}\n")
@@ -490,3 +503,160 @@ class TestStrictOutcomeParsing:
         assert result.branch is None
         assert result.head_sha is None
         assert "commit_sha_that_exists" in result.detail
+
+
+# ---------------------------------------------------------------------------
+# run_issue — Bug 1: non-implemented outcomes must never lose the failure
+# reason when Claude's own outcome JSON omits the field the daemon surfaces
+# (`detail` for gate_failed/error, `question` for needs_clarification) —
+# fall back to the truncated final assistant text instead of an empty string.
+# ---------------------------------------------------------------------------
+
+
+class TestDetailFallback:
+    @pytest.mark.parametrize("outcome", ["gate_failed", "error"])
+    def test_missing_detail_falls_back_to_truncated_final_text(self, cfg, issue, outcome):
+        final_text = (
+            "I could not get the gates green because of a flaky network call "
+            "in the frontend test suite that I was unable to resolve.\n"
+            + json.dumps({"outcome": outcome, "summary": "gates red"})
+        )
+        git = _GitRecorder(head_shas=["sha1", "sha1"])
+        claude_proc = _proc(0, stdout=_envelope(final_text))
+
+        with patch("selfevolve.harness._run_git", side_effect=git), patch(
+            "selfevolve.harness._run_claude", return_value=claude_proc
+        ):
+            result = run_issue(cfg, issue)
+
+        assert result.outcome == outcome
+        assert result.detail  # non-empty
+        assert "flaky network call" in result.detail
+
+    def test_missing_question_falls_back_to_truncated_final_text(self, cfg, issue):
+        final_text = (
+            "The issue does not specify which endpoint to add the field to, "
+            "so I stopped without making changes.\n"
+            + json.dumps({"outcome": "needs_clarification", "summary": "ambiguous"})
+        )
+        git = _GitRecorder(head_shas=["sha1", "sha1"])
+        claude_proc = _proc(0, stdout=_envelope(final_text))
+
+        with patch("selfevolve.harness._run_git", side_effect=git), patch(
+            "selfevolve.harness._run_claude", return_value=claude_proc
+        ):
+            result = run_issue(cfg, issue)
+
+        assert result.outcome == "needs_clarification"
+        assert result.question
+        assert "does not specify which endpoint" in result.question
+
+    def test_present_detail_reason_is_not_overwritten_by_fallback(self, cfg, issue):
+        """When a commit DID land (harness already synthesizes a non-empty
+        detail explaining why branch/head_sha are hidden), the fallback must
+        not clobber that — it only kicks in when the surfaced field would
+        otherwise be empty."""
+        final_text = json.dumps({"outcome": "gate_failed", "summary": "gates red"})
+        git = _GitRecorder(head_shas=["base_sha", "commit_sha_present"])
+        claude_proc = _proc(0, stdout=_envelope(final_text))
+
+        with patch("selfevolve.harness._run_git", side_effect=git), patch(
+            "selfevolve.harness._run_claude", return_value=claude_proc
+        ):
+            result = run_issue(cfg, issue)
+
+        assert "commit_sha_present" in result.detail
+        assert final_text not in result.detail
+
+    def test_implemented_outcome_detail_is_still_always_empty(self, cfg, issue):
+        """The fallback is scoped to non-'implemented' outcomes only — must
+        not alter the 'implemented' path's detail contract."""
+        final_text = json.dumps({"outcome": "implemented", "summary": "did it"})
+        git = _GitRecorder(head_shas=["base_sha", "commit_sha"])
+        claude_proc = _proc(0, stdout=_envelope(final_text))
+
+        with patch("selfevolve.harness._run_git", side_effect=git), patch(
+            "selfevolve.harness._run_claude", return_value=claude_proc
+        ):
+            result = run_issue(cfg, issue)
+
+        assert result.outcome == "implemented"
+        assert result.detail == ""
+
+
+# ---------------------------------------------------------------------------
+# run_issue — Bug 3: the disposable `auto/issue-N` branch must not linger
+# after the worktree is removed.
+# ---------------------------------------------------------------------------
+
+
+class TestBranchCleanup:
+    def test_deletes_auto_branch_after_worktree_removal(self, cfg, issue):
+        git = _GitRecorder(head_shas=["sha1", "sha1"])
+        claude_proc = _proc(0, stdout=_envelope(_outcome_text("gate_failed")))
+
+        with patch("selfevolve.harness._run_git", side_effect=git), patch(
+            "selfevolve.harness._run_claude", return_value=claude_proc
+        ):
+            run_issue(cfg, issue)
+
+        branch_delete_calls = [c for c in git.calls if c[0][:2] == ["branch", "-D"]]
+        assert len(branch_delete_calls) == 1
+        args, cwd = branch_delete_calls[0]
+        assert args == ["branch", "-D", "auto/issue-42"]
+        assert cwd == cfg.repo_root
+
+        remove_idx = next(
+            i for i, c in enumerate(git.calls) if c[0][:2] == ["worktree", "remove"]
+        )
+        delete_idx = git.calls.index(branch_delete_calls[0])
+        assert delete_idx > remove_idx
+
+    def test_deletes_branch_even_on_implemented_outcome(self, cfg, issue):
+        """The branch is disposable regardless of outcome: the daemon merges
+        the immutable `head_sha` commit object, never this branch ref (see
+        `selfevolve.daemon._merge_to_main`), so deleting it post-run is safe
+        even when the run succeeded."""
+        git = _GitRecorder(head_shas=["base_sha", "commit_sha"])
+        claude_proc = _proc(0, stdout=_envelope(_outcome_text("implemented")))
+
+        with patch("selfevolve.harness._run_git", side_effect=git), patch(
+            "selfevolve.harness._run_claude", return_value=claude_proc
+        ):
+            result = run_issue(cfg, issue)
+
+        assert result.outcome == "implemented"
+        assert result.head_sha == "commit_sha"
+        branch_delete_calls = [c for c in git.calls if c[0][:2] == ["branch", "-D"]]
+        assert branch_delete_calls == [(["branch", "-D", "auto/issue-42"], cfg.repo_root)]
+
+    def test_tolerates_branch_already_gone(self, cfg, issue):
+        """A nonzero exit from `git branch -D` (branch already deleted/never
+        created) must not raise — `_run_git` never raises on nonzero exit,
+        and `run_issue` must not add any check that would change that."""
+        git = _GitRecorder(head_shas=["sha1", "sha1"], branch_delete_ok=False)
+        claude_proc = _proc(0, stdout=_envelope(_outcome_text("gate_failed")))
+
+        with patch("selfevolve.harness._run_git", side_effect=git), patch(
+            "selfevolve.harness._run_claude", return_value=claude_proc
+        ):
+            result = run_issue(cfg, issue)  # must not raise
+
+        assert result.outcome == "gate_failed"
+        branch_delete_calls = [c for c in git.calls if c[0][:2] == ["branch", "-D"]]
+        assert len(branch_delete_calls) == 1
+
+    def test_deletes_branch_even_when_claude_invocation_errors(self, cfg, issue):
+        """The `finally` runs regardless of which error path was taken —
+        confirm branch cleanup happens even on a claude-seam exception."""
+        git = _GitRecorder(head_shas=["sha1"])
+
+        with patch("selfevolve.harness._run_git", side_effect=git), patch(
+            "selfevolve.harness._run_claude",
+            side_effect=RuntimeError("boom"),
+        ):
+            result = run_issue(cfg, issue)
+
+        assert result.outcome == "error"
+        branch_delete_calls = [c for c in git.calls if c[0][:2] == ["branch", "-D"]]
+        assert branch_delete_calls == [(["branch", "-D", "auto/issue-42"], cfg.repo_root)]

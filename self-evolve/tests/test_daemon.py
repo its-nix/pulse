@@ -231,6 +231,99 @@ class TestError:
 
 
 # ---------------------------------------------------------------------------
+# Bug 2 — a `gh` `CalledProcessError` while commenting/(re)labeling inside
+# the failure/blocked reporting helpers must not crash `process_one`, and
+# must not prevent the best-effort label swap to failed/blocked.
+# ---------------------------------------------------------------------------
+
+
+class TestGhResilientReporting:
+    def test_failed_survives_comment_raising_called_process_error(self, cfg, issue):
+        with _patch_github(issue) as gh, patch(
+            "selfevolve.daemon.harness.run_issue",
+            return_value=_result("gate_failed", detail="pytest failed"),
+        ), patch("selfevolve.daemon.notify") as mock_notify:
+            # First comment() call is the CLAIM (out of scope for this fix
+            # and expected to keep working); the SECOND is the gate_failed
+            # report inside `_failed`, which must not crash `process_one`.
+            gh["comment"].side_effect = [
+                None,
+                subprocess.CalledProcessError(1, ["gh", "issue", "comment"]),
+            ]
+            outcome = process_one(cfg)  # must not raise
+
+        assert outcome == "failed"
+        gh["remove_label"].assert_any_call(cfg, issue.number, cfg.labels.building)
+        gh["add_label"].assert_any_call(cfg, issue.number, cfg.labels.failed)
+        assert mock_notify.called
+
+    def test_blocked_survives_comment_raising_called_process_error(self, cfg, issue):
+        with _patch_github(issue) as gh, patch(
+            "selfevolve.daemon.harness.run_issue",
+            return_value=_result("needs_clarification", question="מה?"),
+        ), patch("selfevolve.daemon.notify") as mock_notify:
+            gh["comment"].side_effect = [
+                None,
+                subprocess.CalledProcessError(1, ["gh", "issue", "comment"]),
+            ]
+            outcome = process_one(cfg)  # must not raise
+
+        assert outcome == "blocked"
+        gh["remove_label"].assert_any_call(cfg, issue.number, cfg.labels.building)
+        gh["add_label"].assert_any_call(cfg, issue.number, cfg.labels.blocked)
+        assert mock_notify.called
+
+    def test_failed_survives_add_label_raising_called_process_error(self, cfg, issue):
+        """Even if the label SWAP's `add_label` call itself raises, `_failed`
+        must still return its status string — the swap is best-effort, and
+        `remove_label` (the first half of the swap) must still have been
+        attempted."""
+        with _patch_github(issue) as gh, patch(
+            "selfevolve.daemon.harness.run_issue",
+            return_value=_result("error", detail="boom"),
+        ), patch("selfevolve.daemon.notify") as mock_notify:
+            # First add_label() call is the CLAIM (adds `building`); the
+            # SECOND is the swap-to-`failed` inside `_swap_label`.
+            gh["add_label"].side_effect = [
+                None,
+                subprocess.CalledProcessError(1, ["gh", "issue", "edit"]),
+            ]
+            outcome = process_one(cfg)  # must not raise
+
+        assert outcome == "failed"
+        gh["remove_label"].assert_any_call(cfg, issue.number, cfg.labels.building)
+        gh["add_label"].assert_any_call(cfg, issue.number, cfg.labels.failed)
+        assert mock_notify.called
+
+    def test_rollback_and_report_survives_comment_raising_called_process_error(self, cfg, issue):
+        git = _clean_git()
+        with _patch_github(issue) as gh, patch(
+            "selfevolve.daemon.harness.run_issue",
+            return_value=_result("implemented", branch="auto/issue-7", head_sha="abc123"),
+        ), patch("selfevolve.daemon._run_git", side_effect=git), patch(
+            "selfevolve.daemon.ship.deployed_commit", return_value="prevsha"
+        ), patch("selfevolve.daemon.ship.range_has_migration", return_value=False), patch(
+            "selfevolve.daemon.ship.range_deleted_files", return_value=False
+        ), patch("selfevolve.daemon.ship.deploy"), patch(
+            "selfevolve.daemon.ship.smoke",
+            return_value=SmokeResult(ok=False, checks={"app_root": "502"}),
+        ), patch("selfevolve.daemon.ship.rollback"), patch(
+            "selfevolve.daemon.limits.record_deploy"
+        ), patch("selfevolve.daemon.notify") as mock_notify:
+            # First comment() call is the CLAIM; the SECOND is the
+            # rolled-back report inside `_rollback_and_report`.
+            gh["comment"].side_effect = [
+                None,
+                subprocess.CalledProcessError(1, ["gh", "issue", "comment"]),
+            ]
+            outcome = process_one(cfg)  # must not raise
+
+        assert outcome == "rolled_back"
+        gh["add_label"].assert_any_call(cfg, issue.number, cfg.labels.failed)
+        assert mock_notify.called
+
+
+# ---------------------------------------------------------------------------
 # Fix 2 / Fix 3 — fail-closed guards ahead of the denylist/merge gate
 # (formerly `assert`s, which are stripped under PYTHONOPTIMIZE/`python -O`)
 # ---------------------------------------------------------------------------

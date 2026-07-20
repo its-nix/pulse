@@ -133,6 +133,31 @@ class TestMutations:
             comment(cfg, 42, "hello world")
         mock_run.assert_called_once_with(["issue", "comment", "42", "--body", "hello world"])
 
+    def test_empty_body_substitutes_non_empty_placeholder(self, cfg):
+        """Bug 2: `gh issue comment --body ''` exits non-zero, so an empty
+        `body` must never reach `gh` verbatim — it must be substituted with
+        a safe non-empty placeholder first."""
+        with patch("selfevolve.github._run_gh", return_value="") as mock_run:
+            comment(cfg, 42, "")
+        args = mock_run.call_args[0][0]
+        assert args[:4] == ["issue", "comment", "42", "--body"]
+        body = args[4]
+        assert body != ""
+        assert body.strip() != ""
+
+    def test_whitespace_only_body_substitutes_non_empty_placeholder(self, cfg):
+        with patch("selfevolve.github._run_gh", return_value="") as mock_run:
+            comment(cfg, 42, "   \n\t  ")
+        args = mock_run.call_args[0][0]
+        body = args[4]
+        assert body != ""
+        assert body.strip() != ""
+
+    def test_non_empty_body_is_passed_through_unchanged(self, cfg):
+        with patch("selfevolve.github._run_gh", return_value="") as mock_run:
+            comment(cfg, 42, "a real reason")
+        mock_run.assert_called_once_with(["issue", "comment", "42", "--body", "a real reason"])
+
     def test_add_label_invokes_gh_with_correct_args(self, cfg):
         with patch("selfevolve.github._run_gh", return_value="") as mock_run:
             add_label(cfg, 42, "building")

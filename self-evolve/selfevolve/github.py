@@ -78,7 +78,18 @@ def select_next(issues: list[Issue], cfg: Config) -> Issue | None:
     return min(eligible, key=lambda issue: issue.created_at)
 
 
+_EMPTY_COMMENT_PLACEHOLDER = "(no details provided)"
+
+
 def comment(cfg: Config, number: int, body: str) -> None:
+    """Post an issue comment. `gh issue comment --body ''` exits non-zero
+    (raising `CalledProcessError`), so a blank/whitespace-only `body` —
+    which can legitimately happen upstream, e.g. a harness failure whose
+    detail was empty — is substituted with a safe non-empty placeholder
+    before ever reaching `gh`, rather than letting an empty comment crash
+    the caller."""
+    if not body or not body.strip():
+        body = _EMPTY_COMMENT_PLACEHOLDER
     _run_gh(["issue", "comment", str(number), "--body", body])
 
 

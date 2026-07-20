@@ -42,6 +42,7 @@ runs the daemon).
 from __future__ import annotations
 
 import fcntl
+import logging
 import signal
 import subprocess
 import time
@@ -55,6 +56,8 @@ from selfevolve.denylist import denylist_violations
 from selfevolve.github import Issue
 from selfevolve.notify import notify
 from selfevolve.ship import DeployError
+
+logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # git seam (diff / merge / rev-parse) — THE seam for every git operation this
@@ -144,20 +147,40 @@ def _cleanup_worktree(cfg: Config) -> None:
 # ---------------------------------------------------------------------------
 
 
+def _safe_gh(cfg: Config, description: str, fn, *args) -> None:
+    """Run one `gh`-backed `selfevolve.github` call, swallowing
+    `CalledProcessError` — a `gh` outage/rate-limit/transient error while
+    commenting or (re)labeling during failure/blocked reporting must never
+    propagate out of `process_one` and must never stop the REST of the
+    reporting sequence (notably the best-effort label swap to
+    failed/blocked) from being attempted. Logged and notified either way,
+    on a strictly best-effort basis (if `notify` itself fails, that's
+    already swallowed by `selfevolve.notify.notify`).
+
+    Deliberately scoped to `CalledProcessError` only — any other exception
+    (a bug in this module) is left to propagate, same as before.
+    """
+    try:
+        fn(*args)
+    except subprocess.CalledProcessError as exc:
+        logger.warning("gh call failed (%s): %s", description, exc)
+        notify(cfg, f"self-evolve: gh call failed ({description}): {exc}")
+
+
 def _swap_label(cfg: Config, number: int, *, remove: str, add: str) -> None:
-    github.remove_label(cfg, number, remove)
-    github.add_label(cfg, number, add)
+    _safe_gh(cfg, f"remove-label {remove!r} on #{number}", github.remove_label, cfg, number, remove)
+    _safe_gh(cfg, f"add-label {add!r} on #{number}", github.add_label, cfg, number, add)
 
 
 def _blocked(cfg: Config, number: int, comment_body: str, notify_text: str) -> str:
-    github.comment(cfg, number, comment_body)
+    _safe_gh(cfg, f"comment on #{number}", github.comment, cfg, number, comment_body)
     _swap_label(cfg, number, remove=cfg.labels.building, add=cfg.labels.blocked)
     notify(cfg, notify_text)
     return "blocked"
 
 
 def _failed(cfg: Config, number: int, comment_body: str, notify_text: str) -> str:
-    github.comment(cfg, number, comment_body)
+    _safe_gh(cfg, f"comment on #{number}", github.comment, cfg, number, comment_body)
     _swap_label(cfg, number, remove=cfg.labels.building, add=cfg.labels.failed)
     notify(cfg, notify_text)
     return "failed"
@@ -168,7 +191,9 @@ def _rollback_and_report(cfg: Config, number: int, prev: str, reason: str) -> st
 
     Never lets a `DeployError` from the rollback itself escape — if even the
     rollback fails, this still resolves to a safe `"failed"` (comment +
-    label + notify), rather than crashing `process_one`/the loop.
+    label + notify), rather than crashing `process_one`/the loop. Nor does
+    it let a `gh` `CalledProcessError` from the reporting escape — see
+    `_safe_gh`.
     """
     try:
         ship.rollback(cfg, prev)
@@ -179,7 +204,14 @@ def _rollback_and_report(cfg: Config, number: int, prev: str, reason: str) -> st
             f"{reason}; rollback to {prev} ALSO failed: {rollback_exc}",
             f"issue #{number}: rollback FAILED after {reason}",
         )
-    github.comment(cfg, number, f"{reason}; ROLLED BACK to {prev}")
+    _safe_gh(
+        cfg,
+        f"comment on #{number}",
+        github.comment,
+        cfg,
+        number,
+        f"{reason}; ROLLED BACK to {prev}",
+    )
     _swap_label(cfg, number, remove=cfg.labels.building, add=cfg.labels.failed)
     notify(cfg, f"issue #{number}: rolled back to {prev} ({reason})")
     return "rolled_back"

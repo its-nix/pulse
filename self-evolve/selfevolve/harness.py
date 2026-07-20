@@ -320,6 +320,17 @@ def run_issue(cfg: Config, issue: Issue) -> HarnessResult:
                 if made_commits
                 else ""
             )
+            # The daemon surfaces `detail` verbatim for gate_failed/error
+            # (see selfevolve.daemon._failed) and `question` for
+            # needs_clarification (see selfevolve.daemon._blocked). If
+            # Claude's own outcome JSON omitted the field the daemon will
+            # actually show a human, the failure reason must never be
+            # silently lost — fall back to the full final assistant text
+            # (truncated) rather than an empty string.
+            if not result_detail:
+                result_detail = _truncate(final_text)
+            if outcome == "needs_clarification" and not question:
+                question = _truncate(final_text)
 
         return HarnessResult(
             outcome=outcome,
@@ -331,3 +342,14 @@ def run_issue(cfg: Config, issue: Issue) -> HarnessResult:
         )
     finally:
         _run_git(["worktree", "remove", "--force", str(worktree)], cwd=cfg.repo_root)
+        # The worktree is disposable per-issue and so is the `auto/issue-N`
+        # branch it was checked out onto: the daemon (selfevolve.daemon
+        # `_merge_to_main`) fast-forward-merges the immutable `head_sha`
+        # commit object into `cfg.base_branch`, never this branch ref, so
+        # deleting the branch here — after run_issue has already returned
+        # any head_sha it needs to the caller — cannot lose vetted work.
+        # `-D` (not `-d`) because a not-yet-merged-into-HEAD branch is
+        # exactly the expected case; a nonzero exit (branch already gone,
+        # e.g. a retried worktree add that never created it) is tolerated,
+        # not treated as an error.
+        _run_git(["branch", "-D", branch], cwd=cfg.repo_root)
