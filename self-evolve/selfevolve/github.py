@@ -67,11 +67,20 @@ def list_open_auto_issues(cfg: Config) -> list[Issue]:
 
 
 def select_next(issues: list[Issue], cfg: Config) -> Issue | None:
-    """The oldest (by `created_at`) issue not labeled hold/blocked/building.
+    """The oldest (by `created_at`) issue not labeled hold/blocked/building/failed.
+
+    `failed` is excluded so a change that failed its gates (or a transient
+    flake) is NOT retried on every poll forever — it waits for a human, who
+    re-triggers it by removing the `failed` label (same model as `blocked`).
 
     Returns `None` if `issues` is empty or every issue is excluded.
     """
-    excluded_labels = {cfg.labels.hold, cfg.labels.blocked, cfg.labels.building}
+    excluded_labels = {
+        cfg.labels.hold,
+        cfg.labels.blocked,
+        cfg.labels.building,
+        cfg.labels.failed,
+    }
     eligible = [issue for issue in issues if excluded_labels.isdisjoint(issue.labels)]
     if not eligible:
         return None

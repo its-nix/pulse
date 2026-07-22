@@ -98,12 +98,18 @@ class TestSelectNext:
         newer = Issue(2, "new", "b", ["auto"], "2024-06-01T00:00:00Z")
         assert select_next([newer, older], cfg) == older
 
-    def test_skips_hold_blocked_building(self, cfg):
+    def test_skips_hold_blocked_building_failed(self, cfg):
         hold = Issue(1, "h", "b", ["auto", "hold"], "2024-01-01T00:00:00Z")
         blocked = Issue(2, "bl", "b", ["auto", "blocked"], "2024-01-02T00:00:00Z")
         building = Issue(3, "bu", "b", ["auto", "building"], "2024-01-03T00:00:00Z")
-        eligible = Issue(4, "e", "b", ["auto"], "2024-01-04T00:00:00Z")
-        assert select_next([hold, blocked, building, eligible], cfg) == eligible
+        failed = Issue(4, "f", "b", ["auto", "failed"], "2024-01-04T00:00:00Z")
+        eligible = Issue(5, "e", "b", ["auto"], "2024-01-05T00:00:00Z")
+        assert select_next([hold, blocked, building, failed, eligible], cfg) == eligible
+
+    def test_failed_issue_is_not_retried(self, cfg):
+        # A failed change must NOT be re-picked every poll — it waits for a human.
+        failed = Issue(1, "f", "b", ["auto", "failed"], "2024-01-01T00:00:00Z")
+        assert select_next([failed], cfg) is None
 
     def test_returns_none_when_all_issues_excluded(self, cfg):
         hold = Issue(1, "h", "b", ["auto", "hold"], "2024-01-01T00:00:00Z")
