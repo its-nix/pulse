@@ -11,3 +11,6 @@ frontend/dist/
 .env
 *.local
 .DS_Store
+.claude/*
+!.claude/skills/
+!.claude/workflows/

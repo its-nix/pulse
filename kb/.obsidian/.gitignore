@@ -1,0 +1,5 @@
+# Only the minimal shared config is versioned; everything else is per-user state.
+*
+!.gitignore
+!app.json
+!templates.json
