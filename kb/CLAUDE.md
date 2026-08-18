@@ -40,8 +40,11 @@ sources: [https://...]        # REQUIRED for research-domain notes (papers, data
    the concept exists, extend/update it instead of creating a near-duplicate.
 4. **Link liberally** with `[[wikilinks]]`. Dangling links are welcome — they
    mark notes worth writing, not errors.
-5. Body in English. Keep it short; put long raw data in `attachments/` and link it.
-6. Notes ride the task branch and land in `main` with the task's PR.
+5. **Anchor every new note**: add a `[[wikilink]]` to it from at least one
+   existing related note when a natural anchor exists — a note with zero
+   inbound links is invisible to graph navigation.
+6. Body in English. Keep it short; put long raw data in `attachments/` and link it.
+7. Notes ride the task branch and land in `main` with the task's PR.
 
 ## Skills
 
