@@ -554,6 +554,7 @@ git commit -m "feat(synth): mirrored PRD catalog constants"
 
 ```python
 # synth/tests/test_vibration.py
+from synth.catalog import VIBRATION_CRITICAL_MM_S
 from synth.instance import sample_instance
 from synth.vibration import bpfo_hz, vibration_rms_at
 
@@ -585,7 +586,7 @@ def test_vibration_rms_at_full_severity_exceeds_critical_threshold():
     onset = instance.degradation.onset_day
     duration = instance.degradation.duration_days
     value = vibration_rms_at(instance, onset + duration)
-    assert value > 7.1  # PRD §9.2 critical threshold
+    assert value > VIBRATION_CRITICAL_MM_S
 
 
 def test_vibration_rms_is_deterministic():
@@ -675,6 +676,7 @@ git commit -m "feat(synth): vibration signal model (BPFO + severity-scaled RMS)"
 # synth/tests/test_current.py
 import numpy as np
 
+from synth.catalog import LINE_FREQ_HZ
 from synth.current import current_waveform_at, fundamental_current_amps
 from synth.instance import sample_instance
 from synth.vibration import bpfo_hz
@@ -701,8 +703,8 @@ def test_healthy_current_has_no_significant_sideband():
     onset = instance.degradation.onset_day
     waveform = current_waveform_at(instance, max(0.0, onset - 5.0), sample_rate_hz=2000.0)
     f_defect = bpfo_hz(instance)
-    sideband_power = _band_power(waveform, 2000.0, 50.0 + f_defect)
-    fundamental_power = _band_power(waveform, 2000.0, 50.0)
+    sideband_power = _band_power(waveform, 2000.0, LINE_FREQ_HZ + f_defect)
+    fundamental_power = _band_power(waveform, 2000.0, LINE_FREQ_HZ)
     assert sideband_power < 0.05 * fundamental_power
 
 
@@ -712,8 +714,8 @@ def test_faulted_current_shows_sideband_at_line_plus_defect_freq():
     duration = instance.degradation.duration_days
     waveform = current_waveform_at(instance, onset + duration, sample_rate_hz=2000.0)
     f_defect = bpfo_hz(instance)
-    sideband_power = _band_power(waveform, 2000.0, 50.0 + f_defect)
-    fundamental_power = _band_power(waveform, 2000.0, 50.0)
+    sideband_power = _band_power(waveform, 2000.0, LINE_FREQ_HZ + f_defect)
+    fundamental_power = _band_power(waveform, 2000.0, LINE_FREQ_HZ)
     assert sideband_power > 0.005 * fundamental_power
 
 
