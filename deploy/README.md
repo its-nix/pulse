@@ -120,6 +120,30 @@ one lingering item is possible; a re-check a tick later (or simply
 re-running the reset) clears it.
 
 ## VPS notes
-- Tailscale must be up first; UFW allows 80/443 **only on tailscale0** and drops all else (hardening: Plan 9).
+- **Firewall (as of 2026-08-19): UFW is inactive.** SSH (22) and the host's
+  unrelated public nginx (80) are reachable from the open internet — the
+  "UFW allows 80/443 only on tailscale0" hardening this section used to
+  describe (Plan 9) was never actually applied on the live box, only
+  documented as a plan. Treat that as an open follow-up, not done state.
 - Nightly backups: Plan 9.
-- Production access is `https://<host>` (self-signed via Caddy's internal CA until Plan 9 provisions a proper cert — browsers will warn once). `ENV=prod` sets the session cookie `Secure`, so plain-http logins only work on `http://localhost` for dev.
+- Production access is `https://vps.tailee691f.ts.net`, served via
+  `tailscale serve` (Caddy stays bound to `127.0.0.1:8080` — never
+  `0.0.0.0`; see the `docker-compose.yml` comment). It carries a real
+  Let's Encrypt-backed cert for the `*.ts.net` name, not self-signed.
+  **Public internet access is additionally enabled via `tailscale funnel`**
+  (same URL, same cert) — `tailscale funnel status` on the VPS shows
+  current state; `tailscale funnel reset` / `--https=443 off` disables it.
+  `ENV=prod` sets the session cookie `Secure`, so plain-http logins only
+  work on `http://localhost` for dev.
+
+## CI/CD
+Pushes to `main` that pass the `backend`/`frontend`/`audit`/`docker` CI jobs
+trigger the `deploy` job in `.github/workflows/ci.yml`: it ships a
+`git archive` snapshot of the pushed commit to the VPS (code-only — `.env`,
+the compose override, and `pgdata` are untouched, same as the manual command
+this mirrors), rebuilds the frontend and the `backend`/`caddy` images, runs
+`alembic upgrade head`, then curls `/healthz` to confirm the deploy landed.
+Requires repo secrets `VPS_SSH_KEY` (a dedicated deploy-only key, not any
+admin's personal key), `VPS_SSH_KNOWN_HOSTS`, and `VPS_HOST`. A DB
+re-provision (new fleet/backfill) is never automated — that still follows
+the "First boot" runbook above by hand.
