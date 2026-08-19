@@ -35,7 +35,12 @@ class SeparabilityResult:
     separable: bool
 
 
-def _band_power(waveform: np.ndarray, sample_rate_hz: float, center_hz: float, bandwidth_hz: float) -> float:
+def _band_power(
+    waveform: np.ndarray,
+    sample_rate_hz: float,
+    center_hz: float,
+    bandwidth_hz: float,
+) -> float:
     n = len(waveform)
     spectrum = np.abs(np.fft.rfft(waveform)) ** 2
     freqs = np.fft.rfftfreq(n, d=1.0 / sample_rate_hz)
@@ -69,7 +74,9 @@ def evaluate_separability(
     sideband_freq = LINE_FREQ_HZ + f_defect
     lower_sideband_freq = LINE_FREQ_HZ - f_defect
 
-    sideband_power = _band_power(sample.aggregate_current, sample_rate_hz, sideband_freq, bandwidth_hz)
+    sideband_power = _band_power(
+        sample.aggregate_current, sample_rate_hz, sideband_freq, bandwidth_hz
+    )
     excluded_bands = [
         (LINE_FREQ_HZ, bandwidth_hz),
         (sideband_freq, bandwidth_hz),
