@@ -22,3 +22,19 @@ def severity_at(instance: CompressorInstance, t_days: float) -> float:
     elapsed = t_days - d.onset_day
     frac = min(1.0, elapsed / d.duration_days)
     return frac**d.accel_exponent
+
+
+def day_at_severity(instance: CompressorInstance, severity: float) -> float:
+    """Exact inverse of `severity_at` on the ramp: the simulated day at which
+    the trajectory first reaches `severity` (which must be in [0, 1]).
+
+    Because the ramp is strictly increasing, this crossing is unique, so
+    callers that need "when does this trajectory cross X" can solve for it in
+    closed form instead of stepping a search over `severity_at` — see
+    `labels.py`'s RUL derivation.
+    """
+    d = instance.degradation
+    if severity <= 0.0:
+        return d.onset_day
+    frac = severity ** (1.0 / d.accel_exponent)
+    return d.onset_day + frac * d.duration_days

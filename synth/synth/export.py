@@ -41,7 +41,12 @@ def generate_dataset(
                     "fault_type": labels.fault_type,
                     "severity": labels.severity,
                     "threshold_state": labels.threshold_state,
+                    # Nullable: None once the critical crossing is in the past,
+                    # and always None for instances whose trajectory plateaus
+                    # below critical. `reaches_critical` tells the two apart —
+                    # see labels.Labels.
                     "rul_days": labels.rul_days,
+                    "reaches_critical": labels.reaches_critical,
                 }
             )
     return pd.DataFrame(rows)
