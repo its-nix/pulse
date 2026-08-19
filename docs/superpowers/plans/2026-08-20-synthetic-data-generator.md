@@ -642,9 +642,18 @@ def vibration_rms_at(instance: CompressorInstance, t_days: float) -> float:
     severity = severity_at(instance, t_days)
     defect_rms = _defect_rms_contribution(severity)
     noise = 0.15 * deterministic_unit_noise(instance.instance_id, t_days, "vibration")
-    baseline = math.sqrt(instance.vibration_baseline_mm_s**2 + defect_rms**2)
+    baseline = instance.vibration_baseline_mm_s + defect_rms
     return max(0.0, baseline + noise)
 ```
+
+**Correction note (post-Task-6-implementation):** the plan originally specified
+`math.sqrt(baseline**2 + defect_rms**2)` here, which contradicts this same
+docstring's stated calibration target (linear `2.2 + 6.0 = 8.2`) —
+`sqrt(2.2**2 + 6.0**2) ≈ 6.39`, which would never reliably clear the 7.1
+critical threshold this task's own test asserts. Task 6's implementer caught
+this and fixed it to the linear sum shown above, matching the documented
+intent. Ruling: the linear-sum fix is correct and is now the plan's binding
+code — see the SDD ledger for this ruling.
 
 - [ ] **Step 4: Run test to verify it passes**
 
