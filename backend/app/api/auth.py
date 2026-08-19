@@ -2,13 +2,14 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Cookie, Depends, HTTPException, Response
+from fastapi import APIRouter, Cookie, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import SESSION_COOKIE, CurrentUser
 from app.core.config import settings
 from app.core.db import get_db
+from app.core.ratelimit import limiter
 from app.services import auth as auth_svc
 
 router = APIRouter(prefix="/api")
@@ -31,14 +32,24 @@ def _cookie_kwargs() -> dict:
     return {
         "httponly": True,
         "samesite": "strict",
-        "secure": settings.env != "dev",
+        # Not "dev" OR "test": the pytest suite drives the API over a plain
+        # `http://test` ASGI transport (tests/conftest.py's `client`
+        # fixture) — a `Secure` cookie there is silently dropped by the
+        # client's cookie jar (never resent on subsequent requests), which
+        # breaks every test that logs in then makes a follow-up call. Real
+        # non-dev/non-test environments are always served over HTTPS
+        # (tailscale serve/funnel — see deploy/README.md), so this never
+        # weakens the cookie in an environment that actually needs it secure.
+        "secure": settings.env not in ("dev", "test"),
         "max_age": settings.session_ttl_minutes * 60,
         "path": "/",
     }
 
 
 @router.post("/auth/login", response_model=UserInfo)
+@limiter.limit("10/minute")
 async def login(
+    request: Request,
     body: LoginRequest,
     response: Response,
     db: Annotated[AsyncSession, Depends(get_db)],

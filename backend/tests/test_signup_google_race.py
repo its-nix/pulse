@@ -38,6 +38,7 @@ from app.models.approved_email import ApprovedEmail, normalize_email
 from app.models.oauth_state import OAuthState
 from app.models.signup import SIGNUP_SESSION_TTL_MINUTES, SignupSession
 from app.models.user import Role, User
+from tests.helpers import fake_request
 
 GOOD_PASSWORD = "goodpass99"
 
@@ -116,6 +117,7 @@ async def test_complete_and_google_callback_same_email_exactly_one_account(
         async with maker() as session:
             try:
                 out = await signup_module.signup_complete(
+                    fake_request(),
                     signup_module.SignupCompleteIn(
                         signup_token=token, password=GOOD_PASSWORD, totp_code=code
                     ),

@@ -1,9 +1,34 @@
 """Shared test helpers."""
 
 import pyotp
+from starlette.requests import Request
 
 from app.core.security import hash_password, new_totp_secret
 from app.models.user import Role, User
+
+
+def fake_request() -> Request:
+    """A minimal `Request` for calling a `@limiter.limit`-decorated endpoint
+    function directly (bypassing HTTP) — some tests invoke e.g.
+    `signup_request`/`signup_complete`/`password_reset_request` directly to
+    drive true cross-session concurrency (`asyncio.gather` over independent
+    DB connections), which the ASGI test client can't express. slowapi's
+    wrapper unconditionally touches `request.state` even though the rate
+    limiter itself is disabled under `ENV=test` (`app.core.ratelimit`), so a
+    real `Request`-shaped object is still required — a bare placeholder
+    isn't enough."""
+    return Request(
+        {
+            "type": "http",
+            "method": "POST",
+            "path": "/",
+            "headers": [],
+            "query_string": b"",
+            "client": ("testclient", 0),
+            "server": ("testserver", 80),
+            "scheme": "http",
+        }
+    )
 
 
 async def login_as(
