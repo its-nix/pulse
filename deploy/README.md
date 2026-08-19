@@ -50,7 +50,7 @@ flow (local password+TOTP login is unaffected). To enable it:
 2. Under **Authorized redirect URIs** add the exact tailnet HTTPS callback —
    it must match `GOOGLE_OAUTH_REDIRECT_URI` character-for-character:
    `https://<your-tailnet-host>/api/auth/google/callback` (for this VPS:
-   `https://vps.tailee691f.ts.net/api/auth/google/callback`). Google requires
+   `https://nix.tailee691f.ts.net/api/auth/google/callback`). Google requires
    HTTPS; the tailnet origin is served over HTTPS by Caddy/`tailscale serve`,
    so this works even though the app is not public.
 3. Configure the **OAuth consent screen** (External or Internal as
@@ -60,7 +60,7 @@ flow (local password+TOTP login is unaffected). To enable it:
    ```
    GOOGLE_OAUTH_CLIENT_ID=<client-id>.apps.googleusercontent.com
    GOOGLE_OAUTH_CLIENT_SECRET=<client-secret>
-   GOOGLE_OAUTH_REDIRECT_URI=https://vps.tailee691f.ts.net/api/auth/google/callback
+   GOOGLE_OAUTH_REDIRECT_URI=https://nix.tailee691f.ts.net/api/auth/google/callback
    ```
 5. Recreate the backend so it picks up the new env:
    `docker compose up -d --force-recreate --no-deps backend`.
@@ -126,7 +126,7 @@ re-running the reset) clears it.
   describe (Plan 9) was never actually applied on the live box, only
   documented as a plan. Treat that as an open follow-up, not done state.
 - Nightly backups: Plan 9.
-- Production access is `https://vps.tailee691f.ts.net`, served via
+- Production access is `https://nix.tailee691f.ts.net`, served via
   `tailscale serve` (Caddy stays bound to `127.0.0.1:8080` — never
   `0.0.0.0`; see the `docker-compose.yml` comment). It carries a real
   Let's Encrypt-backed cert for the `*.ts.net` name, not self-signed.
