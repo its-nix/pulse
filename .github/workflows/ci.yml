@@ -55,3 +55,48 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: docker build -t pdm-backend ./backend
+
+  deploy:
+    name: deploy (VPS)
+    needs: [backend, frontend, audit, docker]
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    # Deploys are code-only (git archive of HEAD) and never touch pgdata/.env/
+    # the compose override on the VPS — see deploy/README.md and
+    # .superpowers/sdd/deploy-report.md for the manual command this mirrors.
+    concurrency:
+      group: vps-deploy
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up deploy SSH key
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "${{ secrets.VPS_SSH_KEY }}" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "${{ secrets.VPS_SSH_KNOWN_HOSTS }}" > ~/.ssh/known_hosts
+          chmod 644 ~/.ssh/known_hosts
+
+      - name: Ship code snapshot to VPS
+        run: |
+          git archive --format=tar.gz -o /tmp/pdm-deploy.tgz HEAD
+          scp -i ~/.ssh/deploy_key -o UserKnownHostsFile=~/.ssh/known_hosts \
+            /tmp/pdm-deploy.tgz root@${{ secrets.VPS_HOST }}:/root/pdm-deploy.tgz
+
+      - name: Extract, rebuild, migrate, restart
+        run: |
+          ssh -i ~/.ssh/deploy_key -o UserKnownHostsFile=~/.ssh/known_hosts root@${{ secrets.VPS_HOST }} '
+            set -euo pipefail
+            tar -xzf /root/pdm-deploy.tgz -C /root/pdm
+            rm -f /root/pdm-deploy.tgz
+            cd /root/pdm/frontend && npm ci && npm run build
+            cd /root/pdm/deploy
+            docker compose up -d --build backend caddy
+            docker compose exec -T backend uv run --no-sync alembic upgrade head
+          '
+
+      - name: Verify live health endpoint
+        run: |
+          sleep 5
+          curl -sf https://vps.tailee691f.ts.net/healthz
