@@ -32,6 +32,18 @@ jobs:
             --deselect tests/test_demo_reset.py::test_reset_clears_open_alert_dedup_window \
             --deselect tests/test_demo_reset.py::test_reset_respects_explicit_since
 
+  synth:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: synth
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v3
+      - run: uv sync --locked
+      - run: uv run ruff check .
+      - run: uv run pytest -q
+
   frontend:
     runs-on: ubuntu-latest
     defaults:

@@ -54,6 +54,33 @@ synth/
   separability.py        # signal-separability validation harness (baseline disaggregation check)
 ```
 
+> **As built (see the plan, which is the binding authority where it and this
+> spec differ).** The single `motor.py` sketched above and its unified
+> `value_at(instance, channel, t)` interface (§3.2, §6) were split during
+> planning into two modules with two differently-shaped functions, plus a
+> third for the shared kinematics. There is no `motor.py` — look for:
+>
+> | Spec says | Actually shipped |
+> | --- | --- |
+> | `motor.py` — current | `current.py` — `current_waveform_at(instance, t_days, *, duration_s, sample_rate_hz) -> np.ndarray` (a waveform snippet, amps) |
+> | `motor.py` — vibration | `vibration.py` — `vibration_rms_at(instance, t_days) -> float` (a scalar broadband RMS, mm/s) |
+> | (not called out) | `bearing.py` — `bpfo_hz(instance)`, the defect kinematics both the current model and the separability harness consume |
+>
+> The two channels are shaped differently because they are consumed
+> differently: MCSA needs a *spectrum* to find sidebands in, while the
+> threshold labels and the exported feature column need the same scalar
+> overall-RMS the live product already computes. Forcing both behind one
+> `value_at` returning a float would have made the current channel useless for
+> its only purpose.
+>
+> This does not lose the extension seam §3.2 and §6 were protecting, it just
+> makes it two functions instead of one. Both remain pure functions of
+> `(instance, t_days)` reading the *same* `degradation.severity_at` value, so
+> a higher-fidelity ODE-based model or a streaming driver still slots in by
+> replacing these functions without touching degradation, composition,
+> labeling, or export. `tests/test_consistency.py` is the cross-channel guard
+> that the two stay views of one severity state.
+
 ### 3.1 Degradation trajectory (`degradation.py`)
 
 One canonical **severity state** per simulated instance: a scalar 0→1 trajectory
