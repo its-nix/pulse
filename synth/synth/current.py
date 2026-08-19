@@ -14,11 +14,11 @@ import math
 
 import numpy as np
 
+from synth.bearing import bpfo_hz
 from synth.catalog import LINE_FREQ_HZ
 from synth.degradation import severity_at
 from synth.instance import CompressorInstance
 from synth.noise import deterministic_noise_vector
-from synth.vibration import bpfo_hz
 
 
 def fundamental_current_amps(instance: CompressorInstance) -> float:

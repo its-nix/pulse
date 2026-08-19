@@ -1,9 +1,9 @@
 import numpy as np
 
+from synth.bearing import bpfo_hz
 from synth.catalog import LINE_FREQ_HZ
 from synth.current import current_waveform_at, fundamental_current_amps
 from synth.instance import sample_instance
-from synth.vibration import bpfo_hz
 
 
 def _band_power(waveform, sample_rate_hz, target_hz, tolerance_hz=2.0):
