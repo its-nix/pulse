@@ -112,4 +112,4 @@ jobs:
       - name: Verify live health endpoint
         run: |
           sleep 5
-          curl -sf https://vps.tailee691f.ts.net/healthz
+          curl -sf https://nix.tailee691f.ts.net/healthz
