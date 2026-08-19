@@ -198,7 +198,10 @@ def _cookie_kwargs() -> dict:
     return {
         "httponly": True,
         "samesite": "strict",
-        "secure": settings.env != "dev",
+        # Not "dev" OR "test" — see `app.api.auth._cookie_kwargs`'s comment
+        # (a `Secure` cookie is silently dropped by the pytest suite's
+        # plain-http client, breaking every login-then-follow-up test).
+        "secure": settings.env not in ("dev", "test"),
         "max_age": settings.session_ttl_minutes * 60,
         "path": "/",
     }
@@ -219,7 +222,8 @@ def _oauth_state_cookie_kwargs() -> dict:
     return {
         "httponly": True,
         "samesite": "lax",
-        "secure": settings.env != "dev",
+        # Not "dev" OR "test" — see `app.api.auth._cookie_kwargs`'s comment.
+        "secure": settings.env not in ("dev", "test"),
         "max_age": int(_STATE_TTL.total_seconds()),
         "path": "/api/auth/google",
     }

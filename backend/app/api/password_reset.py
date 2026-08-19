@@ -55,13 +55,14 @@ import secrets
 from datetime import UTC, datetime, timedelta
 from typing import Annotated
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.signup import _password_ok
 from app.core.db import SessionLocal, get_db
+from app.core.ratelimit import limiter
 from app.core.security import hash_password, hash_token
 from app.mail.mailer import get_mailer
 from app.models.approved_email import normalize_email
@@ -180,7 +181,9 @@ async def password_reset_enabled() -> EnabledResponse:
 
 
 @router.post("/auth/password-reset/request", response_model=ResetRequestOut)
+@limiter.limit("10/minute")
 async def password_reset_request(
+    request: Request,
     body: ResetRequestIn,
     db: Annotated[AsyncSession, Depends(get_db)],
     background: BackgroundTasks,
@@ -253,7 +256,9 @@ async def password_reset_request(
 
 
 @router.post("/auth/password-reset/verify", response_model=ResetVerifyOut)
+@limiter.limit("20/minute")
 async def password_reset_verify(
+    request: Request,
     body: ResetVerifyIn,
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> ResetVerifyOut:
@@ -344,7 +349,9 @@ async def password_reset_verify(
 
 
 @router.post("/auth/password-reset/complete", response_model=ResetCompleteOut)
+@limiter.limit("10/minute")
 async def password_reset_complete(
+    request: Request,
     body: ResetCompleteIn,
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> ResetCompleteOut:

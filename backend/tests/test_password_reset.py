@@ -43,6 +43,7 @@ from app.models.signup import (
 )
 from app.models.user import AuthSession, Role, User
 from app.services import auth as auth_svc
+from tests.helpers import fake_request
 
 ENABLED = "/api/auth/password-reset/enabled"
 REQUEST = "/api/auth/password-reset/request"
@@ -262,7 +263,7 @@ async def test_request_send_is_backgrounded_not_awaited_inline(db, monkeypatch):
 
     background = BackgroundTasks()
     resp = await reset_module.password_reset_request(
-        reset_module.ResetRequestIn(email="bg@example.com"), db, background
+        fake_request(), reset_module.ResetRequestIn(email="bg@example.com"), db, background
     )
     assert resp.message == GENERIC_MESSAGE
     assert mailer.sent == []  # nothing sent inline
@@ -288,7 +289,7 @@ async def test_request_concurrent_same_email_issues_one_code(db, db_url, monkeyp
         async with maker() as session:
             bg = BackgroundTasks()
             await reset_module.password_reset_request(
-                reset_module.ResetRequestIn(email="race@example.com"), session, bg
+                fake_request(), reset_module.ResetRequestIn(email="race@example.com"), session, bg
             )
             return bg
 
