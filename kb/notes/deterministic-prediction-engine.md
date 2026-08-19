@@ -18,6 +18,8 @@ it only narrates them in Hebrew.**
 Decided in ADR 0002 (`docs/adr/0002-deterministic-prediction-engine.md`).
 Any future ML work (see the pretraining/benchmark backlog) must preserve this
 boundary: models may replace the regression *inside* the engine, but the
-narrate-only role of the LLM stands.
+narrate-only role of the LLM stands. That future ML work's actual strategy is
+now decided: [[nilm-mcsa-fault-detection-strategy]], built on the
+[[physics-composed-synthetic-aggregate-pattern]].
 
 Related: [[pdm-prd-au-2026-054]]
