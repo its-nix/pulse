@@ -136,7 +136,20 @@ def evaluate_separability(
     # at the default bandwidth sits right on `snr_threshold`, making the
     # decision a coin flip on pure noise.
     expected_noise_in_band = noise_floor_power * sideband_bins
-    snr = sideband_power / expected_noise_in_band if expected_noise_in_band > 0 else float("inf")
+    if sideband_bins == 0:
+        # The analysis window matched no FFT bin (e.g. a coarse duration_s or
+        # a sample_rate_hz that pushes the sideband past Nyquist) -- there is
+        # no recoverable sideband energy to measure, which is the maximally
+        # *inseparable* case, not the maximally separable one. Falling through
+        # to the general zero-noise-floor branch below would divide 0/0 and
+        # read as infinite SNR -- the opposite of what happened.
+        snr = 0.0
+    elif expected_noise_in_band > 0:
+        snr = sideband_power / expected_noise_in_band
+    elif sideband_power > 0:
+        snr = float("inf")
+    else:
+        snr = 0.0
     return SeparabilityResult(
         sideband_freq_hz=sideband_freq,
         sideband_power=sideband_power,

@@ -228,3 +228,22 @@ def test_lower_sideband_is_excluded_from_the_noise_floor():
         [(LINE_FREQ_HZ, 2.0), (upper, 2.0), (signed_lower, 2.0)],
     )
     assert floor_correct < floor_buggy
+
+
+def test_unresolvable_sideband_band_is_not_reported_as_separable():
+    """A duration_s short enough that the FFT bin spacing exceeds the
+    exclusion bandwidth leaves the sideband window matching zero bins.
+    `sideband_power` and `expected_noise_in_band` are then both 0.0 -- the
+    metric must not divide 0/0 into an infinite, maximally "separable"
+    reading. Zero recoverable sideband energy is the maximally *inseparable*
+    case.
+    """
+    instance = sample_instance("s9", seed=9)
+    t_days = instance.degradation.onset_day + instance.degradation.duration_days
+    sample = compose_aggregate(instance, t_days, duration_s=0.1, sample_rate_hz=2000.0)
+
+    result = evaluate_separability(instance, sample)
+
+    assert result.sideband_power == 0.0
+    assert result.snr == 0.0
+    assert result.separable is False
