@@ -20,4 +20,4 @@ Any future ML work (see the pretraining/benchmark backlog) must preserve this
 boundary: models may replace the regression *inside* the engine, but the
 narrate-only role of the LLM stands.
 
-Related: [[pdm-prd-au-2026-054]]
+Related: [[pdm-prd-au-2026-054]] [[alerting-rules-engine-off-the-shelf-vs-custom]] [[pulse-tech-stack-recommendations-vs-open-source-alternatives]]
