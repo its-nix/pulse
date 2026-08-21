@@ -37,4 +37,4 @@ Every "defer" or "not applicable" verdict above rests on the same underlying tes
 - docs/adr/0002-deterministic-prediction-engine.md
 - See individual component notes (linked above) for full per-tool source lists.
 
-Related: [[thingsboard-rejected-again-for-pulses-single-vps-constraint]] [[openremote-as-a-fastapi-backend-replacement]] [[home-assistant-node-red-for-building-automation]] [[timescaledb-vs-influxdb-for-pulse]] [[grafana-vs-custom-ops-dashboard]] [[mqtt-broker-choice-mosquitto-vs-emqx]] [[alerting-rules-engine-off-the-shelf-vs-custom]] [[nilmtk-nilmtk-contrib-for-track-2-nilm]]
+Related: [[competitor-and-tech-stack-research-executive-summary]] [[thingsboard-rejected-again-for-pulses-single-vps-constraint]] [[openremote-as-a-fastapi-backend-replacement]] [[home-assistant-node-red-for-building-automation]] [[timescaledb-vs-influxdb-for-pulse]] [[grafana-vs-custom-ops-dashboard]] [[mqtt-broker-choice-mosquitto-vs-emqx]] [[alerting-rules-engine-off-the-shelf-vs-custom]] [[nilmtk-nilmtk-contrib-for-track-2-nilm]]
