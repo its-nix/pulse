@@ -1,4 +1,4 @@
-# kb/ — the PdM team knowledgebase (agent contract)
+# pulse-kb/ — the PdM team knowledgebase (agent contract)
 
 This directory is an Obsidian vault of **atomic notes**: one concept per note,
 linked with `[[wikilinks]]`. It is the shared memory of the team — research
@@ -36,7 +36,7 @@ sources: [https://...]        # REQUIRED for research-domain notes (papers, data
    pattern, a single dataset profile — not a task report. If your finding has
    an "and" in it, it is probably two notes.
 2. **H1 = title = filename** (title in Title Case, filename in kebab-case).
-3. **Dedup before writing**: `grep -ril '<key terms>' kb/notes/` — if a note on
+3. **Dedup before writing**: `grep -ril '<key terms>' pulse-kb/notes/` — if a note on
    the concept exists, extend/update it instead of creating a near-duplicate.
 4. **Link liberally** with `[[wikilinks]]`. Dangling links are welcome — they
    mark notes worth writing, not errors.

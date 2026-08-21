@@ -7,7 +7,7 @@ process/ops knowledge.
 
 ## Using it
 
-- **In Obsidian**: File → Open Vault → select this `kb/` folder. Shared config
+- **In Obsidian**: File → Open Vault → select this `pulse-kb/` folder. Shared config
   (link style, template) is versioned; your workspace layout stays local.
 - **From a terminal / agent**: everything is plain Markdown under `notes/` —
   `grep` is the search engine. Start at `index/README.md` for a generated map.
