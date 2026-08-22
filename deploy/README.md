@@ -107,6 +107,36 @@ one that signs in with Google resolve to a **single** account (no duplicates).
 migration (`alembic upgrade head` — adds the signup tables); the SMTP env is
 what turns the flow on.
 
+## Ops dashboard (Grafana)
+
+An **internal, team-only** dashboard for ingestion/job health — reads
+TimescaleDB directly via Grafana's built-in Postgres data source (pre-wired
+by `deploy/grafana/provisioning/`, `timescaledb` toggle on). It does **not**
+touch or replace the client-facing React PWA. Reverse-proxied under
+`/grafana/` by Caddy (`handle_path`, which strips the prefix before
+proxying — Grafana itself runs as if mounted at root, so
+`GF_SERVER_SERVE_FROM_SUB_PATH` stays unset).
+
+1. Set `GRAFANA_ADMIN_PASSWORD` in `.env` (required, no default). On the VPS
+   also set `GRAFANA_ROOT_URL` to the real tailnet URL (see `.env.example`)
+   so login redirects and generated links resolve correctly.
+2. `docker compose up -d grafana` (or just `docker compose up -d`, it's in
+   the default set now) — no migration, no app changes.
+3. Sign in at `https://<host>/grafana/` with `admin` / `GRAFANA_ADMIN_PASSWORD`.
+   The TimescaleDB data source is already there; build panels interactively
+   against the live schema — no starter dashboards are shipped, since
+   hand-authoring them blind (without the real table shapes in front of you)
+   would just be guessing.
+
+**Exposure note:** this VPS is reachable from the open internet via
+`tailscale funnel` (see "VPS notes" below), so `/grafana/` is technically
+internet-reachable too, gated only by Grafana's own login — the same
+posture the product app itself already has. No anonymous access is enabled.
+
+Full rationale (constrained vs. unconstrained pick, migration cost, why not a
+custom dashboard): the `grafana-vs-custom-ops-dashboard` kb note on the
+`kb-bootstrap` branch (not yet merged to `main` as of this PR).
+
 ## Reset demo state
 Later plans add a snapshot-based reset; for now: `docker compose down -v && ` first-boot steps again.
 
