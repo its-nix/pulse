@@ -70,6 +70,7 @@ services:
       - caddy_data:/data
     depends_on:
       - backend
+      - grafana
     restart: always
     # /data (certs/PKI) is the named volume above; /config is Caddy's
     # autosave/state dir (XDG_CONFIG_HOME) and /tmp is used for buffering —
@@ -79,6 +80,51 @@ services:
       - /config
       - /tmp
 
+  # Internal ops dashboard (team-only) — reads TimescaleDB directly via the
+  # provisioned datasource below. NOT the client-facing product UI; that
+  # stays the React/TS/Vite PWA served by caddy above. See
+  # pulse-kb/notes/grafana-vs-custom-ops-dashboard.md for the full rationale.
+  grafana:
+    image: grafana/grafana-oss:13.0.2
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set in .env}
+      # Reverse-proxied under /grafana/ by caddy's handle_path (see
+      # Caddyfile), which strips the prefix before proxying — so Grafana
+      # runs as if mounted at root. Per Grafana's own reverse-proxy docs,
+      # GF_SERVER_SERVE_FROM_SUB_PATH is only for the opposite setup (proxy
+      # passes the prefix through unstripped) and must stay unset/false
+      # here. root_url only needs to match the external URL for correct
+      # link/redirect generation.
+      GF_SERVER_ROOT_URL: ${GRAFANA_ROOT_URL:-http://localhost:8080/grafana/}
+      # Grafana 13 auto-preinstalls a default plugin set (elasticsearch,
+      # prometheus, loki, etc.) via a background updater on every boot —
+      # found by actually running this container, where it repeatedly threw
+      # "read-only file system" trying to write /usr/share/grafana/data/
+      # plugins-bundled under our read_only:true hardening. We only need the
+      # built-in Postgres datasource, so disable the whole preinstall
+      # pipeline rather than carving out more writable paths for plugins we
+      # don't use.
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      # db's own POSTGRES_PASSWORD, consumed by the provisioned datasource
+      # (deploy/grafana/provisioning/datasources/timescaledb.yml).
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set in .env}
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: always
+    # /var/lib/grafana (SQLite metadata store, plugins) is the named volume
+    # above; /var/log/grafana and /tmp don't need to persist across restarts
+    # (default log.mode is console/stdout, but the entrypoint still touches
+    # the log dir), so tmpfs is sufficient.
+    read_only: true
+    tmpfs:
+      - /var/log/grafana
+      - /tmp
+
 volumes:
   pgdata:
   caddy_data:
+  grafana_data:

@@ -1,0 +1,22 @@
+apiVersion: 1
+
+datasources:
+  - name: TimescaleDB
+    type: postgres
+    access: proxy
+    url: db:5432
+    database: pdm
+    user: pdm
+    isDefault: true
+    editable: false
+    jsonData:
+      sslmode: disable
+      # 900=9.0 ... 1400=14, 1500=15 per Grafana's own docs (pattern is
+      # version*100); 1600=16 continues that pattern for our pg16 image.
+      # Grafana auto-detects and corrects this on save/test if wrong.
+      postgresVersion: 1600
+      timescaledb: true
+    secureJsonData:
+      # $__env{} is Grafana's documented syntax for referencing env vars in
+      # provisioning files (datasources/postgres docs, "TimescaleDB" example).
+      password: $__env{POSTGRES_PASSWORD}
