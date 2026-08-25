@@ -1,0 +1,1318 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>מסך לפי תפקיד</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Suez+One&family=IBM+Plex+Sans+Hebrew:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap">
+
+<style>
+:root{
+  --bg:#EDF0F3; --panel:#FFFFFF; --panel-2:#F5F7F9; --panel-3:#E9EDF1;
+  --ink:#141A20; --ink-2:#48545F; --ink-3:#79868F;
+  --line:#D4DBE1; --line-2:#E6EBEF;
+  --accent:#9E5227; --accent-2:#7C3F1D; --accent-soft:#F4E5DB;
+  --green:#059669; --orange:#EA580C; --red:#DC2626;
+  --green-soft:#DEF0EA; --orange-soft:#FBE8DC; --red-soft:#F9E2E1;
+  --gap:#5B4B86; --gap-soft:#ECE7F5;
+  --shadow:0 1px 2px rgba(20,26,32,.05), 0 8px 24px -16px rgba(20,26,32,.28);
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]){
+    --bg:#12171C; --panel:#1A2126; --panel-2:#212A31; --panel-3:#28323A;
+    --ink:#E8EDF1; --ink-2:#A7B3BD; --ink-3:#7C8892;
+    --line:#2C363E; --line-2:#232C33;
+    --accent:#D98A54; --accent-2:#EBAB79; --accent-soft:#2E2318;
+    --green:#34D399; --orange:#FB923C; --red:#F87171;
+    --green-soft:#12302A; --orange-soft:#31210F; --red-soft:#331A19;
+    --gap:#A99BD4; --gap-soft:#26213A;
+    --shadow:0 1px 2px rgba(0,0,0,.4), 0 8px 24px -16px rgba(0,0,0,.7);
+  }
+}
+:root[data-theme="dark"]{
+  --bg:#12171C; --panel:#1A2126; --panel-2:#212A31; --panel-3:#28323A;
+  --ink:#E8EDF1; --ink-2:#A7B3BD; --ink-3:#7C8892;
+  --line:#2C363E; --line-2:#232C33;
+  --accent:#D98A54; --accent-2:#EBAB79; --accent-soft:#2E2318;
+  --green:#34D399; --orange:#FB923C; --red:#F87171;
+  --green-soft:#12302A; --orange-soft:#31210F; --red-soft:#331A19;
+  --gap:#A99BD4; --gap-soft:#26213A;
+  --shadow:0 1px 2px rgba(0,0,0,.4), 0 8px 24px -16px rgba(0,0,0,.7);
+}
+
+*{box-sizing:border-box}
+body{direction:rtl;margin:0;background:var(--bg);color:var(--ink);
+  font-family:"IBM Plex Sans Hebrew","Helvetica Neue",Arial,sans-serif;font-size:16px;line-height:1.6}
+.mono,code{font-family:"IBM Plex Mono",ui-monospace,Menlo,monospace;font-variant-numeric:tabular-nums;direction:ltr;unicode-bidi:embed}
+.wrap{max-width:1080px;margin:0 auto;padding:0 24px 96px}
+
+/* ---- intro ---- */
+.intro{padding:52px 0 0}
+.eyebrow{font-family:"IBM Plex Mono",monospace;font-size:11px;letter-spacing:.15em;text-transform:uppercase;color:var(--ink-3);margin:0 0 16px;direction:ltr;text-align:right}
+h1{font-family:"Suez One",serif;font-weight:400;font-size:clamp(34px,6vw,54px);line-height:1.08;margin:0 0 16px;letter-spacing:-.01em;text-wrap:balance}
+.lede{font-size:clamp(16.5px,2vw,18.5px);color:var(--ink-2);max-width:64ch;margin:0}
+.lede b{color:var(--ink);font-weight:600}
+
+/* ---- role switch ---- */
+.roles{margin:32px 0 0;border:1px solid var(--line);border-radius:3px;background:var(--panel);box-shadow:var(--shadow);overflow:hidden}
+.roles-h{padding:12px 16px 11px;border-bottom:1px solid var(--line-2);background:var(--panel-2);display:flex;flex-wrap:wrap;gap:4px 14px;align-items:baseline}
+.roles-h b{font-size:14px;font-weight:600}
+.roles-h span{font-size:13px;color:var(--ink-3)}
+.role-btns{display:flex;flex-wrap:wrap;gap:1px;background:var(--line)}
+.role-btns button{appearance:none;flex:1 1 150px;background:var(--panel);border:0;cursor:pointer;padding:12px 14px;text-align:right;font-family:inherit;color:var(--ink-2);border-top:2px solid transparent;position:relative}
+.role-btns button:hover{background:var(--panel-2)}
+.role-btns button[aria-pressed="true"]{background:var(--panel-2);border-top-color:var(--accent);color:var(--ink)}
+.role-btns button:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.role-btns b{display:block;font-size:14.5px;font-weight:600;margin-bottom:2px}
+.role-btns i{font-style:normal;font-size:12.5px;color:var(--ink-3);display:block;line-height:1.35}
+.role-btns .newtag{position:absolute;top:8px;inset-inline-start:10px;font-size:9.5px;font-weight:500;padding:0 5px;border-radius:2px;border:1px solid var(--gap);background:var(--gap-soft);color:var(--gap)}
+
+/* ---- screen frame ---- */
+.screen{margin:20px 0 0;border:1px solid var(--line);border-radius:4px;background:var(--panel);box-shadow:var(--shadow);overflow:hidden}
+.chrome{display:flex;align-items:center;gap:10px;padding:9px 14px;border-bottom:1px solid var(--line-2);background:var(--panel-3);font-family:"IBM Plex Mono",monospace;font-size:11px;color:var(--ink-3);direction:ltr}
+.chrome .u{flex:1;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.crumb{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:14px 20px 0;font-size:13px;color:var(--ink-3)}
+.crumb button{appearance:none;background:0;border:0;padding:0;font:inherit;color:var(--ink-3);cursor:pointer;border-bottom:1px solid var(--line)}
+.crumb button:hover{color:var(--accent);border-color:var(--accent)}
+.crumb b{color:var(--ink);font-weight:600}
+.crumb i{font-style:normal;opacity:.55}
+.crumb .lock{border:0;color:var(--gap);cursor:default;font-size:12px}
+
+/* ================= VIEW 0 — the region (branch lights) ================= */
+.g-head{padding:12px 20px 0}
+.g-head h2{font-family:"Suez One",serif;font-weight:400;font-size:28px;margin:0 0 6px;letter-spacing:-.01em}
+.g-head p{margin:0;font-size:15px;color:var(--ink-2)}
+.g-head p b{color:var(--ink);font-weight:600}
+
+.brows{display:flex;flex-direction:column;gap:12px;padding:22px 20px 6px}
+.brow{
+  appearance:none;font-family:inherit;text-align:right;width:100%;cursor:pointer;
+  display:grid;grid-template-columns:auto 1fr auto;gap:0 16px;align-items:center;
+  padding:15px 17px;border-radius:5px;background:var(--panel-2);color:var(--ink);
+  border:2px solid var(--tc);box-shadow:0 0 0 4px var(--tsoft);
+  transition:transform .14s ease, box-shadow .14s ease
+}
+.brow:hover{transform:translateY(-1px);box-shadow:0 0 0 6px var(--tsoft)}
+.brow:focus-visible{outline:2px solid var(--ink);outline-offset:7px}
+.brow.green{--tc:var(--green);--tsoft:var(--green-soft)}
+.brow.orange{--tc:var(--orange);--tsoft:var(--orange-soft)}
+.brow.red{--tc:var(--red);--tsoft:var(--red-soft)}
+.brow .dot{width:15px;height:15px;border-radius:50%;background:var(--tc)}
+.brow .bn{font-size:19px;font-weight:600;line-height:1.25;display:flex;flex-wrap:wrap;align-items:baseline;gap:0 9px}
+.brow .bn small{font-size:12px;font-weight:400;color:var(--ink-3)}
+.brow .bs{font-size:14px;color:var(--ink-2);margin-top:3px}
+.brow .bs b{color:var(--tc);font-weight:600}
+.brow .sc{text-align:center;font-family:"IBM Plex Mono",monospace;direction:ltr}
+.brow .sc em{display:block;font-style:normal;font-size:23px;font-weight:500;color:var(--tc);line-height:1.1}
+.brow .sc small{font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:var(--ink-3)}
+
+@media (prefers-reduced-motion: no-preference){
+  .brow.red{animation:bhalo 1.9s ease-in-out infinite}
+  @keyframes bhalo{0%,100%{box-shadow:0 0 0 4px var(--red-soft)}50%{box-shadow:0 0 0 8px var(--red-soft)}}
+}
+
+.flagrow{margin:2px 20px 0;border:1px dashed var(--gap);background:var(--gap-soft);border-radius:4px;padding:11px 15px;font-size:13.5px;color:var(--ink-2)}
+.flagrow b{color:var(--gap);font-weight:600}
+
+.rest{margin:16px 20px 0;border:1px solid var(--line);border-radius:4px;background:var(--panel-2);overflow:hidden}
+.rest-h{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline;padding:12px 15px;font-size:14px}
+.rest-h b{font-weight:600}
+.rest-h span{color:var(--ink-3);font-size:13px;flex:1}
+.rest-h button{appearance:none;background:0;border:0;font:inherit;font-size:13px;color:var(--accent);cursor:pointer;border-bottom:1px solid currentColor;padding:0}
+.chips{display:flex;flex-wrap:wrap;gap:6px;padding:0 15px 14px}
+.chips span{font-size:12.5px;padding:2px 9px;border-radius:2px;border:1px solid var(--green);background:var(--green-soft);color:var(--ink-2)}
+
+/* ---- the branch card a regional manager gets instead of the machines ---- */
+.bcard{padding:16px 20px 22px}
+.bcard .head{display:grid;grid-template-columns:1fr auto;gap:20px;align-items:start;padding-bottom:16px;border-bottom:1px solid var(--line-2)}
+.bcard h2{font-family:"Suez One",serif;font-weight:400;font-size:30px;margin:0 0 8px;letter-spacing:-.01em}
+.bcard .sent{font-size:16.5px;font-weight:500;margin:0 0 10px;max-width:56ch}
+.bcard .sysbars{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:1px;background:var(--line);border:1px solid var(--line);border-radius:3px;overflow:hidden;margin:18px 0 0}
+.bcard .sysbars div{background:var(--panel-2);padding:12px 14px}
+.bcard .sysbars dt{font-size:13px;color:var(--ink-2);margin:0 0 6px;display:flex;justify-content:space-between;gap:10px}
+.bcard .sysbars dt b{font-family:"IBM Plex Mono",monospace;font-weight:500;direction:ltr}
+.bcard .sysbars .bar{height:6px;border-radius:3px;background:var(--line-2);overflow:hidden}
+.bcard .sysbars .bar i{display:block;height:100%;border-radius:3px}
+.bcard .sysbars small{display:block;margin-top:6px;font-size:11.5px;color:var(--ink-3)}
+.wall{margin:20px 0 0;border:1px dashed var(--gap);border-radius:4px;background:var(--gap-soft);padding:16px 18px}
+.wall h4{margin:0 0 7px;font-size:15px;font-weight:600;color:var(--ink);display:flex;align-items:center;gap:8px}
+.wall p{margin:0 0 9px;font-size:14px;color:var(--ink-2);max-width:66ch}
+.wall p:last-child{margin-bottom:0}
+
+/* ================= VIEW 1 — the machine grid ================= */
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(152px,1fr));gap:20px;padding:24px 20px 22px}
+
+.tile{
+  appearance:none;font-family:inherit;cursor:pointer;
+  position:relative;aspect-ratio:1;border-radius:6px;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:9px;
+  padding:12px;text-align:center;
+  background:var(--panel-2);color:var(--ink);
+  border:2px solid var(--tc);
+  box-shadow:0 0 0 5px var(--tsoft), 0 0 22px -4px var(--tc);
+  transition:transform .14s ease, box-shadow .14s ease
+}
+.tile:hover{transform:translateY(-2px);box-shadow:0 0 0 6px var(--tsoft), 0 0 30px -2px var(--tc)}
+.tile:focus-visible{outline:2px solid var(--ink);outline-offset:8px}
+.tile.green{--tc:var(--green);--tsoft:var(--green-soft)}
+.tile.orange{--tc:var(--orange);--tsoft:var(--orange-soft)}
+.tile.red{--tc:var(--red);--tsoft:var(--red-soft)}
+.tile .nm{font-size:18px;font-weight:600;line-height:1.25}
+.tile .st{font-size:12.5px;font-weight:500;color:var(--tc)}
+.tile .sys{font-size:11px;color:var(--ink-3);position:absolute;top:9px;inset-inline-start:11px}
+.tile .cnt{position:absolute;top:7px;inset-inline-end:9px;font-family:"IBM Plex Mono",monospace;font-size:11px;font-weight:500;color:var(--tc);background:var(--panel);border:1px solid var(--tc);border-radius:2px;padding:0 5px}
+.tile .grant{position:absolute;bottom:8px;inset-inline-end:8px;font-size:10.5px;font-weight:500;color:var(--gap);background:var(--gap-soft);border:1px solid var(--gap);border-radius:2px;padding:0 5px;max-width:calc(100% - 16px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+/* PRD §3.2: red band gets a pulsing halo, motion-safe only */
+@media (prefers-reduced-motion: no-preference){
+  .tile.red{animation:halo 1.9s ease-in-out infinite}
+  @keyframes halo{
+    0%,100%{box-shadow:0 0 0 5px var(--red-soft), 0 0 22px -4px var(--red)}
+    50%{box-shadow:0 0 0 9px var(--red-soft), 0 0 30px -2px var(--red)}
+  }
+}
+
+.g-legend{display:flex;flex-wrap:wrap;gap:8px 22px;padding:0 20px 20px;font-size:13px;color:var(--ink-2)}
+.g-legend span{display:flex;align-items:center;gap:8px}
+.g-legend i{width:11px;height:11px;border-radius:3px;flex:none;border:2px solid}
+.g-legend i.green{border-color:var(--green);background:var(--green-soft)}
+.g-legend i.orange{border-color:var(--orange);background:var(--orange-soft)}
+.g-legend i.red{border-color:var(--red);background:var(--red-soft)}
+
+/* ---- the grants panel (branch operations manager only) ---- */
+.grants{border-top:1px solid var(--line-2);padding:16px 20px 22px;background:var(--panel-2)}
+.grants h3{margin:0 0 5px;font-size:15px;font-weight:600;display:flex;align-items:center;gap:8px}
+.grants > p{margin:0 0 14px;font-size:13px;color:var(--ink-3);max-width:70ch}
+.gtbl{overflow-x:auto;border:1px solid var(--line);border-radius:3px;background:var(--panel)}
+.gtbl table{min-width:520px}
+.gtbl td.who{font-size:13px;color:var(--ink-2)}
+.tog{display:flex;flex-wrap:wrap;gap:5px}
+.tog button{appearance:none;font-family:inherit;font-size:12.5px;padding:3px 10px;border-radius:2px;cursor:pointer;border:1px solid var(--line);background:var(--panel-2);color:var(--ink-2)}
+.tog button:hover{border-color:var(--gap);color:var(--gap)}
+.tog button[aria-pressed="true"]{background:var(--gap-soft);border-color:var(--gap);color:var(--gap);font-weight:600}
+.tog button:disabled{opacity:.4;cursor:not-allowed}
+.tog button:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+
+/* ================= VIEW 2 — the machine ================= */
+.verdict{display:grid;grid-template-columns:1fr auto;gap:22px;padding:14px 20px 20px;border-bottom:1px solid var(--line-2)}
+.v-chips{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px}
+.chip{font-size:11.5px;font-weight:500;border-radius:2px;padding:2px 8px;border:1px solid var(--line);background:var(--panel-2);color:var(--ink-2);white-space:nowrap}
+.chip.green{background:var(--green-soft);border-color:var(--green);color:var(--green)}
+.chip.orange{background:var(--orange-soft);border-color:var(--orange);color:var(--orange)}
+.chip.red{background:var(--red-soft);border-color:var(--red);color:var(--red)}
+.chip.gap{background:var(--gap-soft);border-color:var(--gap);color:var(--gap)}
+.chip.warp{font-family:"IBM Plex Mono",monospace;font-size:11px;direction:ltr;background:var(--accent-soft);border-color:var(--accent);color:var(--accent-2)}
+.v-title{font-family:"Suez One",serif;font-weight:400;font-size:30px;line-height:1.15;margin:0 0 9px;letter-spacing:-.01em}
+.v-sentence{font-size:16.5px;color:var(--ink);margin:0 0 12px;max-width:56ch;font-weight:500}
+.v-meta{display:flex;flex-wrap:wrap;gap:5px 18px;font-size:12.5px;color:var(--ink-3)}
+.v-meta b{color:var(--ink-2);font-weight:500}
+.ring{display:flex;flex-direction:column;align-items:center;gap:5px;padding-top:4px}
+.ring canvas{display:block;width:104px;height:104px}
+.ring small{font-size:11px;color:var(--ink-3);font-family:"IBM Plex Mono",monospace;direction:ltr}
+
+.sec{border-bottom:1px solid var(--line-2)}
+.sec:last-child{border-bottom:0}
+.sec-h{display:flex;flex-wrap:wrap;align-items:baseline;gap:5px 12px;padding:15px 20px 0}
+.sec-h h3{font-size:15px;font-weight:600;margin:0;letter-spacing:-.005em}
+.sec-h p{margin:0;font-size:12.5px;color:var(--ink-3);flex:1;min-width:180px}
+.sec-body{padding:12px 20px 20px}
+
+.plate{display:grid;grid-template-columns:repeat(auto-fit,minmax(158px,1fr));gap:1px;background:var(--line);border:1px solid var(--line);border-radius:3px;overflow:hidden}
+.plate div{background:var(--panel-2);padding:11px 13px}
+.plate dt{font-family:"IBM Plex Mono",monospace;font-size:9.5px;letter-spacing:.12em;text-transform:uppercase;color:var(--ink-3);margin:0 0 5px}
+.plate dd{margin:0;font-size:14.5px;font-weight:500;line-height:1.35}
+.plate dd.miss{color:var(--gap);font-weight:400;font-size:13.5px}
+.tag{display:inline-block;font-size:10px;font-weight:500;padding:1px 5px;border-radius:2px;border:1px solid var(--gap);background:var(--gap-soft);color:var(--gap);margin-inline-start:5px;vertical-align:1px}
+
+.feed{display:flex;flex-direction:column;gap:12px}
+.item{border:1px solid var(--line);border-radius:3px;background:var(--panel);overflow:hidden}
+.item.red{border-inline-start:3px solid var(--red)}
+.item.orange{border-inline-start:3px solid var(--orange)}
+.item-h{padding:13px 15px 12px}
+.item-top{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px;align-items:center}
+.item h4{margin:0 0 7px;font-size:16px;font-weight:600;line-height:1.35}
+.item .narr{margin:0 0 10px;font-size:14.3px;color:var(--ink-2);max-width:66ch}
+.item .rec{margin:0;padding:10px 12px;border-radius:2px;background:var(--panel-2);border:1px solid var(--line-2);font-size:14px}
+.evid{display:grid;grid-template-columns:repeat(auto-fit,minmax(112px,1fr));gap:1px;background:var(--line-2);border-top:1px solid var(--line-2)}
+.evid div{background:var(--panel-2);padding:9px 12px}
+.evid dt{font-family:"IBM Plex Mono",monospace;font-size:9.5px;letter-spacing:.1em;text-transform:uppercase;color:var(--ink-3);margin:0 0 3px}
+.evid dd{margin:0;font-family:"IBM Plex Mono",monospace;font-size:14px;font-weight:500;direction:ltr;text-align:right}
+.actions{display:flex;flex-wrap:wrap;gap:8px;padding:11px 15px;border-top:1px solid var(--line-2);background:var(--panel-2)}
+button.btn{appearance:none;font-family:inherit;font-size:13.5px;font-weight:500;border-radius:2px;padding:7px 14px;cursor:pointer;border:1px solid var(--line);background:var(--panel);color:var(--ink)}
+button.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+button.btn.quiet{border-color:transparent;background:transparent;color:var(--ink-3)}
+button.btn:hover{border-color:var(--accent);color:var(--accent)}
+button.btn.primary:hover{background:var(--accent-2);border-color:var(--accent-2);color:#fff}
+button.btn:disabled{opacity:.4;cursor:not-allowed}
+button.btn:disabled:hover{border-color:var(--line);color:var(--ink)}
+button.btn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.ro{font-size:12.5px;color:var(--ink-3);align-self:center}
+
+.calm{border:1px solid var(--line);border-inline-start:3px solid var(--green);border-radius:3px;background:var(--green-soft);padding:14px 16px;font-size:14.5px;color:var(--ink-2)}
+.calm b{color:var(--ink);font-weight:600}
+
+.tbl-wrap{overflow-x:auto;border:1px solid var(--line);border-radius:3px}
+table{border-collapse:collapse;width:100%;min-width:620px;font-size:14px}
+th,td{text-align:right;padding:9px 13px;border-bottom:1px solid var(--line-2)}
+thead th{background:var(--panel-2);font-family:"IBM Plex Mono",monospace;font-size:9.5px;letter-spacing:.1em;text-transform:uppercase;color:var(--ink-3);font-weight:500;white-space:nowrap}
+tbody tr:last-child td{border-bottom:0}
+tbody tr:hover{background:var(--panel-2)}
+td.num{font-family:"IBM Plex Mono",monospace;font-variant-numeric:tabular-nums;direction:ltr;text-align:right}
+td.p{font-family:"IBM Plex Mono",monospace;font-size:13px;direction:ltr;text-align:right;color:var(--ink-2)}
+tr.over td.now b{color:var(--orange)}
+tr.crit td.now b{color:var(--red)}
+.spark{display:block;width:88px;height:26px}
+.ovr{font-size:11px;color:var(--accent);border:1px solid var(--accent);border-radius:2px;padding:0 4px;margin-inline-start:5px}
+
+.tl{display:flex;flex-direction:column;gap:1px;background:var(--line);border:1px solid var(--line);border-radius:3px;overflow:hidden}
+.ev{display:grid;grid-template-columns:auto auto 1fr;gap:0 13px;background:var(--panel);padding:11px 14px;align-items:start}
+.ev-t{font-family:"IBM Plex Mono",monospace;font-size:12px;color:var(--ink-3);direction:ltr;white-space:nowrap;padding-top:2px}
+.ev-k{font-size:11px;font-weight:500;border-radius:2px;padding:1px 7px;white-space:nowrap;align-self:start;margin-top:2px}
+.ev-k.al{background:var(--orange-soft);color:var(--orange);border:1px solid var(--orange)}
+.ev-k.wo{background:var(--accent-soft);color:var(--accent-2);border:1px solid var(--accent)}
+.ev-k.th{background:var(--panel-2);color:var(--ink-2);border:1px solid var(--line)}
+.ev-k.mu{background:var(--green-soft);color:var(--green);border:1px solid var(--green)}
+.ev-b{font-size:14.3px;line-height:1.5}
+.ev-b small{display:block;font-size:12.5px;color:var(--ink-3);margin-top:2px}
+
+.notes{border:1px dashed var(--gap);border-radius:3px;background:var(--gap-soft);padding:15px 17px}
+.notes h4{margin:0 0 7px;font-size:14.5px;font-weight:600;color:var(--ink)}
+.notes p{margin:0 0 10px;font-size:14px;color:var(--ink-2);max-width:66ch}
+.note-list{display:flex;flex-direction:column;gap:8px;margin:0 0 12px}
+.note{background:var(--panel);border:1px solid var(--line);border-radius:3px;padding:10px 12px}
+.note-m{font-family:"IBM Plex Mono",monospace;font-size:11px;color:var(--ink-3);margin-bottom:4px;direction:ltr;text-align:right}
+.note-b{font-size:14px;line-height:1.5}
+.note-add{display:flex;gap:8px}
+.note-add input{flex:1;font-family:inherit;font-size:14px;padding:8px 11px;border:1px solid var(--line);border-radius:2px;background:var(--panel);color:var(--ink)}
+.note-add input:focus-visible{outline:2px solid var(--accent);outline-offset:-1px}
+
+.cov{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:1px;background:var(--line);border:1px solid var(--line);border-radius:3px;overflow:hidden}
+.cov div{background:var(--panel);padding:13px 15px}
+.cov h5{margin:0 0 5px;font-size:13.5px;font-weight:600;display:flex;align-items:center;gap:7px}
+.cov p{margin:0;font-size:13px;color:var(--ink-2);line-height:1.5}
+.cov .mark{width:7px;height:7px;border-radius:50%;flex:none}
+.cov .yes .mark{background:var(--green)} .cov .no .mark{background:var(--red)} .cov .partial .mark{background:var(--orange)}
+
+/* ---- prose after ---- */
+.after{margin:64px 0 0}
+.after-h{display:flex;align-items:baseline;gap:14px;border-bottom:1px solid var(--line);padding-bottom:11px;margin-bottom:24px}
+.after-h h2{font-family:"Suez One",serif;font-weight:400;font-size:23px;margin:0}
+.after-h p{margin:0;font-size:13.5px;color:var(--ink-3);flex:1}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:18px}
+.card{border:1px solid var(--line);border-radius:3px;background:var(--panel);padding:17px 19px}
+.card.is{border-inline-start:3px solid var(--green)}
+.card.isnt{border-inline-start:3px solid var(--red)}
+.card h3{margin:0 0 11px;font-size:16px;font-weight:600}
+.card ul{margin:0;padding-inline-start:19px;display:flex;flex-direction:column;gap:7px}
+.card li{font-size:14.3px;line-height:1.5;color:var(--ink-2)}
+.card li b{color:var(--ink);font-weight:600}
+.matrix{overflow-x:auto;border:1px solid var(--line);border-radius:3px;background:var(--panel)}
+.matrix table{min-width:700px}
+.matrix td.lvl{font-family:"IBM Plex Mono",monospace;font-size:12.5px;direction:ltr;text-align:right;color:var(--ink-2)}
+.matrix td b{font-weight:600}
+.matrix .n{color:var(--ink-3)}
+.matrix .y{color:var(--green);font-weight:600}
+.matrix tr.newrole td:first-child{border-inline-start:3px solid var(--gap)}
+.gaps{display:flex;flex-direction:column;gap:1px;background:var(--line);border:1px solid var(--line);border-radius:3px;overflow:hidden}
+.gp{display:grid;grid-template-columns:auto 1fr;gap:0 14px;background:var(--panel);padding:15px 17px}
+.gp-n{font-family:"IBM Plex Mono",monospace;font-size:12px;color:var(--gap);font-weight:500;padding-top:3px;direction:ltr}
+.gp h4{margin:0 0 4px;font-size:15.5px;font-weight:600}
+.gp p{margin:0;font-size:14px;color:var(--ink-2)}
+.gp .ask{display:block;margin-top:6px;font-size:13.5px;color:var(--ink);font-weight:500}
+.gp.old{background:var(--panel-2)}
+.gp.old .gp-n{color:var(--ink-3)}
+
+footer{margin:62px 0 0;padding-top:20px;border-top:1px solid var(--line);font-size:13.5px;color:var(--ink-3)}
+footer p{margin:0 0 8px;max-width:72ch}
+
+@media (max-width:720px){
+  .wrap{padding:0 16px 72px}
+  .verdict{grid-template-columns:1fr}
+  .bcard .head{grid-template-columns:1fr}
+  .ring{align-items:flex-start}
+  .grid{grid-template-columns:repeat(auto-fill,minmax(128px,1fr));gap:16px;padding:20px 16px}
+  .brow{grid-template-columns:auto 1fr;gap:0 12px}
+  .brow .sc{grid-column:2;text-align:right;margin-top:6px}
+}
+</style>
+
+</head>
+<body>
+<div class="wrap">
+
+<section class="intro">
+  <p class="eyebrow">PdM &nbsp;·&nbsp; Task 10 &nbsp;·&nbsp; design proposal &nbsp;·&nbsp; 3 roles</p>
+  <h1>מסך לפי תפקיד</h1>
+  <p class="lede">
+    לא דשבורד אחד לכולם. <b>מנהל אזורי רואה סניפים ועוצר שם</b> — שם הסניף והאם הוא מתנהל
+    כשורה, בלי אף שם של מכונה. <b>מנהל תפעול הסניף רואה את כל המכונות שלו</b> באורות, והוא
+    זה שפותח לטכנאי גישה למכונה מסוימת. <b>הטכנאי רואה רק את מה שנפתח לו</b>. לחיצה על
+    התפקידים למטה מחליפה משתמש, לא רק הרשאה — <b>המסך עצמו משתנה</b>.
+  </p>
+</section>
+
+<section class="roles">
+  <div class="roles-h">
+    <b>מי מחובר</b>
+    <span>החלפת משתמש. הרמה שהמסך נפתח בה, ומה מותר בה, נגזרות מהתפקיד</span>
+  </div>
+  <div class="role-btns" id="roles"></div>
+</section>
+
+<div class="screen">
+  <div class="chrome"><span>●●●</span><span class="u" id="url">/?scope=region:מרכז</span></div>
+  <nav class="crumb" id="crumb"></nav>
+  <div id="view"></div>
+</div>
+
+<section class="after">
+  <div class="after-h"><h2>מה כל תפקיד רואה</h2><p>הרמה העמוקה ביותר שהתפקיד מגיע אליה, והפעולות</p></div>
+  <div class="matrix">
+    <table>
+      <thead><tr><th>תפקיד</th><th>נפתח ב־</th><th>עומק מרבי</th><th>קריאת שירות</th><th>ספים</th><th>גישת טכנאי</th></tr></thead>
+      <tbody>
+        <tr>
+          <td><b>מנהל אזורי</b><br><span class="n" style="font-size:12.5px">78 סניפים במרכז</span></td>
+          <td class="lvl">region:מרכז</td>
+          <td class="lvl"><b>branch:&lt;id&gt;</b></td>
+          <td class="n">לא — אין לו מכונה לפתוח עליה</td>
+          <td class="n">לא</td>
+          <td class="n">לא</td>
+        </tr>
+        <tr class="newrole">
+          <td><b>מנהל תפעול סניף</b> <span class="tag">תפקיד חדש</span><br><span class="n" style="font-size:12.5px">סניף אחד</span></td>
+          <td class="lvl">branch:88</td>
+          <td class="lvl"><b>equipment:&lt;id&gt;</b></td>
+          <td class="y">כן</td>
+          <td class="n">לא</td>
+          <td class="y">כן — הוא היחיד</td>
+        </tr>
+        <tr>
+          <td><b>טכנאי / קבלן</b><br><span class="n" style="font-size:12.5px">רק מה שנפתח לו</span></td>
+          <td class="lvl">mywork</td>
+          <td class="lvl"><b>equipment:&lt;id&gt;</b> — מוקצות בלבד</td>
+          <td class="n">לא — מעדכן עבודה</td>
+          <td class="n">לא</td>
+          <td class="n">לא</td>
+        </tr>
+        <tr>
+          <td><b>מנהל ארצי</b><br><span class="n" style="font-size:12.5px">200 סניפים</span></td>
+          <td class="lvl">national</td>
+          <td class="lvl"><b>equipment:&lt;id&gt;</b></td>
+          <td class="y">כן</td>
+          <td class="y">כן — היחיד</td>
+          <td class="n">לא</td>
+        </tr>
+        <tr>
+          <td><b>מנהל צופה</b><br><span class="n" style="font-size:12.5px">קריאה בלבד</span></td>
+          <td class="lvl">national</td>
+          <td class="lvl"><b>branch:&lt;id&gt;</b></td>
+          <td class="n">לא</td>
+          <td class="n">לא</td>
+          <td class="n">לא</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="after">
+  <div class="after-h"><h2>שלוש הכרעות שהמבנה הזה מחייב</h2><p>מה שנופל מהחלוקה, לפני שכותבים קוד</p></div>
+  <div class="two">
+    <div class="card is">
+      <h3>מה שהחלוקה קונה</h3>
+      <ul>
+        <li><b>המנהל האזורי מפסיק לקרוא 78 מסכים.</b> אזור מרכז הוא 78 סניפים (<code>topology.py</code>). רשת של 78 אורות היא לא מסך — לכן הוא מקבל את החריגים בלבד, והירוקים מתכווצים למונה.</li>
+        <li><b>«מתנהל כשורה» כבר קיים בקוד.</b> זה בדיוק <code>band(score)</code> מ-<code>scoring/health.py</code> — ירוק ≥85, כתום ≥70, אדום מתחת. לא המצאתי סף.</li>
+        <li><b>לטכנאי כבר יש «רק שלי».</b> <code>mywork</code> קיים, אבל הוא ברזולוציית <b>סניף</b>, לא מכונה.</li>
+      </ul>
+    </div>
+    <div class="card isnt">
+      <h3>מה שנשבר, ודורש תשובה</h3>
+      <ul>
+        <li><b>מי פותח את קריאת השירות?</b> היום <code>notify/engine.py</code> מנתב התראת מכונה למנהל האזורי. אם הוא לא רואה מכונות — הוא מקבל התראה על משהו שאסור לו לפתוח. הפעולה עוברת למנהל התפעול, או שההתראה עוברת מסלול.</li>
+        <li><b>ההגבלה חייבת לשבת בשרת.</b> <code>parse_scope</code> מקבל היום <code>equipment:&lt;id&gt;</code> מכל תפקיד; רק האזור נאכף. חסימה ב-UI בלבד נפרצת בשורת כתובת.</li>
+        <li><b>סניף ירוק יכול להסתיר תקלה קריטית.</b> ראה רחובות ב׳ במסך למעלה — 85.3, ירוק, עם ממצא קריטי פתוח. זה בדיוק המסך היחיד שהמנהל האזורי רואה.</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section class="after">
+  <div class="after-h"><h2>מה צריך להשתנות בצד השרת</h2><p>ארבעה חדשים מהחלוקה לפי תפקיד, ושלושה שכבר הוגשו</p></div>
+  <div class="gaps">
+    <div class="gp"><div class="gp-n">G4</div><div>
+      <h4>אין תפקיד ברמת סניף</h4>
+      <p>ה-enum <code>role</code> מכיל ארבעה ערכים בלבד:
+      <code>national_manager, regional_manager, technician, executive</code>
+      (<code>1ed6390ef475</code>). ל-<code>User</code> יש <code>region</code> ואין <code>branch_id</code>.
+      &laquo;מנהל תפעול סניף&raquo; פשוט לא ניתן לביטוי היום.
+      <span class="ask">הבקשה: ערך חמישי ב-enum + <code>branch_id</code> nullable על <code>User</code>, ו-<code>_role_default</code> שמחזיר לו <code>branch:&lt;his&gt;</code>.</span></p></div></div>
+    <div class="gp"><div class="gp-n">G5</div><div>
+      <h4>אין תקרת סקופ לפי תפקיד</h4>
+      <p><code>parse_scope</code> מקבל <code>equipment:&lt;id&gt;</code> מכל תפקיד, ו-<code>_scoped_equipment_branch_id</code>
+      מסנן <b>אזור בלבד</b>. כלומר מנהל אזורי שמקליד את הכתובת מקבל את המכונה — התפקיד
+      לא חוסם, רק האזור.
+      <span class="ask">הבקשה: <code>max_level</code> לכל תפקיד, נאכף באותה נקודת חנק שמחזירה 404 אחיד.</span></p></div></div>
+    <div class="gp"><div class="gp-n">G6</div><div>
+      <h4>אין הרשאה ברזולוציית מכונה</h4>
+      <p>הראות של טכנאי היום היא <code>_mywork_branch_ids</code>: סניפים שיש בהם פקודת עבודה
+      פתוחה שהוקצתה לו. זו רזולוציית <b>סניף</b> — ומכיוון שלפקודת עבודה אין
+      <code>equipment_id</code> (G2), אי אפשר לצמצם אותה למכונה גם אם רוצים.
+      <span class="ask">הבקשה: <code>equipment_grant</code> — equipment, user, granted_by, ends_at, reason. בדיוק צורת <code>MuteRule</code>, שכבר קיימת ומתועדת ב-audit log. לחלופין נופל מ-G2 בחינם.</span></p></div></div>
+    <div class="gp"><div class="gp-n">G7</div><div>
+      <h4>ניקוד ירוק חוסם ממצא קריטי</h4>
+      <p>רחובות ב׳: מיזוג 88, חשמל 70, UPS 88, סביבה 100 &rarr; <code>85.3</code> &rarr; ירוק —
+      עם ממצא קריטי פתוח על לוח חשמל 1. הנוסחה נכונה; המסך שנבנה עליה משקר. עד היום
+      זה לא הזיק כי כולם יכלו לרדת פנימה. במסך שנעצר בסניף, זה כל מה שיש.
+      <span class="ask">הבקשה: רצפה — ממצא קריטי פתוח מוריד את הסניף מירוק, בלי קשר לניקוד. שינוי בן שורה ב-<code>band()</code>, ומשנה את המקרא ב-PRD §3.2.</span></p></div></div>
+    <div class="gp old"><div class="gp-n">G1</div><div>
+      <h4>אין שדה הערות על ציוד <span class="tag">מהסבב הקודם</span></h4>
+      <p>ידע כמו &laquo;המדחס הזה רועש מאז ההתקנה&raquo; אין לו איפה לגור, ולכן הוא חוזר להיות
+      התרעת שווא בכל פעם. רלוונטי כפליים עכשיו: זה בדיוק הידע שמנהל התפעול מעביר לטכנאי.
+      <span class="ask">הבקשה: טבלת <code>equipment_notes</code>, append-only.</span></p></div></div>
+    <div class="gp old"><div class="gp-n">G2</div><div>
+      <h4>פקודות עבודה לא מקושרות לציוד <span class="tag">מהסבב הקודם</span></h4>
+      <p><code>work_orders</code> מגיע לציוד רק דרך <code>alert_id</code>. עבודה מונעת שלא נולדה
+      מהתראה לא תופיע בהיסטוריית המכונה — וזו גם הסיבה ש-G6 לא נופל בחינם.
+      <span class="ask">הבקשה: <code>equipment_id</code> nullable על <code>work_orders</code>.</span></p></div></div>
+    <div class="gp old"><div class="gp-n">G3</div><div>
+      <h4>אין נתוני לוחית זיהוי <span class="tag">מהסבב הקודם</span></h4>
+      <p>טכנאי שנוסע להחליף מיסב צריך יצרן, דגם ושנת התקנה. אין בסכמה.
+      <span class="ask">הבקשה: להכריע אם זה חוב מהמפרט או ויתור מכוון.</span></p></div></div>
+  </div>
+</section>
+
+<footer>
+  <p><b>מבוסס על.</b> <code>Lior-Nis/pulse</code> ב-<code>831d10f</code>:
+  <code>scoring/health.py</code> (משקלי המערכות, הניכויים ו-<code>band()</code> — הניקודים במסך מחושבים בדף לפי אותה נוסחה),
+  <code>situation/scope.py</code> (<code>parse_scope</code>, <code>_mywork_branch_ids</code>),
+  <code>models/user.py</code> ו-<code>migrations/1ed6390ef475</code> (ה-enum בן ארבעת הערכים),
+  <code>simulator/topology.py</code> (78 סניפים במרכז, שמות ערים, הרכב סניף בינוני),
+  <code>overview/band.ts</code> (צבעי הרמזור וההילה הפועמת), <code>engine/seed_thresholds.py</code>, ומפרט v0.2 Track A.</p>
+  <p>מוקאפ — אין צד שרת. החלפת תפקיד, מתן גישה לטכנאי והערות נשמרים בזיכרון הדף בלבד.</p>
+</footer>
+</div>
+
+<script>
+/* ================= scoring — ported verbatim from backend/app/scoring/health.py =================
+   Nothing on this page hand-writes a branch score. Every number below comes out of this. */
+const SYSTEM_WEIGHTS = { hvac:0.35, electrical:0.25, ups:0.25, environment:0.15 };
+const DEDUCTIONS = { critical:30, warning:12, trend:8 };
+
+function systemScore(counts) {
+  const c = counts || {};
+  const raw = 100 - DEDUCTIONS.critical * (c.c || 0)
+                  - DEDUCTIONS.warning  * (c.w || 0)
+                  - DEDUCTIONS.trend    * (c.t || 0);
+  return Math.max(0, raw);
+}
+function band(score) { return score >= 85 ? "green" : score >= 70 ? "orange" : "red"; }
+function branchScore(sys) {
+  let total = 0;
+  const per = {};
+  for (const k of Object.keys(SYSTEM_WEIGHTS)) {
+    const s = systemScore(sys[k]);
+    per[k] = s;
+    total += s * SYSTEM_WEIGHTS[k];
+  }
+  const rounded = Math.round(total * 10) / 10;
+  return { score: rounded, band: band(rounded), per };
+}
+/* One Hebrew phrase for "N critical + M other findings are open", used by both the
+   region rows and the branch card so the two never word it differently. */
+function openFindingsPhrase(crit, rest, bold) {
+  const critTxt = crit === 1 ? "ממצא קריטי אחד" : `${crit} ממצאים קריטיים`;
+  const c = bold ? `<b>${critTxt}</b>` : critTxt;
+  const restTxt = rest === 1 ? "ממצא אחד" : `${rest} ממצאים`;
+  if (crit && rest) return `${c} ועוד ${restTxt} פתוחים`;
+  if (crit) return `${c} ${crit === 1 ? "פתוח" : "פתוחים"}`;
+  if (rest) return `${restTxt} ${rest === 1 ? "פתוח" : "פתוחים"}`;
+  return "אין ממצא פתוח";
+}
+
+function critCount(sys) {
+  return Object.values(sys).reduce((n, c) => n + ((c && c.c) || 0), 0);
+}
+function findingTotal(sys) {
+  return Object.values(sys).reduce((n, c) => n + ((c && c.c) || 0) + ((c && c.w) || 0) + ((c && c.t) || 0), 0);
+}
+
+/* ================= data ================= */
+const SYSTEM_LABEL = {
+  hvac:"מיזוג אוויר", electrical:"לוח חשמל ואיכות רשת",
+  ups:"UPS וחשמל חירום", environment:"סביבה, מים ותאורה"
+};
+const SIZE_LABEL = { small:"קטן", medium:"בינוני", large:"גדול" };
+const STATE_LABEL = { green:"תקין", orange:"בדרך לתקלה", red:"תקול" };
+
+/* params per kind: [key, unit, nominal, warning, critical] */
+const P = {
+  compressor:[["vibration_rms","mm/s",2.2,4.5,7.1],["supply_temp","°C",14.0,null,null],["return_temp","°C",24.0,null,null]],
+  panel:[["phase_load_l1","%",55,85,95],["phase_load_l2","%",55,85,95],["phase_load_l3","%",55,85,95],["thd","%",2.5,5,8],["panel_temp","°C",45,60,75]],
+  ups:[["ups_impedance","mΩ",8.0,null,null],["ups_battery_temp","°C",28,35,38]],
+  comms_room:[["comms_temp","°C",22,27,32],["comms_humidity","%",55,65,75],["flood","",0,null,null]],
+  env:[["lobby_temp","°C",23,null,null],["lobby_humidity","%",50,null,null],["water_flow","m³/h",1.2,null,null],["lighting_kw","kW",8,null,null]],
+  meter:[["energy_kw","kW",40,null,null]],
+  hvac_control:[["hvac_runtime","",0.1,null,null]]
+};
+
+const COV = {
+  compressor:[
+    ["yes","שחיקת מיסב","נראית ישירות ב-vibration_rms."],
+    ["partial","יעילות קירור","נגזרת מהפרש supply/return. מזהה מעבה מלוכלך באיחור."],
+    ["no","נזילת גז קירור","אין חיישן. לא נראית באף פרמטר על המכונה הזו."],
+    ["no","שחיקה שקטה","תקלה שלא משנה רעידות או חום לא מיוצגת."]],
+  panel:[
+    ["yes","עומס וחוסר איזון","phase_load על שלוש הפאזות, כולל חוק מורכב לפער מעל 20%."],
+    ["yes","התחממות","panel_temp, סף 60/75."],
+    ["partial","איכות רשת","thd נמדד, אבל הרמוניה בודדת לא מבודדת."],
+    ["no","הידוק מהדקים","גורם שכיח לחימום מקומי, לא נמדד."]],
+  ups:[
+    ["yes","התיישנות סוללה","ups_impedance מול baseline, ‎+15%/+25%."],
+    ["yes","חום סוללה","ups_battery_temp, סף 35/38."],
+    ["no","קיבול בפועל","נמדד רק בפריקה מלאה. המערכת לא מבצעת."],
+    ["no","תקינות מפסק העברה","לא מנוטר."]],
+  comms_room:[
+    ["yes","הצפה","חיישן בוליאני, קריטי מיידי מעל 0."],
+    ["yes","חום ולחות","comms_temp ו-comms_humidity עם ספים."],
+    ["no","תקינות מפוח","נראה רק בעקיפין כשהחום עולה."],
+    ["no","עשן ואש","מחוץ לסקופ v0.1."]],
+  env:[["yes","טמפרטורה ולחות בלובי","נמדדות."],["yes","זרימת מים","water_flow."],["partial","תאורה","lighting_kw בלבד — הספק, לא תקינות."],["no","תקינות גוף תאורה בודד","לא מנוטר."]],
+  meter:[["yes","צריכה כללית","energy_kw."],["no","פירוק לפי נכס","זה בדיוק מה שמסלול ה-NILM נועד לפתור."],["partial","בזבוז","נגזר מ-hvac_runtime בשעות סגירה."],["no","איכות מתח","לא במונה הזה."]],
+  hvac_control:[["yes","זמן פעולה","hvac_runtime, חוק שעות סגירה מעל שעה."],["partial","נקודות כיוון","לא מנוטרות ישירות."],["no","תקינות בקר","לא מנוטרת."],["no","לוח זמנים","לא נקרא מהבקר."]]
+};
+
+/* `f` = the machine's OPEN findings by severity. The branch score is summed from
+   these, so the two levels can never disagree on screen. */
+const MACHINES = [
+  { id:411, label:"מדחס 1", kind:"compressor", system:"hvac", state:"green", score:96, f:{},
+    now:{vibration_rms:2.31, supply_temp:14.1, return_temp:24.2} },
+
+  { id:412, label:"מדחס 2", kind:"compressor", system:"hvac", state:"orange", score:71, warp:2016, f:{w:1},
+    now:{vibration_rms:5.12, supply_temp:14.3, return_temp:24.8},
+    over:{vibration_rms:"warn"}, ovr:{vibration_rms:true},
+    sentence:"כשל מיסב צפוי בעוד <b>~9 ימים</b> ברמת ביטחון 87%. רעידות חצו את סף האזהרה לפני 6 שעות. אין עדיין קריאת שירות פתוחה.",
+    meta:["קריאה אחרונה <b>לפני 41 שניות</b>","שער <b>מקוון</b>","תורם <b>−12</b> לניקוד מיזוג האוויר"],
+    items:[
+      { sev:"orange", chips:["אזהרה","מגמה","נצפה 3 פעמים"], title:"מגמת הידרדרות מובהקת ברעידות המדחס",
+        narr:"רעידות ה-RMS עולות בקצב מובהק מאז 4 באוגוסט. בהמשך המגמה הנוכחית הערך יחצה את סף הקריטי 7.1 mm/s בעוד כתשעה ימים מדומים. החתימה אופיינית לשחיקת מיסב.",
+        rec:"להזמין בדיקת מיסבים בשבוע הקרוב, לפני חציית הסף הקריטי. עלות החלפה מתוכננת נמוכה משמעותית מהשבתה.",
+        evid:[["current","5.12 mm/s"],["warning","4.50"],["critical","7.10"],["slope","+0.29 /d"],["R²","0.87"],["eta","~9 d"]], act:"alert" },
+      { sev:"orange", chips:["אזהרה","חוק","נפתח לפני 6 שעות"], title:"חציית סף אזהרה — רעידות 5.12 mm/s",
+        narr:"הערך הנמדד עבר את סף האזהרה 4.5 mm/s ונשאר מעליו. אותה מכונה כבר נושאת ממצא מגמה, ולכן שני הפריטים מתייחסים לאותו כשל צפוי.",
+        rec:"לטפל יחד עם ממצא המגמה. פתיחת שתי קריאות שירות נפרדות לאותו מיסב היא כפל עבודה.", act:"alert2" }],
+    tl:[
+      ["היום 09:14","al","חציית סף אזהרה — רעידות 5.12 mm/s","severity=warning · status=open · repeat_count=3"],
+      ["היום 03:02","al","מגמת הידרדרות מובהקת — ETA ~9 ימים, R²=0.87","kind=trend · נוסח על ידי תבנית, לא LLM"],
+      ["12.08","th","סף האזהרה ל-vibration_rms שונה 5.0 ← 4.5","מנהל ארצי · מתועד ב-audit log"],
+      ["28.07","mu","התראות הושתקו ל-3 ימים — «עבודות תחזוקה מתוכננות בסניף»","סיבה היא שדה חובה · נראה לכל המשתמשים"],
+      ["14.06","wo","קריאת שירות יזומה-AI נסגרה — החלפת מסנן","execution_notes: «מסנן הוחלף, רעידות חזרו ל-2.4» · מקושר להתראה"],
+      ["02.04","gap","תחזוקה מונעת רבעונית — לא ניתן לשייך למכונה","ל-work_orders אין equipment_id. עבודה שלא נולדה מהתראה לא מגיעה למסך הזה"]],
+    notes:[
+      { who:"אבי — טכנאי מיזוג", when:"14.06.2026", body:"המדחס הזה רועש מאז ההתקנה. בסיס הרעידות שלו גבוה מהאחרים בסניף, זה לא תקלה." },
+      { who:"רונית — מנהלת אזור מרכז", when:"12.08.2026", body:"הורדתי את סף האזהרה ל-4.5 אחרי שהתראה קודמת הגיעה מאוחר מדי. לבדוק אם זה מייצר יותר רעש." }] },
+
+  { id:413, label:"מדחס 3", kind:"compressor", system:"hvac", state:"green", score:94, f:{},
+    now:{vibration_rms:2.18, supply_temp:13.9, return_temp:23.8} },
+  { id:414, label:"מדחס 4", kind:"compressor", system:"hvac", state:"green", score:91, f:{},
+    now:{vibration_rms:2.44, supply_temp:14.2, return_temp:24.5} },
+
+  { id:421, label:"לוח חשמל 1", kind:"panel", system:"electrical", state:"red", score:58, f:{c:1},
+    now:{phase_load_l1:62.4, phase_load_l2:96.8, phase_load_l3:58.1, thd:3.1, panel_temp:78.2},
+    over:{phase_load_l2:"crit", panel_temp:"crit"},
+    sentence:"עומס פאזה L2 חצה את הסף הקריטי, וטמפרטורת הלוח 78°C מעל 75. פער בין הפאזות 38.7% — יותר מכפול מהמותר.",
+    meta:["קריאה אחרונה <b>לפני 22 שניות</b>","שער <b>מקוון</b>","תורם <b>−30</b> לניקוד החשמל"],
+    items:[
+      { sev:"red", chips:["קריטי","חוק"], title:"עומס פאזה L2 96.8% — מעל הסף הקריטי",
+        narr:"פאזה L2 נושאת 96.8% מהעומס המותר, מעל הסף הקריטי 95%. שתי הפאזות האחרות ב-62% וב-58%, כלומר העומס לא מאוזן ולא מדובר בעומס אמיתי של הסניף.",
+        rec:"לאזן את העומס בין הפאזות בהקדם. עומס לא מאוזן מחמם את הלוח ומקצר את חיי המוליכים.",
+        evid:[["L2","96.8 %"],["critical","95.0"],["imbalance","38.7 %"],["limit","20 %"]], act:"alert" },
+      { sev:"red", chips:["קריטי","חוק"], title:"טמפרטורת לוח 78.2°C",
+        narr:"טמפרטורת המהדקים חצתה את הסף הקריטי 75°C. בהצטלבות עם חוסר האיזון בפאזות, הסיבה הסבירה היא חימום מקומי כתוצאה מהעומס ולא כשל של הלוח עצמו.",
+        rec:"לטפל יחד עם איזון הפאזות. אם הטמפרטורה לא יורדת אחרי האיזון — לבדוק הידוק מהדקים.", act:"alert2" }],
+    tl:[
+      ["היום 08:51","al","טמפרטורת לוח 78.2°C — קריטי","severity=critical · status=open"],
+      ["היום 08:47","al","עומס פאזה L2 96.8% — קריטי","severity=critical · אסקלציה למנהל הארצי אם לא יאושר בשעתיים"],
+      ["אתמול 17:20","al","חוסר איזון פאזות 24% — אזהרה","נסגר אוטומטית · היסטרזיס"],
+      ["09.08","wo","בדיקת תרמוגרפיה — בוצעה","execution_notes: «נמצא חימום קל במהדק L2, הודק»"]],
+    notes:[{ who:"רונית — מנהלת אזור מרכז", when:"09.08.2026", body:"הלוח הזה מקבל את כל עומס המיזוג של הקומה השנייה. אם זה חוזר, צריך לפצל." }] },
+
+  { id:422, label:"לוח חשמל 2", kind:"panel", system:"electrical", state:"green", score:93, f:{},
+    now:{phase_load_l1:57.2, phase_load_l2:59.8, phase_load_l3:55.4, thd:2.6, panel_temp:47.1} },
+
+  { id:431, label:"אל-פסק 1", kind:"ups", system:"ups", state:"orange", score:76, f:{w:1},
+    now:{ups_impedance:9.45, ups_battery_temp:29.4}, over:{ups_impedance:"warn"},
+    sentence:"עכבת הסוללה עלתה ב-18% מעל ה-baseline — מעל סף האזהרה של 15%. אין חריגה בחום.",
+    meta:["קריאה אחרונה <b>לפני 58 שניות</b>","שער <b>מקוון</b>","תורם <b>−12</b> לניקוד ה-UPS"],
+    items:[
+      { sev:"orange", chips:["אזהרה","מגמה"], title:"עכבת סוללה +18% מול baseline",
+        narr:"העכבה עלתה מ-8.0 mΩ ל-9.45, כלומר 18% מעל ה-baseline השמור על המכונה. הסף הקריטי הוא +25%. הקצב הנוכחי מגיע לשם בעוד כחודשיים.",
+        rec:"לתכנן החלפת מערך סוללות ברבעון הבא. אין דחיפות מיידית, אבל אין גם טעם לחכות לסף הקריטי.",
+        evid:[["current","9.45 mΩ"],["baseline","8.00"],["delta","+18 %"],["warn","+15 %"],["crit","+25 %"]], act:"alert" }],
+    tl:[
+      ["היום 06:30","al","עכבת סוללה +18% מול baseline","severity=warning · kind=trend"],
+      ["21.05","wo","בדיקת אל-פסק שנתית — בוצעה","execution_notes: «נבדק, עכבה 8.4, תקין»"]],
+    notes:[] },
+
+  { id:441, label:"חדר תקשורת", kind:"comms_room", system:"environment", state:"green", score:98, f:{},
+    now:{comms_temp:22.4, comms_humidity:56.1, flood:0} },
+  { id:451, label:"סביבה", kind:"env", system:"environment", state:"green", score:100, f:{},
+    now:{lobby_temp:23.1, lobby_humidity:49.2, water_flow:1.18, lighting_kw:8.3} },
+  { id:461, label:"מונה ראשי", kind:"meter", system:"electrical", state:"green", score:100, f:{},
+    now:{energy_kw:43.7} },
+  { id:471, label:"בקרת מיזוג", kind:"hvac_control", system:"hvac", state:"green", score:100, f:{},
+    now:{hvac_runtime:0.12} }
+];
+
+/* The live branch's per-system finding counts are SUMMED FROM THE MACHINES above,
+   so the regional view and the branch view are the same data. */
+function liveBranchSystems() {
+  const sys = { hvac:{c:0,w:0,t:0}, electrical:{c:0,w:0,t:0}, ups:{c:0,w:0,t:0}, environment:{c:0,w:0,t:0} };
+  for (const m of MACHINES) {
+    const key = m.system === "environment" ? "environment" : m.system;
+    const f = m.f || {};
+    sys[key].c += f.c || 0; sys[key].w += f.w || 0; sys[key].t += f.t || 0;
+  }
+  return sys;
+}
+
+/* Region מרכז = 78 branches (topology.py REGION_COUNTS). Three are not green;
+   one more is green WITH an open critical — that is G7, and it is the whole point. */
+const GREEN_CITIES = [
+  "ראשון לציון","פתח תקווה","בני ברק","חולון","רמת גן","בת ים ב׳","הרצליה","כפר סבא",
+  "מודיעין","רעננה","נס ציונה","גבעתיים","הוד השרון","ראש העין","יהוד","אור יהודה",
+  "קריית אונו","תל אביב","תל אביב ב׳","יבנה","גדרה","רחובות","רמלה ב׳","לוד ב׳",
+  "פתח תקווה ב׳","הרצליה ב׳","רעננה ב׳","כפר סבא ב׳","חולון ב׳","רמת גן ב׳"
+];
+
+const BRANCHES = [
+  { id:47,  name:"סניף רמלה",     size:"large",
+    sys:{ hvac:{c:2}, electrical:{w:1}, ups:{c:1}, environment:{} } },
+  { id:112, name:"סניף לוד",      size:"medium",
+    sys:{ hvac:{t:1}, electrical:{c:2}, ups:{}, environment:{w:1} } },
+  { id:63,  name:"סניף בת ים",    size:"medium",
+    sys:{ hvac:{c:1,w:1}, electrical:{}, ups:{t:1}, environment:{} } },
+  { id:88,  name:"סניף רחובות ב׳", size:"medium", live:true, sys:liveBranchSystems() }
+];
+/* the remaining 74, all clean */
+GREEN_CITIES.forEach((city, i) => {
+  BRANCHES.push({ id:500 + i, name:`סניף ${city}`, size:["small","medium","large"][i % 3],
+                  sys:{ hvac:{}, electrical:{}, ups:{}, environment:{} } });
+});
+const REGION_BRANCH_COUNT = 78;   // topology.py REGION_COUNTS["מרכז"]
+const GREEN_HIDDEN = REGION_BRANCH_COUNT - BRANCHES.length;
+
+/* ================= technicians and per-machine grants ================= */
+const TECHS = [
+  { id:"avi",  name:"אבי כהן",  disc:"מיזוג" },
+  { id:"itay", name:"איתי לוי", disc:"חשמל" },
+  { id:"noa",  name:"נועה בר",  disc:"כללי" }
+];
+const ME_TECH = "avi";   // the technician the role switch logs in as
+
+/* eq -> [techId]. Mutable: the branch operations manager edits this live. */
+let GRANTS = { 412:["avi"], 414:["avi"], 421:["itay"] };
+const GRANT_META = {
+  412:{ by:"מנהל תפעול הסניף", until:"26.08", reason:"בדיקת מיסבים לפני חציית הסף הקריטי" },
+  414:{ by:"מנהל תפעול הסניף", until:"31.08", reason:"תחזוקה מונעת רבעונית — לא נולדה מהתראה" },
+  421:{ by:"מנהל תפעול הסניף", until:"24.08", reason:"איזון פאזות, קריטי" }
+};
+const techName = id => (TECHS.find(t => t.id === id) || {}).name || id;
+const grantedTo = eqId => GRANTS[eqId] || [];
+const canSeeMachine = m => role.id !== "tech" || grantedTo(m.id).includes(ME_TECH);
+
+/* ================= roles ================= */
+/* `home` = the level this user lands on. `cap` = the deepest level the role may
+   reach — in the shipped backend this cap does not exist (see G5). */
+const ROLES = [
+  { id:"regional", name:"מנהל אזורי", sub:"78 סניפים במרכז · עוצר ברמת הסניף",
+    home:"region", cap:"branch",
+    can:{ service:false, mute:false, threshold:false, notes:false, wo:false, grant:false } },
+  { id:"branchops", name:"מנהל תפעול סניף", sub:"סניף רחובות ב׳ · כל המכונות", isNew:true,
+    home:"branch", cap:"equipment",
+    can:{ service:true, mute:true, threshold:false, notes:true, wo:true, grant:true } },
+  { id:"tech", name:"טכנאי / קבלן", sub:"רק מכונות שנפתחו לו",
+    home:"branch", cap:"equipment",
+    can:{ service:false, mute:false, threshold:false, notes:true, wo:true, grant:false } },
+  { id:"national", name:"מנהל ארצי", sub:"הכל · כולל ספים",
+    home:"region", cap:"equipment",
+    can:{ service:true, mute:true, threshold:true, notes:true, wo:false, grant:false } },
+  { id:"exec", name:"מנהל צופה", sub:"קריאה בלבד · עוצר בסניף",
+    home:"region", cap:"branch",
+    can:{ service:false, mute:false, threshold:false, notes:false, wo:false, grant:false } }
+];
+const LEVEL_DEPTH = { region:0, branch:1, equipment:2 };
+
+let role = ROLES[0];
+let level = role.home;      // "region" | "branch" | "equipment"
+let branchId = 88;
+let openId = null;          // machine id when level === "equipment"
+const noteStore = {};       // id -> notes array (mock)
+let showGreen = false;
+
+const rHost = document.getElementById("roles");
+ROLES.forEach(r => {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.dataset.role = r.id;
+  b.setAttribute("aria-pressed", String(r.id === role.id));
+  b.innerHTML = `${r.isNew ? '<span class="newtag">חדש</span>' : ""}<b>${r.name}</b><i>${r.sub}</i>`;
+  rHost.appendChild(b);
+});
+rHost.addEventListener("click", e => {
+  const btn = e.target.closest("button[data-role]");
+  if (!btn) return;
+  role = ROLES.find(r => r.id === btn.dataset.role);
+  [...rHost.children].forEach(b => b.setAttribute("aria-pressed", String(b.dataset.role === role.id)));
+  level = role.home; openId = null; branchId = 88; showGreen = false;
+  render();
+  window.scrollTo({ top: 0, behavior: "smooth" });
+});
+
+/* ================= render ================= */
+const view = document.getElementById("view");
+const crumb = document.getElementById("crumb");
+const urlEl = document.getElementById("url");
+
+const findingCount = m => (m.items ? m.items.length : 0);
+const theBranch = () => BRANCHES.find(b => b.id === branchId) || BRANCHES[3];
+const allowed = lvl => LEVEL_DEPTH[lvl] <= LEVEL_DEPTH[role.cap];
+
+/* ---------- VIEW 0: the region, branches only ---------- */
+function renderRegion() {
+  const canSeeNational = role.id === "national" || role.id === "exec";
+  crumb.innerHTML = (canSeeNational ? `<button type="button" data-go="region">תמונת מצב ארצית</button><i>›</i>` : "")
+    + `<b>מרכז</b>`;
+  urlEl.textContent = `/?scope=region:מרכז  ·  role=${role.id}`;
+
+  const scored = BRANCHES.map(b => ({ ...b, ...branchScore(b.sys), crit: critCount(b.sys), n: findingTotal(b.sys) }));
+  const bad = scored.filter(b => b.band !== "green").sort((a, c) => a.score - c.score);
+  const greenWithCrit = scored.filter(b => b.band === "green" && b.crit > 0);
+  const cleanGreen = scored.filter(b => b.band === "green" && b.crit === 0);
+
+  const line = b => openFindingsPhrase(b.crit, b.n - b.crit, true);
+
+  const row = b => `
+    <button class="brow ${b.band}" type="button" data-branch="${b.id}"
+      aria-label="${b.name} — ${STATE_LABEL[b.band]}, ניקוד ${b.score}">
+      <span class="dot"></span>
+      <span>
+        <span class="bn">${b.name} <small>${SIZE_LABEL[b.size]}</small></span>
+        <span class="bs">${line(b)}</span>
+      </span>
+      <span class="sc"><em>${b.score.toFixed(1)}</em><small>score</small></span>
+    </button>`;
+
+  view.innerHTML = `
+    <div class="g-head">
+      <h2>אזור מרכז</h2>
+      <p><b>${REGION_BRANCH_COUNT} סניפים.</b> ${bad.length} לא מתנהלים כשורה${greenWithCrit.length
+        ? (greenWithCrit.length === 1
+            ? ", ועוד סניף אחד שנספר ירוק אף שיש בו ממצא קריטי פתוח"
+            : `, ועוד ${greenWithCrit.length} סניפים שנספרים ירוקים אף שיש בהם ממצא קריטי פתוח`) : ""}.
+      ${role.cap === "branch" ? "אין כאן שם של מכונה — זו הרמה שהתפקיד הזה עוצר בה." : "לחיצה על סניף יורדת למכונות."}</p>
+    </div>
+    <div class="brows">
+      ${bad.map(row).join("")}
+      ${greenWithCrit.map(b => row(b) + `
+        <div class="flagrow"><b>G7 —</b> ${b.name} מקבל ${b.score.toFixed(1)} ולכן ירוק לפי
+        <code>band()</code> הקיים, עם ${b.crit === 1 ? "ממצא קריטי פתוח" : `${b.crit} ממצאים קריטיים פתוחים`}.
+        הנוסחה נכונה, המסך משקר. במסך שנעצר ברמת הסניף זה כל מה שהמנהל האזורי יראה.</div>`).join("")}
+    </div>
+    <div class="rest">
+      <div class="rest-h">
+        <b>${cleanGreen.length + GREEN_HIDDEN} סניפים תקינים</b>
+        <span>אין בהם ממצא פתוח. הם לא צריכים מסך, הם צריכים מונה.</span>
+        <button type="button" data-toggle="green">${showGreen ? "הסתר" : "הצג שמות"}</button>
+      </div>
+      ${showGreen ? `<div class="chips">${cleanGreen.map(b => `<span>${b.name}</span>`).join("")}
+        <span style="border-style:dashed;color:var(--ink-3)">ועוד ${GREEN_HIDDEN}</span></div>` : ""}
+    </div>
+    <div class="g-legend" style="padding-top:18px">
+      <span><i class="green"></i>מתנהל כשורה — ניקוד ≥ 85</span>
+      <span><i class="orange"></i>דורש תשומת לב — 70 עד 85</span>
+      <span><i class="red"></i>יותר מדי תקלות — מתחת ל-70, ההילה פועמת</span>
+    </div>`;
+}
+
+/* ---------- the branch card a capped role gets INSTEAD of the machines ---------- */
+function renderBranchCard() {
+  const b = theBranch();
+  const s = branchScore(b.sys);
+  const crit = critCount(b.sys);
+  crumb.innerHTML = `<button type="button" data-go="region">מרכז</button><i>›</i><b>${b.name}</b>
+    <i>›</i><span class="lock">המכונות אינן נגישות בתפקיד הזה</span>`;
+  urlEl.textContent = `/?scope=branch:${b.id}  ·  role=${role.id}`;
+
+  const sysRow = (key) => {
+    const sc = systemScore(b.sys[key]);
+    const bn = band(sc);
+    const c = b.sys[key] || {};
+    const bits = [];
+    if (c.c) bits.push(`${c.c} קריטי`);
+    if (c.w) bits.push(`${c.w} אזהרה`);
+    if (c.t) bits.push(`${c.t} מגמה`);
+    return `<div>
+      <dt>${SYSTEM_LABEL[key]} <b>${sc}</b></dt>
+      <div class="bar"><i style="width:${sc}%;background:var(--${bn === "green" ? "green" : bn === "orange" ? "orange" : "red"})"></i></div>
+      <small>${bits.length ? bits.join(" · ") : "אין ממצא פתוח"} · משקל ${Math.round(SYSTEM_WEIGHTS[key] * 100)}%</small>
+    </div>`;
+  };
+
+  view.innerHTML = `
+    <div class="bcard">
+      <div class="head">
+        <div>
+          <div class="v-chips">
+            <span class="chip ${s.band}">${s.band === "green" ? "מתנהל כשורה" : s.band === "orange" ? "דורש תשומת לב" : "יותר מדי תקלות"}</span>
+            <span class="chip">${SIZE_LABEL[b.size]}</span>
+            ${crit ? `<span class="chip red">${crit === 1 ? "ממצא קריטי פתוח" : `${crit} ממצאים קריטיים פתוחים`}</span>` : ""}
+          </div>
+          <h2>${b.name}</h2>
+          <p class="sent">${s.band === "green" && crit
+            ? `הניקוד ${s.score.toFixed(1)} מציב את הסניף בירוק, <b>אבל יש בו ${crit === 1 ? "ממצא קריטי פתוח" : `${crit} ממצאים קריטיים פתוחים`}</b>.`
+            : s.band === "green"
+              ? `הסניף מתנהל כשורה. אין ממצא פתוח באף אחת מארבע המערכות.`
+              : `הסניף לא מתנהל כשורה. ${openFindingsPhrase(crit, findingTotal(b.sys) - crit, true)}.`}</p>
+          <div class="v-meta">
+            <span>ניקוד <b>${s.score.toFixed(1)}</b> מתוך 100</span>
+            <span>לפי <b>scoring/health.py</b> — מחושב בדף, לא נכתב ביד</span>
+          </div>
+        </div>
+        <div class="ring">
+          <canvas id="ring" width="208" height="208" aria-label="ניקוד בריאות: ${s.score} מתוך 100"></canvas>
+          <small>${s.score.toFixed(1)} / 100</small>
+        </div>
+      </div>
+
+      <dl class="sysbars">${["hvac","electrical","ups","environment"].map(sysRow).join("")}</dl>
+
+      <div class="wall">
+        <h4>עד כאן. ${role.id === "exec" ? "מנהל צופה" : "מנהל אזורי"} לא יורד למכונה.</h4>
+        <p>הרשימה של אחת עשרה המכונות, שמותיהן ומצבן — לא מוצגת. מה שהתפקיד הזה צריך
+        להכריע הוא <b>האם הסניף מתנהל כשורה</b>, ולזה מספיקים הניקוד וארבע המערכות.</p>
+        ${role.id === "regional" ? `<p><b>הפעולה היחידה:</b> להעביר את זה למנהל התפעול של הסניף.
+        <span class="tag">מנגנון חדש</span> אין היום פעולת «פנה למנהל התפעול» במערכת, כי אין תפקיד כזה (G4).
+        וצריך להכריע מי פותח את קריאת השירות: <code>notify/engine.py</code> מנתב היום התראת מכונה
+        <b>למנהל האזורי</b> — למי שבמסך הזה אין לו מכונה לפתוח עליה קריאה.</p>` : ""}
+        <p><b>וההגבלה הזו חייבת להיאכף בשרת.</b> <code>parse_scope</code> מקבל היום
+        <code>equipment:&lt;id&gt;</code> מכל תפקיד; רק האזור נאכף. חסימה בממשק בלבד נפרצת
+        בהקלדת כתובת (G5).</p>
+      </div>
+
+      ${role.id === "regional" ? `<div class="actions" style="border:1px solid var(--line);border-radius:3px;margin-top:16px">
+        <button class="btn primary" type="button">פנה למנהל התפעול <span class="tag">חדש</span></button>
+        <button class="btn" type="button" disabled>פתח קריאת שירות</button>
+        <span class="ro">קריאת שירות היא פעולה על מכונה — ואין כאן מכונה</span>
+      </div>` : ""}
+    </div>`;
+
+  drawRing(Math.round(s.score), s.band);
+}
+
+/* ---------- VIEW 1: the machine grid ---------- */
+function renderGrid() {
+  const b = theBranch();
+  const isTech = role.id === "tech";
+  const visible = MACHINES.filter(canSeeMachine);
+  const canGoUp = role.id !== "branchops" && role.id !== "tech";
+
+  crumb.innerHTML = (canGoUp ? `<button type="button" data-go="region">מרכז</button><i>›</i>` : "")
+    + `<b>${b.name}</b>` + (isTech ? `<i>›</i><span class="lock">העבודות שלי</span>` : "");
+  urlEl.textContent = isTech
+    ? `/?scope=mywork  ·  role=tech  ·  user=${ME_TECH}`
+    : `/?scope=branch:${b.id}  ·  role=${role.id}`;
+
+  const red = visible.filter(m => m.state === "red").length;
+  const org = visible.filter(m => m.state === "orange").length;
+  const parts = [];
+  if (red) parts.push(red === 1 ? "מכונה אחת תקולה" : `${red} מכונות תקולות`);
+  if (org) parts.push(org === 1 ? "אחת בדרך לתקלה" : `${org} בדרך לתקלה`);
+
+  let head;
+  if (isTech) {
+    head = visible.length
+      ? `<h2>העבודות שלי — ${techName(ME_TECH)}</h2>
+         <p><b>${visible.length} ${visible.length === 1 ? "מכונה הוקצתה" : "מכונות הוקצו"} לך</b> מתוך ${MACHINES.length} בסניף ${b.name.replace("סניף ", "")}.
+         השאר אינן גלויות בתפקיד הזה — לא מוסתרות בממשק, פשוט לא קיימות בשבילך.</p>`
+      : `<h2>העבודות שלי — ${techName(ME_TECH)}</h2>
+         <p>לא נפתחה לך גישה לאף מכונה. <b>המסך ריק, וזה נכון</b> — מנהל התפעול של הסניף
+         פותח גישה פר מכונה. אפשר להחזיר גישה מהמסך של מנהל התפעול למעלה.</p>`;
+  } else {
+    head = `<h2>${b.name}</h2>
+      <p>${parts.length === 0 ? `כל ${visible.length} המכונות תקינות.` : `<b>${parts.join(", ")}</b> מתוך ${visible.length} מכונות.`}
+      ${role.can.grant ? " הריבועים עם תג סגול נפתחו לטכנאי." : ""}</p>`;
+  }
+
+  view.innerHTML = `
+    <div class="g-head">${head}</div>
+    ${b.live ? "" : `<div class="flagrow" style="margin:14px 20px 0">המוקאפ נושא את הציוד של
+      <b>סניף רחובות ב׳</b> בלבד — הרכב סניף בינוני אמיתי מ-<code>topology.py</code>. המכונות
+      למטה הן שלו, לא של ${b.name}. הניקוד של ${b.name} במסך האזורי הוא הנתון האמיתי שלו.</div>`}
+    ${visible.length ? `<div class="grid">
+      ${visible.map(m => {
+        const g = grantedTo(m.id);
+        return `<button class="tile ${m.state}" type="button" data-open="${m.id}"
+          aria-label="${m.label} — ${STATE_LABEL[m.state]}${g.length ? `, גישה ל${g.map(techName).join(", ")}` : ""}">
+          <span class="sys">${SYSTEM_LABEL[m.system].split(" ")[0]}</span>
+          ${findingCount(m) ? `<span class="cnt">${findingCount(m)}</span>` : ""}
+          <span class="nm">${m.label}</span>
+          <span class="st">${STATE_LABEL[m.state]}</span>
+          ${g.length && !isTech ? `<span class="grant">${g.map(techName).join(", ")}</span>` : ""}
+        </button>`; }).join("")}
+    </div>` : ""}
+    <div class="g-legend">
+      <span><i class="green"></i>תקין — אין ממצא פתוח</span>
+      <span><i class="orange"></i>בדרך לתקלה — ממצא מגמה או אזהרה</span>
+      <span><i class="red"></i>תקול — ממצא קריטי, ההילה פועמת</span>
+    </div>
+    ${role.can.grant ? grantsPanel() : ""}`;
+}
+
+function grantsPanel() {
+  return `<div class="grants">
+    <h3>גישת טכנאים <span class="tag">מנגנון חדש</span></h3>
+    <p>מנהל התפעול פותח גישה <b>פר מכונה</b>. לטכנאי אין ראות לסניף — יש לו ראות למכונות
+    שנפתחו לו, וזהו. לחיצה כאן משנה מיד את מה שהטכנאי רואה למעלה: תחליף תפקיד ל«טכנאי / קבלן» ותראה.</p>
+    <div class="gtbl"><table>
+      <thead><tr><th>מכונה</th><th>מצב</th><th>גישה פתוחה ל־</th><th>הסיבה והתפוגה</th></tr></thead>
+      <tbody>${MACHINES.map(m => {
+        const g = grantedTo(m.id);
+        const meta = GRANT_META[m.id];
+        return `<tr>
+          <td><b>${m.label}</b><br><span style="font-size:12px;color:var(--ink-3)">${SYSTEM_LABEL[m.system]}</span></td>
+          <td><span class="chip ${m.state}">${STATE_LABEL[m.state]}</span></td>
+          <td><div class="tog">${TECHS.map(t =>
+            `<button type="button" data-grant="${m.id}:${t.id}" aria-pressed="${g.includes(t.id)}">${t.name}<span style="font-size:11px;color:var(--ink-3)"> · ${t.disc}</span></button>`).join("")}</div></td>
+          <td class="who">${g.length && meta
+            ? `${meta.reason}<br><span class="mono" style="font-size:11.5px;color:var(--ink-3)">עד ${meta.until} · ${meta.by}</span>`
+            : g.length ? `<span style="color:var(--gap)">סיבה ותפוגה — שדות חובה, כמו ב-MuteRule</span>`
+            : `<span style="color:var(--ink-3)">סגור</span>`}</td>
+        </tr>`; }).join("")}</tbody>
+    </table></div>
+    <p style="margin-top:12px">אין טבלה כזו בסכמה. ההצעה מעתיקה את הצורה של <code>MuteRule</code>,
+    שכבר נושאת equipment, <code>ends_at</code>, <code>reason</code> ו-<code>created_by</code> ומתועדת
+    ב-audit log — כלומר התקדים קיים, רק לא לראות. ראה G6.</p>
+  </div>`;
+}
+
+/* ---------- the blocked card ---------- */
+function renderBlocked(reason) {
+  crumb.innerHTML = `<button type="button" data-go="region">מרכז</button><i>›</i>
+    <button type="button" data-go="branch">${theBranch().name}</button><i>›</i><span class="lock">חסום</span>`;
+  view.innerHTML = `<div class="bcard"><div class="wall" style="margin-top:0">
+    <h4>המסך הזה לא נגיש לתפקיד «${role.name}»</h4>
+    <p>${reason}</p>
+    <p>בשרת זה צריך להיות 404 זהה לזה של מכונה לא קיימת — לא 403 — כדי שלא ידלוף
+    ממנו שהמכונה קיימת ושהמשתמש פשוט לא מורשה. זו ההתנהגות שכבר נאכפת ב-<code>resolve_branch_ids</code>
+    לאזור, ושצריכה לחול גם על התפקיד (G5) ועל ההרשאה פר מכונה (G6).</p>
+  </div></div>`;
+}
+
+function paramRows(m) {
+  const rows = P[m.kind] || [];
+  return rows.map(([key, unit, nom, warn, crit], i) => {
+    const now = m.now[key];
+    const flag = (m.over || {})[key];
+    const cls = flag === "crit" ? "crit" : flag === "warn" ? "over" : "";
+    const dec = 2;
+    return `<tr class="${cls}">
+      <td class="p">${key}</td>
+      <td class="num now"><b>${now.toFixed(dec)}</b> <span style="color:var(--ink-3);font-size:12px">${unit}</span></td>
+      <td class="num">${nom.toFixed(dec)}</td>
+      <td class="num">${warn === null ? "<span style='color:var(--ink-3)'>—</span>" : warn.toFixed(2) + (((m.ovr || {})[key]) ? '<span class="ovr">override</span>' : "")}</td>
+      <td class="num">${crit === null ? "<span style='color:var(--ink-3)'>—</span>" : crit.toFixed(2)}</td>
+      <td><canvas class="spark" data-sp="${m.id}-${i}" data-flag="${flag || ""}" data-kind="${key}" width="176" height="52" aria-label="מגמת ${key} ב-14 יום"></canvas></td>
+    </tr>`;
+  }).join("");
+}
+
+/* ---------- VIEW 2: the machine ---------- */
+function renderMachine(m) {
+  const b = theBranch();
+  const isTech = role.id === "tech";
+  const g = grantedTo(m.id);
+  const meta = GRANT_META[m.id];
+  const canGoUp = role.id !== "branchops" && role.id !== "tech";
+
+  crumb.innerHTML = (canGoUp ? `<button type="button" data-go="region">מרכז</button><i>›</i>` : "")
+    + `<button type="button" data-go="branch">${isTech ? "העבודות שלי" : b.name}</button><i>›</i><b>${m.label}</b>`;
+  urlEl.textContent = `/?scope=equipment:${m.id}  ·  role=${role.id}${isTech ? `  ·  user=${ME_TECH}` : ""}`;
+
+  const notes = noteStore[m.id] || (noteStore[m.id] = (m.notes || []).slice());
+  const cov = COV[m.kind] || [];
+
+  const feed = (m.items && m.items.length)
+    ? `<div class="feed">${m.items.map(it => `
+        <article class="item ${it.sev}">
+          <div class="item-h">
+            <div class="item-top">${it.chips.map((c, i) => `<span class="chip${i === 0 ? " " + it.sev : ""}">${c}</span>`).join("")}</div>
+            <h4>${it.title}</h4>
+            <p class="narr">${it.narr}</p>
+            <p class="rec"><b>המלצה:</b> ${it.rec}</p>
+          </div>
+          ${it.evid ? `<dl class="evid">${it.evid.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join("")}</dl>` : ""}
+          <div class="actions" data-actions="${it.act}"></div>
+        </article>`).join("")}</div>`
+    : `<p class="calm"><b>אין ממצא פתוח.</b> כל הפרמטרים בטווח, ואין מגמה מובהקת. המסך הזה קיים כדי
+       להראות מה נמדד ומה נעשה בעבר — לא כדי לדווח שהכל בסדר. זה גם המצב של רוב המכונות בכל רגע נתון.</p>`;
+
+  view.innerHTML = `
+    <div class="verdict">
+      <div>
+        <div class="v-chips">
+          <span class="chip">${SYSTEM_LABEL[m.system]}</span>
+          <span class="chip mono" style="font-size:11px">${m.kind}</span>
+          <span class="chip ${m.state}">${STATE_LABEL[m.state]}</span>
+          ${g.length ? `<span class="chip gap">גישה: ${g.map(techName).join(", ")}</span>` : ""}
+          ${m.warp ? `<span class="chip warp">×${m.warp} warp</span>` : ""}
+        </div>
+        <h2 class="v-title">${m.label}</h2>
+        <p class="v-sentence">${m.sentence || "כל הפרמטרים בטווח. אין ממצא פתוח ואין מגמה מובהקת."}</p>
+        <div class="v-meta">${(m.meta || ["קריאה אחרונה <b>לפני דקה</b>", "שער <b>מקוון</b>", `${(P[m.kind] || []).length} נקודות ניטור`]).map(x => `<span>${x}</span>`).join("")}</div>
+      </div>
+      <div class="ring">
+        <canvas id="ring" width="208" height="208" aria-label="ניקוד בריאות: ${m.score} מתוך 100"></canvas>
+        <small>${m.score} / 100</small>
+      </div>
+    </div>
+
+    ${isTech && meta ? `<section class="sec"><div class="sec-body" style="padding-top:16px">
+      <div class="wall" style="margin:0">
+        <h4>למה אתה רואה את המכונה הזו</h4>
+        <p>${meta.by} פתח לך גישה: <b>${meta.reason}</b>. הגישה פוקעת ב-${meta.until}.
+        <span class="tag">מנגנון חדש</span></p>
+        <p>היום הראות שלך היא <code>mywork</code> — <b>כל</b> הסניף שיש בו פקודת עבודה פתוחה
+        על שמך, לא המכונה. ראה G6.</p>
+      </div></div></section>` : ""}
+
+    <section class="sec">
+      <div class="sec-h"><h3>לוחית זיהוי</h3><p>מי המכונה הזאת. שלושה שדות שמסך תחזוקה צריך פשוט לא קיימים בטבלה</p></div>
+      <div class="sec-body">
+        <dl class="plate">
+          <div><dt>system</dt><dd>${SYSTEM_LABEL[m.system]}</dd></div>
+          <div><dt>kind</dt><dd class="mono">${m.kind}</dd></div>
+          <div><dt>סניף</dt><dd>${b.name.replace("סניף ", "")} <span class="mono" style="font-size:12px;color:var(--ink-3)">${b.size}</span></dd></div>
+          <div><dt>נקודות ניטור</dt><dd>${(P[m.kind] || []).length}</dd></div>
+          <div><dt>יצרן ודגם</dt><dd class="miss">אין בסכמה<span class="tag">חסר</span></dd></div>
+          <div><dt>שנת התקנה</dt><dd class="miss">אין בסכמה<span class="tag">חסר</span></dd></div>
+        </dl>
+      </div>
+    </section>
+
+    <section class="sec">
+      <div class="sec-h"><h3>מה דורש טיפול</h3><p>אותו פיד פעולה של תמונת המצב, מסונן למכונה הזו</p></div>
+      <div class="sec-body">${feed}</div>
+    </section>
+
+    <section class="sec">
+      <div class="sec-h"><h3>נקודות הניטור</h3><p>מה נמדד על המכונה, מול הנומינלי ומול הספים</p></div>
+      <div class="sec-body"><div class="tbl-wrap"><table>
+        <thead><tr><th>parameter</th><th>עכשיו</th><th>נומינלי</th><th>אזהרה</th><th>קריטי</th><th>14 יום</th></tr></thead>
+        <tbody>${paramRows(m)}</tbody>
+      </table></div></div>
+    </section>
+
+    <section class="sec">
+      <div class="sec-h"><h3>היסטוריית המכונה</h3><p>התראות, עבודות, שינויי ספים והשתקות</p></div>
+      <div class="sec-body">
+        ${(m.tl && m.tl.length) ? `<div class="tl">${m.tl.map(([t, k, body, sub]) =>
+          `<div class="ev"><span class="ev-t">${t}</span>
+           <span class="ev-k ${k === "gap" ? "th" : k}">${{al:"התראה", wo:"עבודה", th:"סף", mu:"השתקה", gap:"עבודה"}[k]}</span>
+           <span class="ev-b"${k === "gap" ? ' style="color:var(--gap)"' : ""}>${body}${k === "gap" ? '<span class="tag">חסר</span>' : ""}<small>${sub}</small></span></div>`).join("")}</div>`
+          : `<p class="calm">אין אירועים מתועדים על המכונה הזו. <b>זה לא בהכרח נכון</b> — עבודה מונעת
+             שלא נולדה מהתראה לא מגיעה לכאן בכלל, כי ל-<code>work_orders</code> אין
+             <code>equipment_id</code>. ראה G2 למטה.</p>`}
+      </div>
+    </section>
+
+    <section class="sec">
+      <div class="sec-h"><h3>הערות על המכונה</h3><p>אין שדה כזה בסכמה. זו הצעה</p></div>
+      <div class="sec-body"><div class="notes">
+        <h4>הצעה: <span class="mono" style="font-size:13.5px">equipment_notes</span> <span class="tag">חסר בסכמה</span></h4>
+        <p>כל הטקסט החופשי במערכת צמוד לאובייקט אחר — <code>execution_notes</code> על פקודת עבודה,
+        <code>reason</code> על השתקה. אין מקום לידע שמונע התרעת שווא חוזרת, וזה בדיוק הידע
+        שמנהל התפעול צריך להעביר לטכנאי שהוא פתח לו גישה.</p>
+        <div class="note-list" id="notes"></div>
+        <div class="note-add">
+          <input id="noteInput" type="text" aria-label="הערה חדשה">
+          <button class="btn primary" id="noteAdd" type="button">הוסף</button>
+        </div>
+      </div></div>
+    </section>
+
+    <section class="sec">
+      <div class="sec-h"><h3>כיסוי וּודאות</h3><p>מה המערכת רואה על המכונה הזו ומה לא</p></div>
+      <div class="sec-body"><div class="cov">
+        ${cov.map(([lvl, h, p]) => `<div class="${lvl}"><h5><i class="mark"></i>${h}</h5><p>${p}</p></div>`).join("")}
+      </div></div>
+    </section>`;
+
+  paintActions();
+  paintNotes(m);
+  drawRing(m.score, m.state);
+  drawSparks(m);
+}
+
+/* ---- actions gated by role ---- */
+function paintActions() {
+  const c = role.can;
+  const groups = {
+    alert: [
+      { label:"פתח קריאת שירות", primary:true, on:c.service },
+      { label:"השתק התראות", on:c.mute },
+      { label:"ערוך סף", on:c.threshold },
+      { label:"הצג נתונים ↗", quiet:true, on:true }],
+    alert2: [
+      { label:"צרף לקריאה קיימת", primary:true, on:c.service },
+      { label:"עדכן סטטוס עבודה", on:c.wo },
+      { label:"הצג נתונים ↗", quiet:true, on:true }]
+  };
+  document.querySelectorAll("[data-actions]").forEach(host => {
+    const list = groups[host.dataset.actions] || [];
+    host.innerHTML = list.map(a =>
+      `<button class="btn${a.primary ? " primary" : ""}${a.quiet ? " quiet" : ""}"${a.on ? "" : " disabled"} type="button">${a.label}</button>`).join("");
+    const blocked = list.filter(a => !a.on).length;
+    if (blocked) {
+      const n = document.createElement("span");
+      n.className = "ro";
+      n.textContent = role.id === "exec" ? "צפייה בלבד — אין פעולות בתפקיד הזה" : `${blocked} פעולות חסומות לתפקיד הזה`;
+      host.appendChild(n);
+    }
+  });
+}
+
+function paintNotes(m) {
+  const host = document.getElementById("notes");
+  if (!host) return;
+  const notes = noteStore[m.id] || [];
+  host.innerHTML = notes.length
+    ? notes.map(n => `<div class="note"><div class="note-m">${n.who} · ${n.when}</div><div class="note-b">${n.body}</div></div>`).join("")
+    : `<div class="note"><div class="note-b" style="color:var(--ink-3)">אין הערות על המכונה הזו.</div></div>`;
+  const can = role.can.notes;
+  const inp = document.getElementById("noteInput");
+  const add = document.getElementById("noteAdd");
+  inp.disabled = !can; add.disabled = !can;
+  inp.placeholder = can ? "להוסיף הערה על המכונה…" : "התפקיד הזה לא יכול להוסיף הערות";
+  add.onclick = () => {
+    const v = inp.value.trim();
+    if (!v) return;
+    noteStore[m.id] = (noteStore[m.id] || []).concat([{ who: role.name, when: "עכשיו", body: v }]);
+    inp.value = "";
+    paintNotes(m);
+  };
+  inp.onkeydown = e => { if (e.key === "Enter") add.click(); };
+}
+
+/* ---- canvas ---- */
+function tok(name, fb) {
+  const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  return v || fb;
+}
+function drawRing(score, state) {
+  const cv = document.getElementById("ring");
+  if (!cv || !cv.getContext) return;
+  const ctx = cv.getContext("2d"), W = cv.width, r = W / 2, R = r - 16;
+  ctx.clearRect(0, 0, W, W);
+  ctx.lineWidth = 17; ctx.lineCap = "butt";
+  ctx.strokeStyle = tok("--line", "#D4DBE1");
+  ctx.beginPath(); ctx.arc(r, r, R, 0, Math.PI * 2); ctx.stroke();
+  ctx.strokeStyle = tok("--" + (state === "red" ? "red" : state === "orange" ? "orange" : "green"), "#059669");
+  const start = -Math.PI / 2;
+  ctx.beginPath(); ctx.arc(r, r, R, start, start + Math.PI * 2 * (score / 100)); ctx.stroke();
+  ctx.fillStyle = tok("--ink", "#141A20");
+  ctx.textAlign = "center";
+  ctx.font = '600 58px "IBM Plex Sans Hebrew", sans-serif';
+  ctx.fillText(String(score), r, r + 20);
+}
+function drawSparks(m) {
+  document.querySelectorAll("canvas[data-sp]").forEach((cv, idx) => {
+    if (!cv.getContext) return;
+    const ctx = cv.getContext("2d"), W = cv.width, H = cv.height, N = 90, pad = 5;
+    const flag = cv.dataset.flag;
+    const key = cv.dataset.kind;
+    const shape = flag ? "ramp" : (key === "hvac_runtime" ? "duty" : "flat");
+    const vals = [];
+    for (let k = 0; k < N; k++) {
+      const t = k / (N - 1);
+      let v;
+      if (shape === "ramp") v = 0.16 + Math.pow(t, 1.7) * 0.78;
+      else if (shape === "duty") v = 0.3 + (Math.floor(t * 11) % 2 ? 0.34 : 0);
+      else v = 0.44 + Math.sin(t * 9 + idx) * 0.07;
+      v += ((Math.sin(k * 12.9898 + idx) * 43758.5453) % 1) * 0.05;
+      vals.push(Math.max(0.02, Math.min(0.98, v)));
+    }
+    const x = k => pad + (k / (N - 1)) * (W - pad * 2);
+    const y = v => H - pad - v * (H - pad * 2);
+    const col = flag === "crit" ? tok("--red", "#DC2626") : flag === "warn" ? tok("--orange", "#EA580C") : tok("--ink-3", "#79868F");
+    if (flag) {
+      ctx.strokeStyle = col; ctx.setLineDash([3, 3]); ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(0, y(0.62)); ctx.lineTo(W, y(0.62)); ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    ctx.beginPath();
+    vals.forEach((v, k) => k ? ctx.lineTo(x(k), y(v)) : ctx.moveTo(x(k), y(v)));
+    ctx.strokeStyle = col; ctx.lineWidth = 1.7; ctx.lineJoin = "round"; ctx.stroke();
+    ctx.beginPath(); ctx.arc(x(N - 1), y(vals[N - 1]), 2.6, 0, Math.PI * 2);
+    ctx.fillStyle = col; ctx.fill();
+  });
+}
+
+/* ---- routing ---- */
+function render() {
+  if (level === "region") return renderRegion();
+  if (level === "branch") {
+    return allowed("equipment") ? renderGrid() : renderBranchCard();
+  }
+  // equipment
+  if (!allowed("equipment")) return renderBranchCard();
+  const m = MACHINES.find(x => x.id === openId);
+  if (!m) { level = "branch"; return render(); }
+  if (!canSeeMachine(m)) {
+    return renderBlocked(`לא נפתחה לך גישה ל<b>${m.label}</b>. טכנאי רואה מכונה רק אחרי
+      שמנהל התפעול של הסניף פתח לו אותה — פר מכונה, עם סיבה ותפוגה.`);
+  }
+  renderMachine(m);
+}
+
+document.addEventListener("click", e => {
+  const gr = e.target.closest("[data-grant]");
+  if (gr) {
+    const [eq, tech] = gr.dataset.grant.split(":");
+    const id = Number(eq);
+    const cur = GRANTS[id] || [];
+    GRANTS[id] = cur.includes(tech) ? cur.filter(t => t !== tech) : cur.concat([tech]);
+    render();
+    return;
+  }
+  const tg = e.target.closest("[data-toggle]");
+  if (tg) { showGreen = !showGreen; render(); return; }
+
+  const br = e.target.closest("[data-branch]");
+  if (br) {
+    branchId = Number(br.dataset.branch);
+    level = "branch";
+    render(); window.scrollTo({ top: 0, behavior: "smooth" });
+    return;
+  }
+  const t = e.target.closest("[data-open]");
+  if (t) {
+    openId = Number(t.dataset.open); level = "equipment";
+    render(); window.scrollTo({ top: 0, behavior: "smooth" });
+    return;
+  }
+  const g = e.target.closest("[data-go]");
+  if (g) {
+    level = g.dataset.go === "region" ? "region" : "branch";
+    openId = null;
+    render();
+  }
+});
+
+render();
+</script>
+</body>
+</html>
