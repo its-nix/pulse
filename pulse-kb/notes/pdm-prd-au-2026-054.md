@@ -18,4 +18,4 @@ Canonical English terms for its Hebrew vocabulary live in the repo-root
 Score weights and deduction rules are specified in PRD §9.1 and implemented
 per [[deterministic-prediction-engine]]'s companion scoring module.
 
-Related: [[deterministic-prediction-engine]], [[kb-contribution-workflow]]
+Related: [[deterministic-prediction-engine]], [[kb-contribution-workflow]], [[competitor-and-tech-stack-research-executive-summary]]
