@@ -45,6 +45,7 @@ from app.models.signup import (
     hash_code,
 )
 from app.models.user import Role
+from tests.helpers import fake_request
 
 ENABLED = "/api/auth/signup/enabled"
 REQUEST = "/api/auth/signup/request"
@@ -335,7 +336,7 @@ async def test_request_send_is_backgrounded_not_awaited_inline(db, monkeypatch):
 
     background = BackgroundTasks()
     resp = await signup_module.signup_request(
-        signup_module.SignupRequestIn(email="bg@example.com"), db, background
+        fake_request(), signup_module.SignupRequestIn(email="bg@example.com"), db, background
     )
     # Response is ready and the code row already committed — but the SMTP
     # send has NOT happened inline; it is only queued.
@@ -376,7 +377,10 @@ async def test_request_concurrent_same_email_issues_exactly_one_code(db, db_url,
         async with maker() as session:
             background = BackgroundTasks()
             await signup_module.signup_request(
-                signup_module.SignupRequestIn(email="race@example.com"), session, background
+                fake_request(),
+                signup_module.SignupRequestIn(email="race@example.com"),
+                session,
+                background,
             )
             return background
 

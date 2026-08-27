@@ -30,3 +30,14 @@ system. Terms map 1:1 to the Hebrew terms used in the PRD (AU-2026-054) where no
   escalation) for real; only the last-mile transport is stubbed. In-app and Web Push
   deliveries are real; an Outbox entry shows exactly what an SMS/email *would* have
   contained and to whom. Replaced per-transport by real providers in Phase B.
+
+- **NILM Fault Detection** — the ML-based detection strategy (ADR 0003) of
+  inferring individual equipment fault state from the panel-level aggregate current
+  signal (זרם רגעי — לוח ראשי) via load disaggregation (NILM) fused with motor
+  current signature analysis (MCSA) for rotating machinery, rather than requiring a
+  new dedicated sensor per equipment/fault type. Not a client-visible product
+  capability in v0.1 — it is the target for the synthetic-data → pretraining →
+  evaluation track, feeding the same structured-finding interface as the
+  deterministic engine (ADR 0002) once validated, starting with the compressor
+  (validated against its existing dedicated vibration sensor before being trusted
+  for equipment that never gets one).

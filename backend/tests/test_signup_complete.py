@@ -43,6 +43,7 @@ from app.models.signup import (
 )
 from app.models.user import Role, User
 from app.services import auth as auth_svc
+from tests.helpers import fake_request
 
 REQUEST = "/api/auth/signup/request"
 VERIFY = "/api/auth/signup/verify"
@@ -528,6 +529,7 @@ async def test_complete_concurrent_same_email_exactly_one_account(db, db_url, mo
             resp = Response()
             try:
                 out = await signup_module.signup_complete(
+                    fake_request(),
                     signup_module.SignupCompleteIn(
                         signup_token=tok, password=GOOD_PASSWORD, totp_code=code
                     ),

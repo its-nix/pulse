@@ -50,7 +50,7 @@ flow (local password+TOTP login is unaffected). To enable it:
 2. Under **Authorized redirect URIs** add the exact tailnet HTTPS callback —
    it must match `GOOGLE_OAUTH_REDIRECT_URI` character-for-character:
    `https://<your-tailnet-host>/api/auth/google/callback` (for this VPS:
-   `https://vps.tailee691f.ts.net/api/auth/google/callback`). Google requires
+   `https://nix.tailee691f.ts.net/api/auth/google/callback`). Google requires
    HTTPS; the tailnet origin is served over HTTPS by Caddy/`tailscale serve`,
    so this works even though the app is not public.
 3. Configure the **OAuth consent screen** (External or Internal as
@@ -60,7 +60,7 @@ flow (local password+TOTP login is unaffected). To enable it:
    ```
    GOOGLE_OAUTH_CLIENT_ID=<client-id>.apps.googleusercontent.com
    GOOGLE_OAUTH_CLIENT_SECRET=<client-secret>
-   GOOGLE_OAUTH_REDIRECT_URI=https://vps.tailee691f.ts.net/api/auth/google/callback
+   GOOGLE_OAUTH_REDIRECT_URI=https://nix.tailee691f.ts.net/api/auth/google/callback
    ```
 5. Recreate the backend so it picks up the new env:
    `docker compose up -d --force-recreate --no-deps backend`.
@@ -107,6 +107,36 @@ one that signs in with Google resolve to a **single** account (no duplicates).
 migration (`alembic upgrade head` — adds the signup tables); the SMTP env is
 what turns the flow on.
 
+## Ops dashboard (Grafana)
+
+An **internal, team-only** dashboard for ingestion/job health — reads
+TimescaleDB directly via Grafana's built-in Postgres data source (pre-wired
+by `deploy/grafana/provisioning/`, `timescaledb` toggle on). It does **not**
+touch or replace the client-facing React PWA. Reverse-proxied under
+`/grafana/` by Caddy (`handle_path`, which strips the prefix before
+proxying — Grafana itself runs as if mounted at root, so
+`GF_SERVER_SERVE_FROM_SUB_PATH` stays unset).
+
+1. Set `GRAFANA_ADMIN_PASSWORD` in `.env` (required, no default). On the VPS
+   also set `GRAFANA_ROOT_URL` to the real tailnet URL (see `.env.example`)
+   so login redirects and generated links resolve correctly.
+2. `docker compose up -d grafana` (or just `docker compose up -d`, it's in
+   the default set now) — no migration, no app changes.
+3. Sign in at `https://<host>/grafana/` with `admin` / `GRAFANA_ADMIN_PASSWORD`.
+   The TimescaleDB data source is already there; build panels interactively
+   against the live schema — no starter dashboards are shipped, since
+   hand-authoring them blind (without the real table shapes in front of you)
+   would just be guessing.
+
+**Exposure note:** this VPS is reachable from the open internet via
+`tailscale funnel` (see "VPS notes" below), so `/grafana/` is technically
+internet-reachable too, gated only by Grafana's own login — the same
+posture the product app itself already has. No anonymous access is enabled.
+
+Full rationale (constrained vs. unconstrained pick, migration cost, why not a
+custom dashboard): the `grafana-vs-custom-ops-dashboard` kb note on the
+`kb-bootstrap` branch (not yet merged to `main` as of this PR).
+
 ## Reset demo state
 Later plans add a snapshot-based reset; for now: `docker compose down -v && ` first-boot steps again.
 
@@ -120,6 +150,30 @@ one lingering item is possible; a re-check a tick later (or simply
 re-running the reset) clears it.
 
 ## VPS notes
-- Tailscale must be up first; UFW allows 80/443 **only on tailscale0** and drops all else (hardening: Plan 9).
+- **Firewall (as of 2026-08-19): UFW is inactive.** SSH (22) and the host's
+  unrelated public nginx (80) are reachable from the open internet — the
+  "UFW allows 80/443 only on tailscale0" hardening this section used to
+  describe (Plan 9) was never actually applied on the live box, only
+  documented as a plan. Treat that as an open follow-up, not done state.
 - Nightly backups: Plan 9.
-- Production access is `https://<host>` (self-signed via Caddy's internal CA until Plan 9 provisions a proper cert — browsers will warn once). `ENV=prod` sets the session cookie `Secure`, so plain-http logins only work on `http://localhost` for dev.
+- Production access is `https://nix.tailee691f.ts.net`, served via
+  `tailscale serve` (Caddy stays bound to `127.0.0.1:8080` — never
+  `0.0.0.0`; see the `docker-compose.yml` comment). It carries a real
+  Let's Encrypt-backed cert for the `*.ts.net` name, not self-signed.
+  **Public internet access is additionally enabled via `tailscale funnel`**
+  (same URL, same cert) — `tailscale funnel status` on the VPS shows
+  current state; `tailscale funnel reset` / `--https=443 off` disables it.
+  `ENV=prod` sets the session cookie `Secure`, so plain-http logins only
+  work on `http://localhost` for dev.
+
+## CI/CD
+Pushes to `main` that pass the `backend`/`frontend`/`audit`/`docker` CI jobs
+trigger the `deploy` job in `.github/workflows/ci.yml`: it ships a
+`git archive` snapshot of the pushed commit to the VPS (code-only — `.env`,
+the compose override, and `pgdata` are untouched, same as the manual command
+this mirrors), rebuilds the frontend and the `backend`/`caddy` images, runs
+`alembic upgrade head`, then curls `/healthz` to confirm the deploy landed.
+Requires repo secrets `VPS_SSH_KEY` (a dedicated deploy-only key, not any
+admin's personal key), `VPS_SSH_KNOWN_HOSTS`, and `VPS_HOST`. A DB
+re-provision (new fleet/backfill) is never automated — that still follows
+the "First boot" runbook above by hand.

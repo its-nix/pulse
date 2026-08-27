@@ -1,5 +1,6 @@
 """Shared test fixtures: containerized TimescaleDB + migrated schema + API client."""
 
+import os
 from collections.abc import AsyncIterator, Generator
 
 import httpx
@@ -8,6 +9,14 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from testcontainers.postgres import PostgresContainer
 
+# Set at conftest IMPORT time, not inside a fixture: pytest imports every test
+# module during collection (module-level `import app.api.<x>` in test files),
+# before any fixture runs — anything that reads ENV at import time (e.g.
+# `app.core.ratelimit`'s test-mode gate) needs it set before that collection
+# import chain first pulls in `app.*`. conftest.py is always imported first
+# for its directory, so this line runs before any sibling test module does.
+os.environ["ENV"] = "test"
+
 
 @pytest.fixture(scope="session")
 def db_url() -> Generator[str, None, None]:
@@ -15,9 +24,7 @@ def db_url() -> Generator[str, None, None]:
         host, port = pg.get_container_host_ip(), pg.get_exposed_port(5432)
         url = f"postgresql+asyncpg://{pg.username}:{pg.password}@{host}:{port}/{pg.dbname}"
 
-        import os
         os.environ["DATABASE_URL"] = url
-        os.environ["ENV"] = "test"
 
         from alembic import command
         from alembic.config import Config

@@ -84,7 +84,7 @@ import secrets
 from datetime import UTC, datetime, timedelta
 from typing import Annotated
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
 from pydantic import BaseModel
 from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
@@ -93,6 +93,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import SESSION_COOKIE
 from app.api.oauth import _cookie_kwargs
 from app.core.db import SessionLocal, get_db
+from app.core.ratelimit import limiter
 from app.core.security import (
     hash_password,
     hash_token,
@@ -242,7 +243,9 @@ async def signup_enabled_endpoint() -> EnabledResponse:
 
 
 @router.post("/auth/signup/request", response_model=SignupRequestOut)
+@limiter.limit("10/minute")
 async def signup_request(
+    request: Request,
     body: SignupRequestIn,
     db: Annotated[AsyncSession, Depends(get_db)],
     background: BackgroundTasks,
@@ -323,7 +326,9 @@ async def signup_request(
 
 
 @router.post("/auth/signup/verify", response_model=SignupVerifyOut)
+@limiter.limit("20/minute")
 async def signup_verify(
+    request: Request,
     body: SignupVerifyIn,
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> SignupVerifyOut:
@@ -425,7 +430,9 @@ async def signup_verify(
 
 
 @router.post("/auth/signup/complete", response_model=SignupCompleteOut)
+@limiter.limit("10/minute")
 async def signup_complete(
+    request: Request,
     body: SignupCompleteIn,
     response: Response,
     db: Annotated[AsyncSession, Depends(get_db)],

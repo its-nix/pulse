@@ -9,7 +9,10 @@ from zoneinfo import ZoneInfo
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
-from fastapi import FastAPI
+from fastapi import FastAPI, Request, Response
+from slowapi import _rate_limit_exceeded_handler
+from slowapi.errors import RateLimitExceeded
+from slowapi.middleware import SlowAPIMiddleware
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.alerts import router as alerts_router
@@ -32,6 +35,7 @@ from app.api.thresholds import router as thresholds_router
 from app.api.workplan import router as workplan_router
 from app.core.config import settings
 from app.core.db import SessionLocal
+from app.core.ratelimit import limiter
 from app.demo import service as demo_service
 from app.demo.autopopulate import autopopulate_demo
 from app.demo.variance import seed_fleet_variance
@@ -565,6 +569,20 @@ app = FastAPI(
     openapi_url="/api/openapi.json",
     lifespan=lifespan,
 )
+app.state.limiter = limiter
+
+
+async def _handle_rate_limit(request: Request, exc: Exception) -> Response:
+    # slowapi's own handler is typed against `RateLimitExceeded` specifically;
+    # this thin wrapper satisfies Starlette's generic `(Request, Exception)`
+    # exception-handler signature for mypy. Only ever registered for
+    # `RateLimitExceeded` below, so the cast is safe.
+    assert isinstance(exc, RateLimitExceeded)
+    return _rate_limit_exceeded_handler(request, exc)
+
+
+app.add_exception_handler(RateLimitExceeded, _handle_rate_limit)
+app.add_middleware(SlowAPIMiddleware)
 app.include_router(auth_router)
 app.include_router(oauth_router)
 app.include_router(allowlist_router)

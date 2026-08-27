@@ -10,6 +10,13 @@
 	handle /healthz {
 		reverse_proxy backend:8000
 	}
+	# Internal ops dashboard — handle_path strips the /grafana prefix before
+	# proxying, so Grafana runs as if mounted at root (GF_SERVER_SERVE_FROM_SUB_PATH
+	# stays false; see docker-compose.yml). Caddy's reverse_proxy has
+	# first-class websocket support (Grafana Live), no extra config needed.
+	handle_path /grafana/* {
+		reverse_proxy grafana:3000
+	}
 	handle {
 		root * /srv/www
 		try_files {path} /index.html
