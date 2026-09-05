@@ -35,4 +35,4 @@ trusting it standalone for equipment that will never get one. Don't skip this
 validation step when extending to a new equipment type that lacks a second
 signal to check against.
 
-Related: [[physics-composed-synthetic-aggregate-pattern]], [[deterministic-prediction-engine]]
+Related: [[physics-composed-synthetic-aggregate-pattern]], [[deterministic-prediction-engine]], [[compressor-bearing-benchmark-dataset-selection]], [[iso-velocity-rms-cannot-see-early-bearing-defects]], [[no-public-dataset-pairs-panel-aggregate-current-with-fault-labels]]
