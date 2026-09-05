@@ -4,8 +4,8 @@ domain: engineering
 tags: ["tech-stack", "build-vs-buy", "single-vps", "grafana", "observability", "adopt-now"]
 author: Lior-Nis
 created: 2026-08-21
-status: draft
-sources: ["https://grafana.com/docs/grafana/latest/setup-grafana/installation/", "https://community.grafana.com/t/hardware-requirements-for-a-grafana-server/2853", "https://grafana.com/docs/grafana/latest/datasources/postgres/", "https://grafana.com/docs/grafana/latest/setup-grafana/installation/docker/", "https://grafana.com/docs/grafana-cloud/send-data/metrics/metrics-prometheus/prometheus-config-examples/docker-compose-linux/"]
+status: evergreen
+sources: ["https://grafana.com/docs/grafana/latest/setup-grafana/installation/", "https://community.grafana.com/t/hardware-requirements-for-a-grafana-server/2853", "https://grafana.com/docs/grafana/latest/datasources/postgres/", "https://grafana.com/docs/grafana/latest/setup-grafana/installation/docker/", "https://grafana.com/docs/grafana-cloud/send-data/metrics/metrics-prometheus/prometheus-config-examples/docker-compose-linux/", "https://github.com/Lior-Nis/pulse/pull/9"]
 ---
 
 # Grafana vs Custom Ops Dashboard
@@ -30,6 +30,17 @@ Still Grafana as the visualization layer, but paired with the full self-hosted o
 
 **Adopt now (constrained pick only):** add Grafana OSS as a single container reading the existing TimescaleDB directly. Cost is near-zero (~250MB RAM, one docker-compose block, fully reversible, no app changes) and the payoff is real for a client-demo system where knowing ingestion/forecast-job health matters. **Defer** the unconstrained pick's extra pieces (Prometheus + node-exporter + cAdvisor) — trigger: an actual incident where business-table data in Postgres doesn't explain a slowdown/crash (VPS memory/disk contention undiagnosable from app data), or the deployment grows past a single demo VPS. Building a bespoke custom ops dashboard instead of Grafana is not recommended at any scale here — more engineering time than the near-zero-cost Grafana container it'd replace, for strictly less capability.
 
+## As built (2026-08-22, PR #9, merged)
+
+The constrained pick shipped exactly as recommended and the note is promoted to evergreen on that basis.
+
+- `grafana/grafana-oss:13.0.2` as a fourth service in `deploy/docker-compose.yml`, `depends_on: db` healthy, `restart: always`, `read_only: true` with tmpfs for `/var/log/grafana` and `/tmp`; SQLite metadata on the `grafana_data` named volume.
+- Data source provisioned from `deploy/grafana/provisioning/datasources/timescaledb.yml` against the existing `db` service using `POSTGRES_PASSWORD`; dashboards, alerting and plugins provisioning dirs are present but empty.
+- Reached at `/grafana/` through Caddy `handle_path` (prefix stripped), tailnet-only like everything else. New env vars: `GRAFANA_ADMIN_PASSWORD` (required) and `GRAFANA_ROOT_URL`.
+- Verified end-to-end on the live stack: login, data source health check, full `/grafana/` route.
+- Two gotchas hit during the build are in [[grafana-13-plugin-preinstall-breaks-read-only-container]].
+- Still deferred per the recommendation above: Prometheus, node-exporter, cAdvisor. No dashboards have been authored yet; the panels for ingestion rate and forecast-job health are the obvious first ones.
+
 ## Sources
 
 - https://grafana.com/docs/grafana/latest/setup-grafana/installation/
@@ -38,4 +49,4 @@ Still Grafana as the visualization layer, but paired with the full self-hosted o
 - https://grafana.com/docs/grafana/latest/setup-grafana/installation/docker/
 - https://grafana.com/docs/grafana-cloud/send-data/metrics/metrics-prometheus/prometheus-config-examples/docker-compose-linux/
 
-Related: [[pulse-tech-stack-recommendations-vs-open-source-alternatives]]
+Related: [[pulse-tech-stack-recommendations-vs-open-source-alternatives]], [[grafana-13-plugin-preinstall-breaks-read-only-container]]

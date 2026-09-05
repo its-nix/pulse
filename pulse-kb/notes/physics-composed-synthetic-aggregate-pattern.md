@@ -40,4 +40,4 @@ threshold-state — as a computed *view* of that one state. Nearly free once
 you have the trajectory, and keeps every label type mutually consistent by
 construction.
 
-Related: [[nilm-mcsa-fault-detection-strategy]]
+Related: [[nilm-mcsa-fault-detection-strategy]], [[pdm-synth-compressor-bearing-dataset]]

@@ -22,4 +22,4 @@ narrate-only role of the LLM stands. That future ML work's actual strategy is
 now decided: [[nilm-mcsa-fault-detection-strategy]], built on the
 [[physics-composed-synthetic-aggregate-pattern]].
 
-Related: [[pdm-prd-au-2026-054]] [[alerting-rules-engine-off-the-shelf-vs-custom]] [[pulse-tech-stack-recommendations-vs-open-source-alternatives]]
+Related: [[pdm-prd-au-2026-054]] [[alerting-rules-engine-off-the-shelf-vs-custom]] [[pulse-tech-stack-recommendations-vs-open-source-alternatives]], [[iso-velocity-rms-cannot-see-early-bearing-defects]]
