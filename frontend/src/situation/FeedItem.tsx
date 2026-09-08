@@ -25,6 +25,18 @@ const SEVERITY_TAG_LABEL: Record<string, string> = {
   info: "מידע",
 };
 
+/** The forecaster's fit quality, as a whole percent. Shown beside the ETA because a horizon
+ * without its confidence invites the reader to treat every prediction as equally certain — the
+ * engine has always computed this (`details["confidence"]`, the regression R²) and the UI used
+ * to discard it. */
+function confidenceLabel(confidence: number): string {
+  return `ודאות ${Math.round(confidence * 100)}%`;
+}
+
+/** Low-confidence forecasts are muted rather than hidden: the operator should still see the
+ * prediction, but should not read a weak fit with the same weight as a strong one. */
+const CONFIDENCE_STRONG = 0.85;
+
 interface FeedItemProps {
   item: FeedItemOut;
   onDrill: (targetScope: string) => void;
@@ -84,8 +96,20 @@ function LeafBody({
           </div>
           <p className="mt-0.5 text-xs text-slate-500">{item.context}</p>
         </div>
-        {item.kind === "forecast" && item.eta_label && (
-          <span className="shrink-0 text-xs text-slate-400">{item.eta_label}</span>
+        {item.kind === "forecast" && (item.eta_label || item.confidence !== null) && (
+          <div className="shrink-0 text-end">
+            {item.eta_label && <p className="text-xs text-slate-400">{item.eta_label}</p>}
+            {item.confidence !== null && (
+              <p
+                data-testid="forecast-confidence"
+                className={`text-xs ${
+                  item.confidence >= CONFIDENCE_STRONG ? "text-slate-500" : "text-amber-600"
+                }`}
+              >
+                {confidenceLabel(item.confidence)}
+              </p>
+            )}
+          </div>
         )}
       </div>
 

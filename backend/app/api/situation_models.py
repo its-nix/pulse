@@ -36,6 +36,12 @@ class KpiOut(BaseModel):
     label: str
     value: str
     tone: str
+    # Optional one-line explanation of how `value` was arrived at, rendered
+    # under the stat (ICP review 2026-09-08: the economic buyer asked for the
+    # method beside the number, and a savings figure they cannot reconstruct
+    # is worth less to them than a smaller one they can). `None` for KPIs that
+    # are a plain count and need no method.
+    detail: str | None = None
 
 
 class VerdictOut(BaseModel):
@@ -71,6 +77,13 @@ class FeedItemOut(BaseModel):
     narration: str | None = None
     recommended_action: str | None = None
     eta_label: str | None = None
+    # Fit quality of the trend regression behind a `kind="forecast"` item,
+    # 0..1, straight from the finding's `details["confidence"]` (the R² the
+    # forecaster already computes). Exposed per the ICP review 2026-09-08: the
+    # engine has always computed this and the UI discarded it, while the
+    # operations buyer asked for the horizon AND its accuracy on the alert
+    # itself rather than in the pitch. `None` for every non-forecast kind.
+    confidence: float | None = None
     value_ils: int | None = None
     score: float | None = None
     band: str | None = None
