@@ -1400,5 +1400,3 @@ Recorded so nobody fills these with invention:
 12. **SECONDARY / counterparty marketing** — MEC (developer) project page for
    "פועלים סנטר" (Poalim Center). Used only to corroborate the tower's size against
    Note 25.B.9. https://www.mec.co.il/projects/poalim-center
-
-<!--STREAM:SOURCES-->
