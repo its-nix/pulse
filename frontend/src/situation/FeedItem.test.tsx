@@ -13,6 +13,7 @@ function makeItem(overrides: Partial<FeedItemOut> = {}): FeedItemOut {
     narration: null,
     recommended_action: null,
     eta_label: null,
+    confidence: null,
     value_ils: null,
     score: null,
     band: null,
@@ -189,4 +190,71 @@ test("card carries data-testid keyed by item.id", () => {
   const item = makeItem({ id: "alert:42" });
   render(<FeedItem item={item} onDrill={vi.fn()} onAction={vi.fn()} onEvidence={vi.fn()} />);
   expect(screen.getByTestId("feed-item-alert:42")).toBeInTheDocument();
+});
+
+// --- forecast confidence (ICP review 2026-09-08) ---
+// The engine always computed the regression's fit quality and the UI discarded it. The
+// operations buyer asked for the horizon AND its accuracy on the alert itself.
+
+test("forecast shows its fit confidence as a percentage beside the ETA", () => {
+  render(
+    <FeedItem
+      item={makeItem({ kind: "forecast", eta_label: "בעוד ~9 ימים", confidence: 0.87 })}
+      onDrill={vi.fn()}
+      onAction={vi.fn()}
+      onEvidence={vi.fn()}
+    />,
+  );
+
+  expect(screen.getByText("בעוד ~9 ימים")).toBeInTheDocument();
+  expect(screen.getByTestId("forecast-confidence")).toHaveTextContent("ודאות 87%");
+});
+
+test("a weak fit is visually distinguished from a strong one", () => {
+  const { rerender } = render(
+    <FeedItem
+      item={makeItem({ kind: "forecast", confidence: 0.95 })}
+      onDrill={vi.fn()}
+      onAction={vi.fn()}
+      onEvidence={vi.fn()}
+    />,
+  );
+  expect(screen.getByTestId("forecast-confidence").className).toContain("text-slate-500");
+
+  rerender(
+    <FeedItem
+      item={makeItem({ kind: "forecast", confidence: 0.6 })}
+      onDrill={vi.fn()}
+      onAction={vi.fn()}
+      onEvidence={vi.fn()}
+    />,
+  );
+  expect(screen.getByTestId("forecast-confidence").className).toContain("text-amber-600");
+});
+
+test("an alert shows no confidence — a threshold breach has no fit to report", () => {
+  render(
+    <FeedItem
+      item={makeItem({ kind: "alert", confidence: null })}
+      onDrill={vi.fn()}
+      onAction={vi.fn()}
+      onEvidence={vi.fn()}
+    />,
+  );
+
+  expect(screen.queryByTestId("forecast-confidence")).not.toBeInTheDocument();
+});
+
+test("a forecast with no stored fit renders its ETA and no confidence", () => {
+  render(
+    <FeedItem
+      item={makeItem({ kind: "forecast", eta_label: "בעוד ~4 ימים", confidence: null })}
+      onDrill={vi.fn()}
+      onAction={vi.fn()}
+      onEvidence={vi.fn()}
+    />,
+  );
+
+  expect(screen.getByText("בעוד ~4 ימים")).toBeInTheDocument();
+  expect(screen.queryByTestId("forecast-confidence")).not.toBeInTheDocument();
 });

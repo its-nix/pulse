@@ -74,6 +74,7 @@ function makeFeedItem(overrides: Partial<FeedItemOut> = {}): FeedItemOut {
     narration: null,
     recommended_action: null,
     eta_label: null,
+    confidence: null,
     value_ils: null,
     score: null,
     band: null,
@@ -97,7 +98,7 @@ function makeSituation(overrides: Partial<SituationOut> = {}): SituationOut {
       trend_label: "יציב",
       sentence: "הצי הארצי תקין.",
       meta: { branches: "42" },
-      kpis: [{ label: "התראות קריטיות", value: "2", tone: "red" }],
+      kpis: [{ label: "התראות קריטיות", value: "2", tone: "red", detail: null }],
     },
     feed: [makeFeedItem()],
     rail: {

@@ -632,6 +632,9 @@ export interface KpiOut {
   label: string;
   value: string;
   tone: string;
+  /** How `value` was arrived at, rendered under the stat. Null for KPIs that are a plain count
+   * and need no method. See `backend/app/situation/verdict.py`'s `_savings_detail`. */
+  detail: string | null;
 }
 
 /** GET /api/situation — the verdict banner payload. */
@@ -675,6 +678,10 @@ export interface FeedItemOut {
   narration: string | null;
   recommended_action: string | null;
   eta_label: string | null;
+  /** Fit quality (R²) of the regression behind a `kind="forecast"` item, 0..1. Null for every
+   * other kind — a threshold-breach alert has no fit, and a default here would read as
+   * certainty the engine never claimed. */
+  confidence: number | null;
   value_ils: number | null;
   score: number | null;
   band: string | null;
@@ -774,4 +781,24 @@ export interface SituationOut {
   snapshot?: SnapshotOut | null;
   // Aggregate scopes only, scoped to `branch_ids`; empty at leaf. Backs the picker + grid.
   branches: BranchTileOut[];
+}
+
+/** GET /api/audit — one row of the append-only audit log. `actor` is null for system-originated
+ * actions, which the UI shows as such rather than blanking. */
+export interface AuditEntry {
+  id: number;
+  ts: string;
+  actor: string | null;
+  action: string;
+  entity: string | null;
+  details: Record<string, unknown>;
+}
+
+/** GET /api/audit — a page of the log plus the FULL matching count, so the view can say how much
+ * it is not showing instead of truncating silently. */
+export interface AuditListOut {
+  entries: AuditEntry[];
+  total: number;
+  limit: number;
+  offset: number;
 }

@@ -13,6 +13,7 @@ function makeItem(overrides: Partial<FeedItemOut> = {}): FeedItemOut {
     narration: null,
     recommended_action: null,
     eta_label: null,
+    confidence: null,
     value_ils: null,
     score: null,
     band: null,

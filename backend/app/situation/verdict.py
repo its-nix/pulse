@@ -52,7 +52,7 @@ from app.models.score_snapshot import ScoreSnapshot
 from app.models.user import User
 from app.models.workorder import WorkOrder, WorkOrderStatus, WorkOrderType
 from app.scoring.health import BranchScore, band, branch_scores, national_score
-from app.scoring.savings import IL_TZ, monthly_savings
+from app.scoring.savings import IL_TZ, monthly_savings, monthly_savings_breakdown
 from app.situation.scope import Scope, ScopeLevel
 
 _LEAF_LEVELS = {ScopeLevel.BRANCH, ScopeLevel.EQUIPMENT}
@@ -438,6 +438,31 @@ async def _leaf_kpis(db: AsyncSession, branch_ids: list[int]) -> list[KpiOut]:
     ]
 
 
+# The three incident classes the avoided-cost model sums, in the order they are
+# shown. Hebrew labels match the model's own class names in
+# `app.scoring.savings` (maintenance / energy / prevented_damage).
+_SAVINGS_CLASS_LABEL_HE: dict[str, str] = {
+    "maintenance": "אחזקה",
+    "energy": "אנרגיה",
+    "prevented_damage": "נזק שנמנע",
+}
+
+
+def _savings_detail(breakdown: dict[str, int]) -> str | None:
+    """The savings figure's method, as one line naming each contributing
+    class and its amount — e.g. `אחזקה ₪4,200 · אנרגיה ₪900 · נזק שנמנע ₪7,500`.
+
+    Returns `None` when nothing was realized this month: a breakdown of three
+    zeros explains nothing and would be noise under a `₪0` stat.
+    """
+    parts = [
+        f"{_SAVINGS_CLASS_LABEL_HE.get(cls, cls)} ₪{amount:,}"
+        for cls, amount in breakdown.items()
+        if amount > 0
+    ]
+    return " · ".join(parts) if parts else None
+
+
 async def _kpis(db: AsyncSession, branch_ids: list[int], now: datetime) -> list[KpiOut]:
     scores = await branch_scores(db, branch_ids) if branch_ids else {}
     open_critical = 0
@@ -448,11 +473,17 @@ async def _kpis(db: AsyncSession, branch_ids: list[int], now: datetime) -> list[
             open_warning += sys_score.open_warning
 
     savings = await monthly_savings(db, branch_ids=branch_ids, now=now)
+    breakdown = await monthly_savings_breakdown(db, branch_ids=branch_ids, now=now)
 
     return [
         KpiOut(label="קריטי פתוח", value=str(open_critical), tone="red"),
         KpiOut(label="אזהרות", value=str(open_warning), tone="orange"),
-        KpiOut(label="חיסכון החודש", value=f"₪{savings:,}", tone="neutral"),
+        KpiOut(
+            label="חיסכון החודש",
+            value=f"₪{savings:,}",
+            tone="neutral",
+            detail=_savings_detail(breakdown),
+        ),
     ]
 
 
