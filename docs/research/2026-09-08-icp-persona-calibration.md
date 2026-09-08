@@ -237,3 +237,13 @@ unconfirmed hypothesis rather than a diagnosed defect looks correct.
 Carry both findings into the live-demo walk rather than concluding from them
 now: this run judged a static mockup from a written description, not the
 deployed product.
+
+## Write-up
+
+The method and its outcome are written up as a shareable page for reuse on the
+next round of this kind of work:
+<https://claude.ai/code/artifact/d1bd5a06-4858-4876-9457-d0e1b5c14849>
+
+A copy of its source is committed alongside this file as
+`2026-09-08-synthetic-buyers-method.html`, so the write-up survives
+independently of the hosted link.
