@@ -14,3 +14,4 @@ frontend/dist/
 .claude/*
 !.claude/skills/
 !.claude/workflows/
+!.claude/agents/
