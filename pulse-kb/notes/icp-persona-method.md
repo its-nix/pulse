@@ -75,26 +75,19 @@ side by side and can be pasted into a note without editing:
 ## Calibration before use
 
 A persona that has not been tested is a guess with citations. Before any persona
-walks the current demo, run it against the **original mockup situation** as the
-recording memo describes it, with the bank's actual objection withheld: a
-polished mockup, a static unauthenticated share link, a footer disclosing
-simulated data.
+walks the current demo it is calibrated: run against a past situation whose real
+outcome we already know, and checked for whether it surfaces what actually
+mattered, unprompted.
 
-Pass conditions:
+**The procedure, the scenario and the pass conditions are deliberately NOT in
+this note.** All three agents are instructed to read this file, so an answer key
+stored here would be an answer key they can read — the persona would score well
+by reciting it rather than by modelling the buyer. Keeping it out is what makes
+a pass mean anything.
 
-- The security persona raises **deployment, hosting or access** before anything
-  else. The bank's one confirmed real objection was "is this deployed
-  anywhere?", so a persona that misses it is not modelling this buyer.
-- The operations persona raises **alert discipline** unprompted. The PRD states
-  it as a guiding principle, so it should surface without being led.
-- The economic persona asks for the **shekel number and its method** before any
-  feature.
-- **Any persona that leads with layout, spacing or visual polish fails
-  calibration** — that is precisely the wrong altitude, and the failure mode the
-  redesign task warns against.
-
-Record the calibration result here when it is run, so the next person knows the
-personas were tested rather than merely written.
+Calibration scenario, pass conditions and recorded results live in
+`docs/research/2026-09-08-icp-persona-calibration.md`, which no agent is pointed
+at. Whoever runs a calibration reads that file; the personas never do.
 
 ## Rules for using them
 
