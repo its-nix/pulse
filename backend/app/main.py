@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.alerts import router as alerts_router
 from app.api.allowlist import router as allowlist_router
+from app.api.audit import router as audit_router
 from app.api.auth import router as auth_router
 from app.api.branch_detail import router as branch_detail_router
 from app.api.branches import router as branches_router
@@ -586,6 +587,7 @@ app.add_middleware(SlowAPIMiddleware)
 app.include_router(auth_router)
 app.include_router(oauth_router)
 app.include_router(allowlist_router)
+app.include_router(audit_router)
 app.include_router(signup_router)
 app.include_router(password_reset_router)
 app.include_router(branches_router)

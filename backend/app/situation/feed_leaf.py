@@ -120,6 +120,21 @@ def _eta_label_from_dt(eta_dt: datetime, now: datetime) -> str:
     return f"בעוד ~{days} ימים"
 
 
+def _confidence(details: dict[str, Any]) -> float | None:
+    """The trend fit's R², clamped to 0..1 for display. The forecaster only
+    opens a trend finding once R² clears its own floor, so a value here is
+    always meaningful — but clamp anyway rather than trust a stored float,
+    since this reaches the UI as a percentage and a value outside the range
+    would render as nonsense rather than fail loudly."""
+    raw = details.get("confidence")
+    if raw is None:
+        return None
+    try:
+        return max(0.0, min(1.0, float(raw)))
+    except (TypeError, ValueError):
+        return None
+
+
 def _forecast_title(equipment_label: str) -> str:
     return f"עליית מגמה ב{equipment_label}"
 
@@ -226,6 +241,7 @@ def _forecast_item(
         narration=_forecast_narration(parameter, details.get("slope_per_hour")),
         recommended_action="תזמן טיפול מונע",
         eta_label=eta_label,
+        confidence=_confidence(details),
         value_ils=None,
         score=None,
         band=None,

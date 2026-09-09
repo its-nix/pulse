@@ -110,6 +110,7 @@ async def make_trend_finding(
     eta_iso: str | None = None,
     eta_simulated_iso: str | None = None,
     slope_per_hour: float = 0.05,
+    confidence: float | None = 0.9,
 ) -> Finding:
     point = MonitoringPoint(
         equipment_id=equipment.id, parameter=parameter, unit="mm/s", nominal=1.0
@@ -121,9 +122,10 @@ async def make_trend_finding(
         "parameter": parameter,
         "slope_per_hour": slope_per_hour,
         "eta_iso": eta_iso or (datetime.now(UTC) + timedelta(days=9)).isoformat(),
-        "confidence": 0.9,
         "threshold": 10.0,
     }
+    if confidence is not None:
+        details["confidence"] = confidence
     if eta_simulated_iso is not None:
         details["eta_simulated_iso"] = eta_simulated_iso
     finding = Finding(
@@ -375,3 +377,80 @@ async def test_branch_top_issue_none_for_healthy_branch(db):
     await db.commit()
 
     assert await branch_top_issue(db, branch.id) is None
+
+
+# --- forecast confidence (ICP review 2026-09-08) ------------------------------
+#
+# The forecaster has always stored its fit R² in the finding's details and the
+# API dropped it on the floor. The operations buyer asked for the horizon AND
+# its accuracy on the alert itself rather than in the pitch, so the field is
+# now carried through.
+
+
+@pytest.mark.asyncio
+async def test_forecast_item_carries_fit_confidence(db):
+    branch = await make_branch(db)
+    eq = await make_equipment(db, branch)
+    user = await make_user(db, Role.NATIONAL_MANAGER)
+    await db.commit()
+    await make_trend_finding(db, eq, confidence=0.87)
+    await db.commit()
+
+    scope = Scope(level=ScopeLevel.BRANCH, branch_id=branch.id)
+    items = await build_leaf_feed(db, scope, [branch.id], user)
+
+    assert items[0].kind == "forecast"
+    assert items[0].confidence == pytest.approx(0.87)
+
+
+@pytest.mark.asyncio
+async def test_forecast_confidence_is_none_when_finding_has_no_fit(db):
+    """An older finding written before the forecaster stored a confidence must
+    render without one rather than inventing a number."""
+    branch = await make_branch(db)
+    eq = await make_equipment(db, branch)
+    user = await make_user(db, Role.NATIONAL_MANAGER)
+    await db.commit()
+    await make_trend_finding(db, eq, confidence=None)
+    await db.commit()
+
+    scope = Scope(level=ScopeLevel.BRANCH, branch_id=branch.id)
+    items = await build_leaf_feed(db, scope, [branch.id], user)
+
+    assert items[0].confidence is None
+
+
+@pytest.mark.asyncio
+async def test_forecast_confidence_is_clamped_to_unit_range(db):
+    """The value reaches the UI as a percentage, so an out-of-range stored
+    float must clamp rather than render as nonsense."""
+    branch = await make_branch(db)
+    eq = await make_equipment(db, branch)
+    user = await make_user(db, Role.NATIONAL_MANAGER)
+    await db.commit()
+    await make_trend_finding(db, eq, confidence=1.4)
+    await db.commit()
+
+    scope = Scope(level=ScopeLevel.BRANCH, branch_id=branch.id)
+    items = await build_leaf_feed(db, scope, [branch.id], user)
+
+    assert items[0].confidence == 1.0
+
+
+@pytest.mark.asyncio
+async def test_alert_items_carry_no_confidence(db):
+    """Confidence is a property of a regression fit. A threshold-breach alert
+    has no fit, so the field must stay null rather than defaulting to
+    something that would read as certainty."""
+    branch = await make_branch(db)
+    eq = await make_equipment(db, branch)
+    user = await make_user(db, Role.NATIONAL_MANAGER)
+    await db.commit()
+    await make_alert(db, branch, eq, severity=AlertSeverity.CRITICAL)
+    await db.commit()
+
+    scope = Scope(level=ScopeLevel.BRANCH, branch_id=branch.id)
+    items = await build_leaf_feed(db, scope, [branch.id], user)
+
+    assert items[0].kind == "alert"
+    assert items[0].confidence is None

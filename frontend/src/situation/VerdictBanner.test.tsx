@@ -70,9 +70,9 @@ test("aggregate fixture: KPI values render with tone-driven color classes", () =
       verdict={makeVerdict({
         band: "green",
         kpis: [
-          { label: "קריטי פתוח", value: "1", tone: "red" },
-          { label: "אזהרות", value: "7", tone: "orange" },
-          { label: "חיסכון החודש", value: "₪284K", tone: "neutral" },
+          { label: "קריטי פתוח", value: "1", tone: "red", detail: null },
+          { label: "אזהרות", value: "7", tone: "orange", detail: null },
+          { label: "חיסכון החודש", value: "₪284K", tone: "neutral", detail: null },
         ],
       })}
     />,
@@ -93,4 +93,53 @@ test("band drives the text color class (green band trend label)", () => {
   render(<VerdictBanner verdict={makeVerdict({ band: "green", trend_label: "יציב" })} />);
 
   expect(screen.getByText("יציב")).toHaveClass("text-emerald-700");
+});
+
+// --- band action + KPI method (ICP review 2026-09-08) ---
+
+test("each band states the action that differs between bands", () => {
+  const { rerender } = render(<VerdictBanner verdict={makeVerdict({ band: "green" })} />);
+  const green = screen.getByTestId("band-action").textContent;
+
+  rerender(<VerdictBanner verdict={makeVerdict({ band: "orange" })} />);
+  const orange = screen.getByTestId("band-action").textContent;
+
+  rerender(<VerdictBanner verdict={makeVerdict({ band: "red" })} />);
+  const red = screen.getByTestId("band-action").textContent;
+
+  // The whole point: a score the operator cannot triage is worse than nothing, so the three
+  // bands must not say the same thing.
+  expect(new Set([green, orange, red]).size).toBe(3);
+  expect(red).toMatch(/מיידית/);
+});
+
+test("a KPI carrying a method renders it under the number", () => {
+  render(
+    <VerdictBanner
+      verdict={makeVerdict({
+        kpis: [
+          {
+            label: "חיסכון החודש",
+            value: "₪12,600",
+            tone: "neutral",
+            detail: "אחזקה ₪4,200 · נזק שנמנע ₪7,500",
+          },
+        ],
+      })}
+    />,
+  );
+
+  expect(screen.getByTestId("kpi-detail-חיסכון החודש")).toHaveTextContent(
+    "אחזקה ₪4,200 · נזק שנמנע ₪7,500",
+  );
+});
+
+test("a KPI with no method renders none rather than an empty line", () => {
+  render(
+    <VerdictBanner
+      verdict={makeVerdict({ kpis: [{ label: "קריטי פתוח", value: "1", tone: "red", detail: null }] })}
+    />,
+  );
+
+  expect(screen.queryByTestId("kpi-detail-קריטי פתוח")).not.toBeInTheDocument();
 });

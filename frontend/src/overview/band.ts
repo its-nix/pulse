@@ -22,6 +22,18 @@ export const BAND_RING_STROKE: Record<Band, string> = {
 /** PRD §3.2 legend: red bands additionally get a pulsing halo (motion-safe only). */
 export const RED_HALO_CLASS = "ring-2 ring-red-400 motion-safe:animate-pulse";
 
+/** What the band means you should DO, which is the only thing that makes a score worth showing.
+ *
+ * Added after the ICP review (2026-09-08): the facilities buyer asked what the action at 72 is
+ * that differs from the action at 81, and until now the answer was "nothing" — the band drove
+ * text colour, a dot colour, a ring stroke and a halo, and no behaviour. A number the operator
+ * cannot triage is, in their words, worse than nothing. */
+export const BAND_ACTION_HE: Record<Band, string> = {
+  green: "המשך מעקב שוטף — אין פעולה נדרשת",
+  orange: "תזמן טיפול מונע בתוך 7 ימים",
+  red: "נדרשת פעולה מיידית — פתח קריאת שירות",
+};
+
 export const SIZE_LABEL: Record<BranchSize, string> = {
   small: "קטן",
   medium: "בינוני",

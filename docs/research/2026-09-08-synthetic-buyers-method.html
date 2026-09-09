@@ -1,0 +1,836 @@
+<title>Three Synthetic Buyers</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400;1,6..72,500&family=Public+Sans:ital,wght@0,400;0,500;0,600;0,700;1,400&family=JetBrains+Mono:wght@400;500&display=swap">
+
+<style>
+  /* ============================================================
+     Palette: an instrument panel rather than a document.
+     Neutrals carry a teal bias so nothing reads as default grey.
+     Two semantic colours do real work throughout and are NOT the
+     accent: "measured" (teal) vs "inferred" (ochre). A third,
+     brick, marks a veto. Every claim on this page is tagged with
+     one of them, which is the whole point of the method.
+     ============================================================ */
+  :root {
+    --ground:        #EFF3F2;
+    --surface:       #FFFFFF;
+    --surface-sunk:  #E4EAE9;
+    --ink:           #10201F;
+    --ink-soft:      #4C5F5D;
+    --ink-faint:     #7B8C8A;
+    --rule:          #D3DEDC;
+    --rule-strong:   #B4C4C1;
+
+    --measured:      #0E6B62;
+    --measured-bg:   #DCEBE9;
+    --measured-line: #9FC7C2;
+
+    --inferred:      #9A6A15;
+    --inferred-bg:   #F2E9D7;
+    --inferred-line: #D9C494;
+
+    --veto:          #9C3B2E;
+    --veto-bg:       #F3E1DE;
+    --veto-line:     #DDB4AD;
+
+    --display: "Newsreader", Georgia, "Times New Roman", serif;
+    --body: "Public Sans", -apple-system, "Segoe UI", sans-serif;
+    --mono: "JetBrains Mono", "SF Mono", Consolas, monospace;
+
+    --measure: 66ch;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --ground:        #0D1514;
+      --surface:       #151F1E;
+      --surface-sunk:  #0A1211;
+      --ink:           #E4EBEA;
+      --ink-soft:      #A3B3B1;
+      --ink-faint:     #6E7F7D;
+      --rule:          #24322F;
+      --rule-strong:   #354643;
+
+      --measured:      #6FC5B9;
+      --measured-bg:   #122926;
+      --measured-line: #234641;
+
+      --inferred:      #D6AE5E;
+      --inferred-bg:   #2A2313;
+      --inferred-line: #463A1E;
+
+      --veto:          #DE9B90;
+      --veto-bg:       #2C1815;
+      --veto-line:     #472723;
+    }
+  }
+
+  :root[data-theme="dark"] {
+    --ground:        #0D1514;
+    --surface:       #151F1E;
+    --surface-sunk:  #0A1211;
+    --ink:           #E4EBEA;
+    --ink-soft:      #A3B3B1;
+    --ink-faint:     #6E7F7D;
+    --rule:          #24322F;
+    --rule-strong:   #354643;
+
+    --measured:      #6FC5B9;
+    --measured-bg:   #122926;
+    --measured-line: #234641;
+
+    --inferred:      #D6AE5E;
+    --inferred-bg:   #2A2313;
+    --inferred-line: #463A1E;
+
+    --veto:          #DE9B90;
+    --veto-bg:       #2C1815;
+    --veto-line:     #472723;
+  }
+
+  * { box-sizing: border-box; }
+
+  body {
+    margin: 0;
+    background: var(--ground);
+    color: var(--ink);
+    font-family: var(--body);
+    font-size: 16px;
+    line-height: 1.62;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .wrap {
+    max-width: 1080px;
+    margin: 0 auto;
+    padding: 3.5rem 1.5rem 6rem;
+  }
+
+  /* ---------- masthead ---------- */
+
+  .masthead {
+    border-bottom: 2px solid var(--ink);
+    padding-bottom: 1.6rem;
+  }
+
+  .kicker {
+    font-family: var(--mono);
+    font-size: 0.7rem;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    color: var(--ink-faint);
+    margin: 0 0 1rem;
+  }
+
+  h1 {
+    font-family: var(--display);
+    font-weight: 500;
+    font-size: clamp(2.3rem, 5.5vw, 3.6rem);
+    line-height: 1.06;
+    letter-spacing: -0.015em;
+    margin: 0 0 0.85rem;
+    text-wrap: balance;
+    max-width: 16ch;
+  }
+
+  .standfirst {
+    font-family: var(--display);
+    font-size: clamp(1.06rem, 2vw, 1.25rem);
+    line-height: 1.5;
+    color: var(--ink-soft);
+    max-width: 54ch;
+    margin: 0;
+  }
+
+  .masthead-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem 2rem;
+    margin-top: 1.7rem;
+    font-family: var(--mono);
+    font-size: 0.74rem;
+    color: var(--ink-faint);
+  }
+  .masthead-meta b { color: var(--ink-soft); font-weight: 500; }
+
+  /* ---------- evidence tags: the page's own spine ---------- */
+
+  .tag {
+    display: inline-block;
+    font-family: var(--mono);
+    font-size: 0.64rem;
+    letter-spacing: 0.07em;
+    text-transform: uppercase;
+    padding: 0.11rem 0.4rem;
+    border-radius: 2px;
+    white-space: nowrap;
+    vertical-align: 0.08em;
+  }
+  .tag-m { background: var(--measured-bg); color: var(--measured); border: 1px solid var(--measured-line); }
+  .tag-i { background: var(--inferred-bg); color: var(--inferred); border: 1px solid var(--inferred-line); }
+  .tag-v { background: var(--veto-bg);     color: var(--veto);     border: 1px solid var(--veto-line); }
+
+  /* ---------- sections ---------- */
+
+  section { margin-top: 3.6rem; }
+
+  .sec-head {
+    display: flex;
+    align-items: baseline;
+    gap: 0.8rem;
+    border-bottom: 1px solid var(--rule-strong);
+    padding-bottom: 0.5rem;
+    margin-bottom: 1.4rem;
+  }
+  h2 {
+    font-family: var(--display);
+    font-weight: 500;
+    font-size: 1.62rem;
+    letter-spacing: -0.008em;
+    margin: 0;
+  }
+  .sec-note {
+    margin-inline-start: auto;
+    font-family: var(--mono);
+    font-size: 0.7rem;
+    color: var(--ink-faint);
+    letter-spacing: 0.05em;
+  }
+
+  p { margin: 0 0 1.05rem; max-width: var(--measure); }
+  p:last-child { margin-bottom: 0; }
+
+  h3 {
+    font-family: var(--body);
+    font-size: 0.94rem;
+    font-weight: 700;
+    letter-spacing: 0.01em;
+    margin: 0 0 0.4rem;
+  }
+
+  a { color: var(--measured); }
+  :focus-visible { outline: 2px solid var(--measured); outline-offset: 2px; border-radius: 2px; }
+
+  /* ---------- the inversion callout: the page's one loud moment ---------- */
+
+  .inversion {
+    margin-top: 2.2rem;
+    background: var(--surface);
+    border: 1px solid var(--rule-strong);
+    border-left: 5px solid var(--veto);
+    padding: 1.6rem 1.8rem;
+  }
+  :root[data-theme="dark"] .inversion,
+  :root:not([data-theme="light"]) .inversion { border-left-color: var(--veto); }
+  .inversion .label {
+    font-family: var(--mono);
+    font-size: 0.68rem;
+    letter-spacing: 0.13em;
+    text-transform: uppercase;
+    color: var(--veto);
+    margin-bottom: 0.7rem;
+  }
+  .inversion p {
+    font-family: var(--display);
+    font-size: 1.22rem;
+    line-height: 1.45;
+    margin: 0;
+    max-width: 48ch;
+  }
+  .inversion .after {
+    font-family: var(--body);
+    font-size: 0.94rem;
+    color: var(--ink-soft);
+    margin-top: 0.9rem;
+    max-width: 60ch;
+  }
+
+  /* ---------- method: a real sequence, so numbered ---------- */
+
+  .method {
+    display: grid;
+    gap: 0;
+    counter-reset: step;
+    border-top: 1px solid var(--rule);
+  }
+  .step {
+    display: grid;
+    grid-template-columns: 3.2rem 1fr;
+    gap: 1.1rem;
+    padding: 1.15rem 0;
+    border-bottom: 1px solid var(--rule);
+    align-items: start;
+  }
+  .step::before {
+    counter-increment: step;
+    content: counter(step, decimal-leading-zero);
+    font-family: var(--mono);
+    font-size: 0.8rem;
+    color: var(--measured);
+    padding-top: 0.12rem;
+  }
+  .step .body { font-size: 0.95rem; color: var(--ink-soft); max-width: 62ch; }
+  .step .body strong { color: var(--ink); font-weight: 600; }
+  @media (max-width: 560px) {
+    .step { grid-template-columns: 1fr; gap: 0.3rem; }
+  }
+
+  /* ---------- personas ---------- */
+
+  .personas {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(255px, 1fr));
+    gap: 1rem;
+    margin-top: 1.3rem;
+  }
+  .persona {
+    background: var(--surface);
+    border: 1px solid var(--rule);
+    padding: 1.25rem 1.3rem 1.4rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+  }
+  .persona .seat {
+    font-family: var(--mono);
+    font-size: 0.66rem;
+    letter-spacing: 0.07em;
+    text-transform: uppercase;
+    color: var(--ink-faint);
+  }
+  .persona h3 {
+    font-family: var(--display);
+    font-size: 1.18rem;
+    font-weight: 500;
+    font-style: italic;
+    margin: 0;
+  }
+  .persona .where {
+    font-size: 0.86rem;
+    color: var(--ink-soft);
+    margin: 0;
+  }
+  .persona .lead {
+    margin-top: auto;
+    padding-top: 0.8rem;
+    border-top: 1px dashed var(--rule-strong);
+    font-size: 0.88rem;
+  }
+  .persona .lead span {
+    display: block;
+    font-family: var(--mono);
+    font-size: 0.62rem;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--ink-faint);
+    margin-bottom: 0.25rem;
+  }
+
+  /* ---------- tables ---------- */
+
+  .table-scroll { overflow-x: auto; margin-top: 1.2rem; }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.9rem;
+    min-width: 540px;
+  }
+  th, td {
+    text-align: start;
+    padding: 0.7rem 0.85rem;
+    border-bottom: 1px solid var(--rule);
+    vertical-align: top;
+  }
+  thead th {
+    font-family: var(--mono);
+    font-size: 0.66rem;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--ink-faint);
+    border-bottom: 1px solid var(--rule-strong);
+    font-weight: 400;
+  }
+  tbody th { font-weight: 600; color: var(--ink); }
+  td { color: var(--ink-soft); }
+
+  /* ---------- fixes: a set, not a sequence, so no numbers ---------- */
+
+  .fixes { display: grid; gap: 1rem; margin-top: 1.3rem; }
+  .fix {
+    background: var(--surface);
+    border: 1px solid var(--rule);
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+  }
+  @media (max-width: 720px) { .fix { grid-template-columns: 1fr; } }
+
+  .fix .said {
+    background: var(--surface-sunk);
+    padding: 1.2rem 1.3rem;
+    border-inline-end: 1px solid var(--rule);
+  }
+  @media (max-width: 720px) {
+    .fix .said { border-inline-end: none; border-bottom: 1px solid var(--rule); }
+  }
+  .fix .said .who {
+    font-family: var(--mono);
+    font-size: 0.64rem;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--ink-faint);
+    margin-bottom: 0.5rem;
+  }
+  .fix blockquote {
+    margin: 0;
+    font-family: var(--display);
+    font-size: 1.02rem;
+    line-height: 1.5;
+    color: var(--ink);
+  }
+  .fix .did { padding: 1.2rem 1.3rem; }
+  .fix .did h3 { margin-bottom: 0.45rem; }
+  .fix .did p { font-size: 0.91rem; color: var(--ink-soft); margin-bottom: 0.6rem; }
+  .fix code {
+    font-family: var(--mono);
+    font-size: 0.8rem;
+    background: var(--surface-sunk);
+    padding: 0.08rem 0.3rem;
+    border-radius: 2px;
+    color: var(--ink);
+  }
+  .fix .whence {
+    font-family: var(--mono);
+    font-size: 0.7rem;
+    color: var(--ink-faint);
+    border-top: 1px solid var(--rule);
+    padding-top: 0.6rem;
+    margin-top: 0.8rem;
+  }
+
+  /* ---------- limits ---------- */
+
+  .limits { display: grid; gap: 0.7rem; margin-top: 1.2rem; }
+  .limit {
+    display: grid;
+    grid-template-columns: 1.4rem 1fr;
+    gap: 0.7rem;
+    font-size: 0.93rem;
+    color: var(--ink-soft);
+    max-width: 68ch;
+  }
+  .limit .mk { color: var(--veto); font-family: var(--mono); }
+  .limit strong { color: var(--ink); font-weight: 600; }
+
+  /* ---------- reuse checklist ---------- */
+
+  .reuse {
+    background: var(--surface);
+    border: 1px solid var(--rule-strong);
+    padding: 1.6rem 1.8rem;
+    margin-top: 1.3rem;
+  }
+  .reuse ol { margin: 0; padding-inline-start: 1.2rem; display: grid; gap: 0.7rem; }
+  .reuse li { font-size: 0.94rem; color: var(--ink-soft); max-width: 62ch; }
+  .reuse li strong { color: var(--ink); font-weight: 600; }
+
+  footer {
+    margin-top: 4rem;
+    padding-top: 1.4rem;
+    border-top: 1px solid var(--rule);
+    font-family: var(--mono);
+    font-size: 0.72rem;
+    color: var(--ink-faint);
+    max-width: 68ch;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    * { animation: none !important; transition: none !important; }
+  }
+</style>
+
+<div class="wrap">
+
+  <header class="masthead">
+    <p class="kicker">Pulse · method note · 2026-09-08</p>
+    <h1>Three Synthetic Buyers</h1>
+    <p class="standfirst">
+      We built the people who decide whether Bank Hapoalim buys this, out of
+      published regulation and the bank's own filings, then let them review our
+      own demo. They found six things. None of them was the thing we expected.
+    </p>
+    <div class="masthead-meta">
+      <span><b>Subject</b> Pulse predictive-maintenance demo</span>
+      <span><b>Prompted by</b> Todoist 6hGrHHG8JrjF3Xjx</span>
+      <span><b>Outcome</b> 6 shipped changes, 1 hypothesis weakened</span>
+    </div>
+  </header>
+
+  <section>
+    <div class="sec-head">
+      <h2>What happened</h2>
+    </div>
+    <p>
+      A task on our board said the demo dashboard should be redesigned around
+      three buyer narratives, because every stakeholder has to filter out the
+      two thirds of the screen that is not for them. That task carried an honest
+      warning in its own description: the diagnosis came from a quick persona
+      simulation run inside a single conversation, against written specs rather
+      than the running product, and should be treated as a hypothesis to
+      sanity-check rather than a defect to fix.
+    </p>
+    <p>
+      So we did the simulation properly. Three agents, each grounded in primary
+      sources, each calibrated against the one real client reaction we have on
+      record, then pointed at our own work. The point was never to get
+      agreement. It was to find out whether the hypothesis survived contact with
+      buyers built from evidence instead of intuition.
+    </p>
+
+    <div class="inversion">
+      <p class="label">The result that mattered</p>
+      <p>
+        It did not. Every persona's lead complaint was that substance they
+        needed was missing, not that the screen was crowded with somebody
+        else's story.
+      </p>
+      <p class="after">
+        The security reviewer objected to a claim that was false about the
+        artifact making it. The facilities buyer objected to a missing statutory
+        calendar and to alerting that duplicated what they already own. The
+        economic sponsor objected to a savings figure with no visible method.
+        Three buyers, three different substantive gaps, and the layout
+        complaint ranked below all of them.
+      </p>
+    </div>
+  </section>
+
+  <section>
+    <div class="sec-head">
+      <h2>How the buyers were built</h2>
+      <span class="sec-note">a real sequence</span>
+    </div>
+    <div class="method">
+      <div class="step">
+        <div class="body">
+          <strong>Research against primary sources only.</strong> Bank of Israel
+          Proper Conduct of Banking Business directives, the bank's own annual
+          report, corporate governance chapter and ESG report, Israeli statutes
+          on electrical and lift inspection, the national cyber directorate's
+          supply-chain methodology. Roughly 4,600 lines of cited findings, with
+          explicit <span class="tag tag-v">not found</span> wherever no source
+          was reachable. Vendor blogs and generic persona articles were barred.
+        </div>
+      </div>
+      <div class="step">
+        <div class="body">
+          <strong>Distil each buyer into a brief</strong> where every line is
+          tagged <span class="tag tag-m">confirmed</span> or
+          <span class="tag tag-i">inferred</span>. This is the load-bearing
+          decision of the whole method. It means a real client conversation
+          later flips one line rather than invalidating a persona, and it stops
+          a plausible guess from being quoted back as a fact about the client.
+        </div>
+      </div>
+      <div class="step">
+        <div class="body">
+          <strong>Keep the agent thin and the facts external.</strong> The agent
+          file carries identity, posture, what the persona must not do, and a
+          fixed output contract. The facts live in the brief it reads. Updating
+          what we know does not mean rewriting three agents.
+        </div>
+      </div>
+      <div class="step">
+        <div class="body">
+          <strong>Give them read-only tools.</strong> Read, glob and grep. No
+          write, no edit, no shell, no network. A reviewer that can change the
+          thing it is reviewing is not a reviewer.
+        </div>
+      </div>
+      <div class="step">
+        <div class="body">
+          <strong>Calibrate before trusting.</strong> Run each persona against a
+          past situation whose real outcome is already known, and check whether
+          it surfaces what actually mattered without being led there. Only then
+          point it at current work.
+        </div>
+      </div>
+    </div>
+
+    <div class="personas">
+      <article class="persona">
+        <p class="seat">Security / IT gatekeeper</p>
+        <h3>“Does this touch anything we're liable for?”</h3>
+        <p class="where">
+          Sits inside the Technology and Computing Division, below board level.
+          Works to Directive 364, which replaces 357, 361 and 363 on 18 May 2026
+          — live migration work, not background.
+        </p>
+        <p class="lead"><span>Lead complaint</span> A permanent security claim that is false about the artifact carrying it.</p>
+      </article>
+
+      <article class="persona">
+        <p class="seat">Facilities operations champion</p>
+        <h3>“Will this stop me firefighting?”</h3>
+        <p class="where">
+          Heads the Logistics Department, which reports into the Finance
+          division, not to the board. Runs a year organised around statutory
+          inspection dates: lifts every six months, the high-rise electrical
+          installation annually.
+        </p>
+        <p class="lead"><span>Lead complaint</span> No statutory calendar, and alerting that duplicates the control systems they already run.</p>
+      </article>
+
+      <article class="persona">
+        <p class="seat">Economic sign-off</p>
+        <h3>“Does this pay for itself?”</h3>
+        <p class="where">
+          Almost certainly a business-operations role holding budget and supplier
+          contracts under a department head, not the CFO. The bank publishes no
+          capital approval threshold at all.
+        </p>
+        <p class="lead"><span>Lead complaint</span> A shekel figure with no visible method, on an estate that is shrinking.</p>
+      </article>
+    </div>
+  </section>
+
+  <section>
+    <div class="sec-head">
+      <h2>The calibration</h2>
+      <span class="sec-note">all three passed</span>
+    </div>
+    <p>
+      Each persona was shown the original mockup as our meeting recording
+      describes it: polished, Hebrew, four tabs, a savings figure, the isolation
+      badge, a footer disclosing simulated data, no backend, no login, and a plan
+      to publish it as a public link anyone could open. The bank's actual
+      objection was withheld.
+    </p>
+
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Persona</th>
+            <th scope="col">Had to raise, unprompted</th>
+            <th scope="col">What it actually said</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Security</th>
+            <td>Deployment, hosting or the absence of authentication</td>
+            <td>Returned a veto resting entirely on the open URL: “the plan puts named bank facilities and their weak points on an open URL under a permanent security claim that is false about the artifact making it.”</td>
+          </tr>
+          <tr>
+            <th scope="row">Operations</th>
+            <td>Alert discipline</td>
+            <td>Quoted our own requirement document back at us and ranked it ahead of the headline claim: “few alerts, correct ones, in the right channel — flooding erodes trust. That is my first test, before any AI claim.”</td>
+          </tr>
+          <tr>
+            <th scope="row">Economic</th>
+            <td>The shekel number and its method, before any feature</td>
+            <td>“How is that cumulative number computed? Walk me through one line of it… a savings number without the recurring cost under it is not a number, it is a headline.”</td>
+          </tr>
+          <tr>
+            <th scope="row">All three</th>
+            <td>Stay at their own altitude</td>
+            <td>None led with layout, spacing or polish, and each explicitly declined to speak for the other two.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p style="margin-top:1.3rem">
+      One bug was caught before the run and is worth carrying forward. The method
+      note that all three agents are instructed to read contained the pass
+      conditions, including the bank's real objection. A persona would have
+      scored well by reciting the answer key rather than by modelling the buyer.
+      The scenario and the pass conditions now live in a file no agent is
+      pointed at.
+    </p>
+  </section>
+
+  <section>
+    <div class="sec-head">
+      <h2>What they found, and what shipped</h2>
+      <span class="sec-note">a set, not a sequence</span>
+    </div>
+    <p>
+      Every finding was checked against the code before it was believed. Much of
+      what the personas objected to in the mockup — no backend, no login, a
+      public URL — the current product had already fixed. What survived was a
+      consistent pattern: places where the system computes something valuable
+      and discards it before the screen.
+    </p>
+
+    <div class="fixes">
+
+      <article class="fix">
+        <div class="said">
+          <p class="who">Operations</p>
+          <blockquote>“The prediction horizon and its accuracy stated on the alert itself, not in the pitch.”</blockquote>
+        </div>
+        <div class="did">
+          <h3>Forecast confidence now reaches the screen</h3>
+          <p>
+            The forecaster has stored its regression fit quality on every
+            prediction since the engine was written, and the interface dropped
+            it. It now renders beside the estimated time to failure, and a weak
+            fit is muted amber so it does not read with the same weight as a
+            strong one.
+          </p>
+          <p class="whence">engine/forecast.py → situation feed → FeedItem.tsx</p>
+        </div>
+      </article>
+
+      <article class="fix">
+        <div class="said">
+          <p class="who">Operations · Security</p>
+          <blockquote>“What does it retain to prove I closed it? … will the record still exist and be tamper-evident a year later?”</blockquote>
+        </div>
+        <div class="did">
+          <h3>The audit trail became readable</h3>
+          <p>
+            The append-only log has been written for months with no human-facing
+            surface at all. There is now a national-manager-only screen behind
+            <code>/admin/audit</code>, paging that reports the full matching
+            total rather than truncating silently, and a null actor that renders
+            as <em>the system</em> — because “nobody did this, the system did” is
+            itself an audit answer.
+          </p>
+          <p class="whence">new: api/audit.py · admin/AuditPage.tsx</p>
+        </div>
+      </article>
+
+      <article class="fix">
+        <div class="said">
+          <p class="who">Operations</p>
+          <blockquote>“Which screen produces something I can put in front of Internal Audit?”</blockquote>
+        </div>
+        <div class="did">
+          <h3>Export, in a format a committee can open</h3>
+          <p>
+            CSV encoded UTF-8 <em>with</em> a byte-order mark, because the log
+            carries Hebrew and a bank committee pack is assembled in Excel on
+            Windows, where a missing mark turns the whole column into mojibake.
+            The response also names who pulled the file.
+          </p>
+          <p class="whence">GET /api/audit/export.csv</p>
+        </div>
+      </article>
+
+      <article class="fix">
+        <div class="said">
+          <p class="who">Operations</p>
+          <blockquote>“The health score — what is the action at 72 that is different from the action at 81? If I cannot triage it, it is worse than nothing.”</blockquote>
+        </div>
+        <div class="did">
+          <h3>The band now says what to do</h3>
+          <p>
+            The score's band drove a text colour, a dot, a ring stroke and a
+            pulsing halo, and no behaviour whatsoever. Each band now carries a
+            distinct instruction, and a test asserts the three are actually
+            different rather than three phrasings of the same shrug.
+          </p>
+          <p class="whence">overview/band.ts → VerdictBanner.tsx</p>
+        </div>
+      </article>
+
+      <article class="fix">
+        <div class="said">
+          <p class="who">Economic</p>
+          <blockquote>“I would rather have a small honest figure than a large simulated one.”</blockquote>
+        </div>
+        <div class="did">
+          <h3>The savings figure shows its arithmetic</h3>
+          <p>
+            The avoided-cost model's own source comment says the point is that
+            the number is <em>explained</em> by naming its components. Nothing
+            exposed the components. The three classes now render as a method line
+            under the stat, and a test asserts the parts sum to the headline
+            figure — if those ever disagree, the screen is lying about its own
+            arithmetic.
+          </p>
+          <p class="whence">scoring/savings.py → situation verdict</p>
+        </div>
+      </article>
+
+      <article class="fix">
+        <div class="said">
+          <p class="who">All three — the only unanimous finding</p>
+          <blockquote>“A permanently displayed security claim reads to me as an invitation to test it.”</blockquote>
+        </div>
+        <div class="did">
+          <h3>The isolation badge leads somewhere</h3>
+          <p>
+            The badge claims a separate cellular network on every screen and said
+            nothing about the path that actually matters: the browser session the
+            reader is using right now. The requirements mandate the badge, so it
+            stays — and now opens a panel that separates what is isolated from
+            what is not, in the buyer's own terms.
+          </p>
+          <p class="whence">new: shell/IsolationDetail.tsx</p>
+        </div>
+      </article>
+
+    </div>
+  </section>
+
+  <section>
+    <div class="sec-head">
+      <h2>What this does not prove</h2>
+      <span class="sec-note">read before reusing</span>
+    </div>
+    <div class="limits">
+      <div class="limit">
+        <span class="mk">→</span>
+        <span><strong>No real buyer confirmed any of it.</strong> These are structured predictions from published evidence. They rank and challenge ideas; they do not confirm them. Nothing here should be repeated to the client as a client view.</span>
+      </div>
+      <div class="limit">
+        <span class="mk">→</span>
+        <span><strong>The calibration judged a static mockup from a written description</strong>, not the deployed product. The six gaps are verified in our own code, but the personas have not yet walked the running system, and their ranking could shift when they do.</span>
+      </div>
+      <div class="limit">
+        <span class="mk">→</span>
+        <span><strong>One confirmed data point is a thin calibration.</strong> We tested against the single recorded client reaction we have. A persona that passes one test is better than one that passed none; it is not validated.</span>
+      </div>
+      <div class="limit">
+        <span class="mk">→</span>
+        <span><strong>Two gaps stayed open in the research.</strong> No incident or enforcement history specific to this client was found, and no comparable facilities tender was retrieved — so no response-time figure anywhere in our material is sourced, and none should be quoted.</span>
+      </div>
+      <div class="limit">
+        <span class="mk">→</span>
+        <span><strong>The dilution hypothesis is weakened, not dead.</strong> Re-sequencing may still help a viewer who opens a share link with nobody presenting. It is simply not the bottleneck the evidence points at, and five of the six fixes are independent of it.</span>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="sec-head">
+      <h2>Doing this again</h2>
+    </div>
+    <div class="reuse">
+      <ol>
+        <li><strong>Pick buyers with veto power, not user archetypes.</strong> The question is who can stop the deal, and those people usually never touch the product.</li>
+        <li><strong>Ground each one in sources that outlive the guess.</strong> Regulation, filings, job postings, published org charts. If the persona's beliefs cannot be traced to a document, they are yours, not theirs.</li>
+        <li><strong>Tag every line confirmed or inferred, and keep the tags visible.</strong> This is what makes the persona improvable instead of merely plausible.</li>
+        <li><strong>Separate facts from agent.</strong> Facts in a brief the agent reads, posture in the agent. New information then costs one edit.</li>
+        <li><strong>Give them no write access.</strong> Advisory means advisory.</li>
+        <li><strong>Calibrate against a known outcome, and hide the answer key.</strong> If the pass conditions live anywhere the agent reads, you are testing recall, not judgment.</li>
+        <li><strong>Make them refuse to speak for each other.</strong> A persona that answers every question is one persona wearing three hats, and it will manufacture the consensus you were trying to avoid.</li>
+        <li><strong>Verify every finding against the code before believing it.</strong> Half of what ours said was already fixed. The half that survived was worth shipping.</li>
+        <li><strong>Let the hypothesis lose.</strong> The run was worth more for what it failed to confirm than for what it found.</li>
+      </ol>
+    </div>
+  </section>
+
+  <footer>
+    Sources, personas and calibration results live in the Pulse repository under
+    docs/research/ and pulse-kb/notes/. The three agent definitions are in
+    .claude/agents/. Claims tagged
+    <span class="tag tag-m">confirmed</span> trace to a primary source;
+    <span class="tag tag-i">inferred</span> marks a reasoned guess awaiting one.
+  </footer>
+
+</div>

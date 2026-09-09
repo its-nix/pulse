@@ -91,6 +91,50 @@ def _month_bounds_il(now: datetime) -> tuple[datetime, datetime]:
     return month_start, month_end
 
 
+async def monthly_savings_breakdown(
+    db: AsyncSession, *, branch_ids: list[int] | None, now: datetime
+) -> dict[str, int]:
+    """`monthly_savings` split into its three incident classes.
+
+    Same query, same scope, same month bounds — the only difference is that
+    each severity contributes its per-class constants separately instead of
+    being summed to one number. `sum(monthly_savings_breakdown(...).values())`
+    equals `monthly_savings(...)` by construction, and a test asserts it.
+
+    Added per the ICP review 2026-09-08. The model's own docstring above
+    already says the point of the additive model is that the number is
+    *explained* by naming its components; until now nothing exposed the
+    components, so the explanation existed only in this file. The economic
+    buyer's first question is how the figure was computed, and a number whose
+    method is one hop away is a different object from one that arrives bare.
+    """
+    month_start, month_end = _month_bounds_il(now)
+
+    stmt = (
+        select(Alert.severity)
+        .select_from(WorkOrder)
+        .join(Alert, WorkOrder.alert_id == Alert.id)
+        .where(
+            WorkOrder.type == WorkOrderType.AI,
+            WorkOrder.status == WorkOrderStatus.DONE,
+            WorkOrder.closed_at.is_not(None),
+            WorkOrder.closed_at >= month_start,
+            WorkOrder.closed_at < month_end,
+        )
+    )
+    if branch_ids is not None:
+        stmt = stmt.where(WorkOrder.branch_id.in_(branch_ids))
+
+    severities = (await db.execute(stmt)).scalars().all()
+
+    totals = {"maintenance": 0, "energy": 0, "prevented_damage": 0}
+    for sev in severities:
+        key = sev.value if isinstance(sev, AlertSeverity) else sev
+        for cls, amount in SAVINGS_ILS.get(key, {}).items():
+            totals[cls] = totals.get(cls, 0) + amount
+    return totals
+
+
 async def monthly_savings(
     db: AsyncSession, *, branch_ids: list[int] | None, now: datetime
 ) -> int:
