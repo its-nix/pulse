@@ -1,8 +1,10 @@
+import { useState } from "react";
 import { Link } from "react-router-dom";
 import auniteLogo from "../assets/aunite-logo.png";
 import { useAuth } from "../auth/AuthContext";
 import { isManagerRole, NATIONAL_MANAGER_ROLE } from "../demo/roles";
 import AlertsBell from "./AlertsBell";
+import IsolationDetail from "./IsolationDetail";
 import MobileMenu from "./MobileMenu";
 import TabNav from "./TabNav";
 import { clockFormatter, useClock } from "./useClock";
@@ -18,6 +20,9 @@ interface HeaderProps {
 export default function Header({ alertsCount = 0 }: HeaderProps) {
   const { user, logout } = useAuth();
   const now = useClock();
+  // ICP review 2026-09-08: all three buyer personas flagged this badge as an unverifiable
+  // standing claim. It stays (the PRD mandates it) but now leads to its own scope.
+  const [isolationOpen, setIsolationOpen] = useState(false);
 
   return (
     <header className="fixed inset-x-0 top-0 z-20 border-b bg-white shadow-sm">
@@ -36,13 +41,20 @@ export default function Header({ alertsCount = 0 }: HeaderProps) {
           </div>
         </div>
 
-        <div className="hidden items-center gap-2 rounded-full bg-emerald-50 px-3 py-1 text-xs font-medium text-emerald-800 md:flex">
+        <button
+          type="button"
+          data-testid="isolation-badge"
+          onClick={() => setIsolationOpen(true)}
+          aria-haspopup="dialog"
+          className="hidden items-center gap-2 rounded-full bg-emerald-50 px-3 py-1 text-xs font-medium text-emerald-800 hover:bg-emerald-100 md:flex"
+        >
           <span
             aria-hidden="true"
             className="h-2.5 w-2.5 rounded-full bg-emerald-500 motion-safe:animate-pulse"
           />
           <span>{SECURITY_BADGE_TEXT}</span>
-        </div>
+          <span aria-hidden="true" className="text-emerald-600">&#9432;</span>
+        </button>
 
         <div className="hidden items-center gap-4 text-sm md:flex">
           <time dir="ltr" aria-label="שעון" className="font-mono tabular-nums text-slate-700">
@@ -74,6 +86,13 @@ export default function Header({ alertsCount = 0 }: HeaderProps) {
               ניהול הרשאות
             </Link>
           )}
+          {/* ICP review 2026-09-08: the audit trail needed a way in. Same national-only gate as
+              the two links above. */}
+          {user?.role === NATIONAL_MANAGER_ROLE && (
+            <Link to="/admin/audit" className="text-xs text-slate-400 hover:text-slate-600">
+              יומן ביקורת
+            </Link>
+          )}
         </div>
 
         {/* Alerts bell (both breakpoints) + mobile-only hamburger, grouped at the row end
@@ -86,6 +105,7 @@ export default function Header({ alertsCount = 0 }: HeaderProps) {
       </div>
 
       <TabNav alertsCount={alertsCount} />
+      <IsolationDetail open={isolationOpen} onClose={() => setIsolationOpen(false)} />
     </header>
   );
 }

@@ -1,5 +1,5 @@
 import type { Band, VerdictOut } from "../api/types";
-import { BAND_RING_STROKE, BAND_TEXT_CLASS } from "../overview/band";
+import { BAND_ACTION_HE, BAND_RING_STROKE, BAND_TEXT_CLASS } from "../overview/band";
 import HealthRing from "../overview/HealthRing";
 
 // KpiOut.tone is a loose backend string ("red"/"orange"/anything else falls back to neutral) —
@@ -43,6 +43,14 @@ export default function VerdictBanner({ verdict }: { verdict: VerdictOut }) {
           </p>
         )}
         <p className="mt-1.5 max-w-2xl text-sm leading-relaxed text-slate-700">{verdict.sentence}</p>
+        {/* What this band means you should do. Without it the score is decoration: the operator
+            asked what the action at 72 is that differs from the action at 81. */}
+        <p
+          data-testid="band-action"
+          className={`mt-1.5 text-sm font-semibold ${BAND_TEXT_CLASS[band]}`}
+        >
+          {BAND_ACTION_HE[band]}
+        </p>
       </div>
 
       {verdict.kpis.length > 0 && (
@@ -51,6 +59,13 @@ export default function VerdictBanner({ verdict }: { verdict: VerdictOut }) {
             <div key={kpi.label}>
               <p className={`text-lg font-bold ${KPI_TONE_CLASS[kpi.tone] ?? "text-slate-900"}`}>{kpi.value}</p>
               <p className="text-xs text-slate-500">{kpi.label}</p>
+              {/* The method under the number. A savings figure the reader cannot reconstruct is
+                  worth less to them than a smaller one they can. */}
+              {kpi.detail && (
+                <p data-testid={`kpi-detail-${kpi.label}`} className="mt-0.5 text-[11px] text-slate-400">
+                  {kpi.detail}
+                </p>
+              )}
             </div>
           ))}
         </div>

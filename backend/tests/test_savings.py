@@ -21,7 +21,12 @@ from app.models.workorder import (
     WorkOrderStatus,
     WorkOrderType,
 )
-from app.scoring.savings import SAVINGS_ILS, monthly_savings, order_savings
+from app.scoring.savings import (
+    SAVINGS_ILS,
+    monthly_savings,
+    monthly_savings_breakdown,
+    order_savings,
+)
 
 IL_TZ = ZoneInfo("Asia/Jerusalem")
 # Fixed "now" for every test in this file (Israel Daylight Time, UTC+3):
@@ -320,3 +325,77 @@ async def test_insight_converted_ai_work_order_does_not_inflate_alert_driven_tot
     assert await monthly_savings(db, branch_ids=None, now=NOW) == order_savings(
         AlertSeverity.CRITICAL
     )
+
+
+# --- breakdown by incident class (ICP review 2026-09-08) ----------------------
+#
+# The additive model's whole justification is that the number is *explained* by
+# naming its components, but nothing exposed the components until now. The
+# economic buyer's first question is how the figure was computed.
+
+
+@pytest.mark.asyncio
+async def test_breakdown_sums_to_the_headline_total(db):
+    """The invariant that makes the breakdown safe to show next to the number:
+    if these two ever disagree, the screen is lying about its own arithmetic."""
+    branch = await _make_branch(db)
+    eq = await _make_equipment(db, branch)
+    assignee = await _make_assignee(db, branch.region)
+    user_id = await _make_user(db)
+    for severity in (AlertSeverity.CRITICAL, AlertSeverity.WARNING, AlertSeverity.CRITICAL):
+        alert = await _make_alert(db, branch, eq, severity=severity)
+        await _make_work_order(db, branch, assignee, alert, user_id, closed_at=NOW)
+    await db.commit()
+
+    total = await monthly_savings(db, branch_ids=None, now=NOW)
+    breakdown = await monthly_savings_breakdown(db, branch_ids=None, now=NOW)
+
+    assert sum(breakdown.values()) == total
+    assert total > 0
+
+
+@pytest.mark.asyncio
+async def test_breakdown_names_the_three_documented_classes(db):
+    branch = await _make_branch(db)
+    eq = await _make_equipment(db, branch)
+    assignee = await _make_assignee(db, branch.region)
+    user_id = await _make_user(db)
+    alert = await _make_alert(db, branch, eq, severity=AlertSeverity.CRITICAL)
+    await _make_work_order(db, branch, assignee, alert, user_id, closed_at=NOW)
+    await db.commit()
+
+    breakdown = await monthly_savings_breakdown(db, branch_ids=None, now=NOW)
+
+    assert set(breakdown) == {"maintenance", "energy", "prevented_damage"}
+    for cls, amount in SAVINGS_ILS[AlertSeverity.CRITICAL.value].items():
+        assert breakdown[cls] == amount
+
+
+@pytest.mark.asyncio
+async def test_breakdown_is_all_zeros_when_nothing_realized(db):
+    """Not an empty dict: the UI decides whether to show the method line, and
+    it needs the shape to be stable to make that decision."""
+    breakdown = await monthly_savings_breakdown(db, branch_ids=None, now=NOW)
+
+    assert breakdown == {"maintenance": 0, "energy": 0, "prevented_damage": 0}
+
+
+@pytest.mark.asyncio
+async def test_breakdown_respects_branch_scope(db):
+    """Same anti-leak contract as the headline figure — a regional manager's
+    method line must not be computed over another region's work orders."""
+    branch = await _make_branch(db)
+    other = await _make_branch(db)
+    eq = await _make_equipment(db, branch)
+    assignee = await _make_assignee(db, branch.region)
+    user_id = await _make_user(db)
+    alert = await _make_alert(db, branch, eq, severity=AlertSeverity.CRITICAL)
+    await _make_work_order(db, branch, assignee, alert, user_id, closed_at=NOW)
+    await db.commit()
+
+    assert sum((await monthly_savings_breakdown(db, branch_ids=[branch.id], now=NOW)).values()) > 0
+    assert (await monthly_savings_breakdown(db, branch_ids=[other.id], now=NOW)) == {
+        "maintenance": 0,
+        "energy": 0,
+        "prevented_damage": 0,
+    }

@@ -155,3 +155,32 @@ test("the mobile drawer omits the admin links for a non-national role", async ()
   expect(within(dialog).queryByRole("link", { name: "פאנל הדגמה" })).not.toBeInTheDocument();
   expect(within(dialog).queryByRole("link", { name: "ניהול הרשאות" })).not.toBeInTheDocument();
 });
+
+// --- isolation badge (ICP review 2026-09-08) ---
+// All three buyer personas flagged the always-on badge as an unverifiable standing claim. It
+// stays (the PRD mandates it) but now leads to its own scope.
+
+test("the isolation badge opens a panel separating what is isolated from what is not", async () => {
+  renderHeader();
+
+  expect(screen.queryByTestId("isolation-detail")).not.toBeInTheDocument();
+
+  fireEvent.click(screen.getByTestId("isolation-badge"));
+
+  const panel = screen.getByTestId("isolation-detail");
+  expect(panel).toHaveTextContent("מבודד");
+  // The security reviewer's actual objection: the badge describes the sensor path and says
+  // nothing about the browser session the reader is using right now.
+  expect(panel).toHaveTextContent(/לא מבודד/);
+  expect(panel).toHaveTextContent(/הגלישה שלך/);
+});
+
+test("the isolation panel closes again", async () => {
+  renderHeader();
+
+  fireEvent.click(screen.getByTestId("isolation-badge"));
+  expect(screen.getByTestId("isolation-detail")).toBeInTheDocument();
+
+  fireEvent.click(screen.getByText("סגירה"));
+  expect(screen.queryByTestId("isolation-detail")).not.toBeInTheDocument();
+});

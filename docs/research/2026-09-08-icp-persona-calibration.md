@@ -237,3 +237,19 @@ unconfirmed hypothesis rather than a diagnosed defect looks correct.
 Carry both findings into the live-demo walk rather than concluding from them
 now: this run judged a static mockup from a written description, not the
 deployed product.
+
+## Write-up
+
+The method and its outcome are written up as a standalone page for reuse on the
+next round of this kind of work: `2026-09-08-synthetic-buyers-method.html`,
+committed alongside this file. Open it in a browser; it has no build step and no
+external dependencies beyond a webfont.
+
+It covers how the three buyers were built and calibrated, the six changes their
+review produced, what the run does not prove, and a nine-point checklist for
+repeating the method.
+
+**On hosting:** this page was briefly published to a hosted URL, which has since
+been deleted. That is exactly why the source lives here — a write-up worth
+reusing should not depend on a link somebody can remove. If it is re-hosted,
+add the URL here; the file in this directory stays the source of truth.

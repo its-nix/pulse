@@ -13,6 +13,9 @@ const InsightsPage = lazy(() => import("./insights/InsightsPage"));
 const EnergyPage = lazy(() => import("./energy/EnergyPage"));
 const DemoPage = lazy(() => import("./demo/DemoPage"));
 const AllowlistPage = lazy(() => import("./admin/AllowlistPage"));
+// ICP review 2026-09-08: the audit log was written since Plan 9 and unreadable by a human.
+// National-manager-only, same gate as the allowlist screen and as the API itself.
+const AuditPage = lazy(() => import("./admin/AuditPage"));
 // Manager-only cross-branch work-plan screen (client request) — reached via the Header's
 // "תכנית עבודה" link, deliberately not a TabNav tab (the 3-tab set stays intact).
 const WorkPlanPage = lazy(() => import("./workplan/WorkPlanPage"));
@@ -78,6 +81,8 @@ function ShellContent() {
             {/* Plan 11 Task 6: national-manager-only allowlist admin screen, reached via
                 Header's "ניהול הרשאות" link or direct navigation. */}
             <Route path="/admin/allowlist" element={<AllowlistPage />} />
+            {/* National-manager-only audit trail; the page itself re-checks the role. */}
+            <Route path="/admin/audit" element={<AuditPage />} />
           </Routes>
         </Suspense>
       </main>
