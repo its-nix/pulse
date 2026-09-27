@@ -129,6 +129,10 @@ direction; who operates the APN and what is that carrier's fourth-party status
 drops (Directive 355 continuity); and is the isolation claim contractual with an
 audit right, or a slide.
 
+Since PR #15 the badge opens a panel showing what is isolated and what is not
+(the browser session is not). See
+[[icp-review-found-discarded-computation-not-narrative-dilution]].
+
 ## Escalation ladder
 
 **[C]** Line-of-business manager plus CISO dialogue on any new third-party
