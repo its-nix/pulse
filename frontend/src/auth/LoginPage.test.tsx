@@ -220,3 +220,30 @@ test("renders the שכחתי סיסמה link when enabled, and it navigates to /
   await userEvent.click(resetLink);
   await waitFor(() => expect(screen.getByText("reset-route-marker")).toBeInTheDocument());
 });
+
+test("public demo: renders a one-click demo sign-in button that signs the visitor in", async () => {
+  const fetchMock = mockFetchRoutes({
+    "/api/me": [{ status: 401, body: { detail: "not_authenticated" } }],
+    "/api/public-demo": [{ status: 200, body: { enabled: true } }],
+    "/api/public-demo/login": [
+      { status: 200, body: { username: "galit.exec", display_name: "גלית", role: "executive", region: null } },
+    ],
+  });
+  const demoLoginCalls = () =>
+    fetchMock.mock.calls.filter(([input]) => String(input) === "/api/public-demo/login").length;
+  renderLogin();
+  const button = await screen.findByRole("button", { name: "כניסה להדגמה" });
+  const before = demoLoginCalls();
+  await userEvent.click(button);
+  await waitFor(() => expect(demoLoginCalls()).toBe(before + 1));
+});
+
+test("does not render the demo sign-in button when public demo is off", async () => {
+  mockFetchRoutes({
+    "/api/me": [{ status: 401, body: { detail: "not_authenticated" } }],
+    "/api/public-demo": [{ status: 200, body: { enabled: false } }],
+  });
+  renderLogin();
+  await screen.findByRole("button", { name: "התחברות" });
+  expect(screen.queryByRole("button", { name: "כניסה להדגמה" })).not.toBeInTheDocument();
+});

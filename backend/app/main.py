@@ -29,6 +29,8 @@ from app.api.notify_ws import router as notify_ws_router
 from app.api.oauth import router as oauth_router
 from app.api.overview import router as overview_router
 from app.api.password_reset import router as password_reset_router
+from app.api.public_demo import PublicDemoGuard
+from app.api.public_demo import router as public_demo_router
 from app.api.push import router as push_router
 from app.api.signup import router as signup_router
 from app.api.situation import router as situation_router
@@ -39,6 +41,7 @@ from app.core.db import SessionLocal
 from app.core.ratelimit import limiter
 from app.demo import service as demo_service
 from app.demo.autopopulate import autopopulate_demo
+from app.demo.reset import reseed_demo
 from app.demo.variance import seed_fleet_variance
 from app.engine.alerts import sync_alerts
 from app.engine.forecast import run_forecast
@@ -394,6 +397,20 @@ async def _run_insights_job() -> None:
         logger.exception("insight regeneration failed")
 
 
+async def _run_public_demo_reseed_job() -> None:
+    """Scheduler callback, registered only when `settings.public_demo` is on:
+    re-seeds the demo state (`app.demo.reset.reseed_demo`) so the public
+    instance always shows a fresh, populated fleet instead of drifting to
+    all-healthy as its storylines recover. Never raises.
+    """
+    try:
+        async with SessionLocal() as db:
+            counts = await reseed_demo(db)
+        logger.info("public demo reseed: %s", counts)
+    except Exception:
+        logger.exception("public demo reseed job failed")
+
+
 async def _run_session_purge_job() -> None:
     """Scheduler callback (Plan 9 Task 2d, spec §7.3): deletes `AuthSession`
     rows past `expires_at` (`app.services.auth.purge_expired_sessions`).
@@ -556,6 +573,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             max_instances=1,
             coalesce=True,
         )
+        if settings.public_demo:
+            scheduler.add_job(
+                _run_public_demo_reseed_job,
+                "interval",
+                hours=settings.public_demo_reseed_hours,
+                max_instances=1,
+                coalesce=True,
+            )
         scheduler.start()
     try:
         yield
@@ -584,6 +609,8 @@ async def _handle_rate_limit(request: Request, exc: Exception) -> Response:
 
 app.add_exception_handler(RateLimitExceeded, _handle_rate_limit)
 app.add_middleware(SlowAPIMiddleware)
+# Inert unless PUBLIC_DEMO is on (see app.api.public_demo).
+app.add_middleware(PublicDemoGuard)
 app.include_router(auth_router)
 app.include_router(oauth_router)
 app.include_router(allowlist_router)
@@ -603,6 +630,7 @@ app.include_router(thresholds_router)
 app.include_router(demo_router)
 app.include_router(insights_router)
 app.include_router(energy_router)
+app.include_router(public_demo_router)
 
 
 @app.get("/healthz")

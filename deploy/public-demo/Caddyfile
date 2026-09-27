@@ -1,0 +1,19 @@
+# Public demo instance — automatic HTTPS for DEMO_DOMAIN (see ./README.md).
+# No /grafana/ route: the ops dashboard is internal-only and not deployed here.
+{$DEMO_DOMAIN} {
+	encode gzip
+	# A demo link is shared by hand; keep it out of search results.
+	header X-Robots-Tag "noindex, nofollow"
+
+	handle /api/* {
+		reverse_proxy backend:8000
+	}
+	handle /healthz {
+		reverse_proxy backend:8000
+	}
+	handle {
+		root * /srv/www
+		try_files {path} /index.html
+		file_server
+	}
+}

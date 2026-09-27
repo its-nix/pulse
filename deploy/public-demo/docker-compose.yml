@@ -1,0 +1,72 @@
+# Public demo instance (VISION Phase 0 item 3) — see ./README.md.
+#
+# A separate compose project from ../docker-compose.yml (own name, own
+# volumes, own network), so it shares nothing with the internal/pilot
+# instance. Synthetic data only. Deliberately wires NO outbound
+# integration: no SMTP, no Google OAuth, no LLM key, no Web Push, no Grafana
+# — nothing here can reach or be reached from anything real.
+name: pulse-demo
+
+services:
+  db:
+    image: timescale/timescaledb:latest-pg16
+    environment:
+      POSTGRES_USER: pdm
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set in .env}
+      POSTGRES_DB: pdm
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pdm -d pdm"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: always
+
+  backend:
+    build: ../../backend
+    environment:
+      DATABASE_URL: postgresql+asyncpg://pdm:${POSTGRES_PASSWORD}@db:5432/pdm
+      ENV: prod
+      SIM_SEED: ${SIM_SEED:-20260709}
+      SIMULATOR_ENABLED: ${SIMULATOR_ENABLED:-true}
+      TICK_SECONDS: ${TICK_SECONDS:-60}
+      FORECAST_MINUTES: ${FORECAST_MINUTES:-10}
+      # The whole point of this project: one-click read-only visitor login,
+      # admin/signup/OAuth surfaces off, periodic re-seed (app/api/public_demo.py).
+      PUBLIC_DEMO: "true"
+      PUBLIC_DEMO_USERNAME: ${PUBLIC_DEMO_USERNAME:-galit.exec}
+      PUBLIC_DEMO_RESEED_HOURS: ${PUBLIC_DEMO_RESEED_HOURS:-6}
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: always
+    read_only: true
+    tmpfs:
+      - /tmp
+
+  caddy:
+    image: caddy:2-alpine
+    # Public on purpose: Caddy obtains a Let's Encrypt cert for DEMO_DOMAIN
+    # automatically (HTTP-01 on :80 / TLS-ALPN-01 on :443), so both ports must
+    # be free on the host and DEMO_DOMAIN's DNS must point at it first.
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      DEMO_DOMAIN: ${DEMO_DOMAIN:?set in .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ../../frontend/dist:/srv/www:ro
+      - caddy_data:/data
+    depends_on:
+      - backend
+    restart: always
+    read_only: true
+    tmpfs:
+      - /config
+      - /tmp
+
+volumes:
+  pgdata:
+  caddy_data:
