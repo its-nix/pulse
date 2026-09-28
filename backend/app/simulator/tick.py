@@ -1,4 +1,4 @@
-"""One fleet tick: writes one Reading per MonitoringPoint of every online-gateway branch.
+"""One fleet tick: writes one Reading per `sim` MonitoringPoint of every online-gateway branch.
 
 Offline-gateway branches are skipped entirely — their points get no reading this
 tick (drives the "N/total online" KPI). Values via `signal.value_at` (batch form).
@@ -37,7 +37,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.fleet import Branch, Equipment, MonitoringPoint
+from app.models.fleet import Branch, Equipment, MonitoringPoint, PointSource
 from app.models.reading import Reading
 from app.simulator.overlay import RunsByEquipment, scenario_value
 from app.simulator.signal import batch_values
@@ -81,7 +81,12 @@ async def run_tick(
             )
             .join(Equipment, MonitoringPoint.equipment_id == Equipment.id)
             .join(Branch, Equipment.branch_id == Branch.id)
-            .where(Branch.gateway_online.is_(True))
+            .where(
+                Branch.gateway_online.is_(True),
+                # Provenance (ingestion spec §5): the simulator writes `sim`
+                # points only — `replay`/`device` points belong to ingest.
+                MonitoringPoint.source == PointSource.SIM.value,
+            )
         )
     ).all()
     points: list[tuple[int, str, float]] = [(r[0], r[1], r[2]) for r in point_rows]

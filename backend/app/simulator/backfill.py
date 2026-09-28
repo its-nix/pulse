@@ -27,7 +27,7 @@ from sqlalchemy import func, insert, select, text
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
-from app.models.fleet import MonitoringPoint
+from app.models.fleet import MonitoringPoint, PointSource
 from app.models.reading import Reading
 from app.simulator.signal import batch_values
 
@@ -86,6 +86,8 @@ async def backfill_history(
     point_rows = (
         await db.execute(
             select(MonitoringPoint.id, MonitoringPoint.parameter, MonitoringPoint.nominal)
+            # Provenance (ingestion spec §5): synthetic history for `sim` points only.
+            .where(MonitoringPoint.source == PointSource.SIM.value)
         )
     ).all()
     points: list[tuple[int, str, float]] = [(r[0], r[1], r[2]) for r in point_rows]

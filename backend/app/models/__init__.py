@@ -10,8 +10,10 @@ from app.models.fleet import (
     BuildingSystem,
     Equipment,
     MonitoringPoint,
+    PointSource,
     Region,
 )
+from app.models.ingest import IngestToken
 from app.models.insight import INSIGHT_ICONS, INSIGHT_LABELS, InsightCard, InsightCategory
 from app.models.notification import MuteRule, NotificationDelivery, OutboxMessage
 from app.models.oauth_state import OAuthState
@@ -49,6 +51,7 @@ __all__ = [
     "FindingKind",
     "FindingSeverity",
     "INSIGHT_ICONS",
+    "IngestToken",
     "INSIGHT_LABELS",
     "InsightCard",
     "InsightCategory",
@@ -58,6 +61,7 @@ __all__ = [
     "OAuthState",
     "OutboxMessage",
     "PasswordResetSession",
+    "PointSource",
     "Reading",
     "Region",
     "Role",
