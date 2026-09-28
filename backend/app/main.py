@@ -48,6 +48,7 @@ from app.engine.alerts import sync_alerts
 from app.engine.forecast import run_forecast
 from app.engine.rules import close_stale_info_findings, evaluate_tick
 from app.engine.seed_thresholds import seed_if_empty
+from app.ingest.liveness import refresh_gateway_liveness
 from app.insights.generate import regenerate as regenerate_insights
 from app.llm.narrate import narrate_new_alerts
 from app.notify.engine import (
@@ -80,8 +81,15 @@ logger = logging.getLogger(__name__)
 
 
 def should_start_scheduler() -> bool:
-    """Scheduler runs only outside tests and when the simulator is enabled."""
-    return settings.simulator_enabled and os.environ.get("ENV", settings.env) != "test"
+    """Scheduler runs outside tests.
+
+    Ingestion spec §5 scheduler split: `simulator_enabled` no longer gates the
+    whole scheduler. With the simulator off (the pilot instance, fed by real
+    gateways through ingest) rules, forecast, notifications, snapshots and the
+    gateway-liveness job keep running; only the simulator's own writes and
+    demo machinery stop (`_run_tick_job`, `_register_jobs`, `lifespan`).
+    """
+    return os.environ.get("ENV", settings.env) != "test"
 
 
 async def _narrate_safely(db: AsyncSession) -> int:
@@ -175,22 +183,30 @@ async def _run_tick_job() -> None:
       - POST-tick, after `sync_alerts` (not before): the P6 mandate (d)
         auto-recovery pair (`_scenario_recovery_safely` — see its own
         docstring for why post-`sync_alerts` specifically).
+
+    Ingestion spec §5 scheduler split: with `simulator_enabled=False` the
+    simulator half (scenario load, outage flag, `run_tick`, scenario
+    recovery) is skipped and the job is just the rules chain over whatever
+    ingest wrote this minute.
     """
     try:
         now = datetime.now(UTC).replace(second=0, microsecond=0)
         async with SessionLocal() as db:
-            runs_by_equipment, outage_branch_ids = await load_active_runs(db)
-            if outage_branch_ids:
-                await demo_service.ensure_outage_offline(db, outage_branch_ids, now=now)
-            rows = await run_tick(
-                db, seed=settings.sim_seed, now=now, runs_by_equipment=runs_by_equipment
-            )
+            rows = recovered = completed = 0
+            if settings.simulator_enabled:
+                runs_by_equipment, outage_branch_ids = await load_active_runs(db)
+                if outage_branch_ids:
+                    await demo_service.ensure_outage_offline(db, outage_branch_ids, now=now)
+                rows = await run_tick(
+                    db, seed=settings.sim_seed, now=now, runs_by_equipment=runs_by_equipment
+                )
             outcome = await evaluate_tick(db, now=now)
             alert_outcome = await sync_alerts(db, now=now)
             notified = await _notify_safely(db, now=now)
             dispatched = await _dispatch_safely(db, now=now)
             narrated = await _narrate_safely(db)
-            recovered, completed = await _scenario_recovery_safely(db, now=now)
+            if settings.simulator_enabled:
+                recovered, completed = await _scenario_recovery_safely(db, now=now)
         logger.info(
             "tick complete: %d rows written; rules opened=%d upgraded=%d closed=%d; "
             "alerts opened=%d deduped=%d closed=%d; notified=%d; dispatched=%d; narrated=%d; "
@@ -412,6 +428,22 @@ async def _run_public_demo_reseed_job() -> None:
         logger.exception("public demo reseed job failed")
 
 
+async def _run_gateway_liveness_job() -> None:
+    """Scheduler callback (ingestion spec §5): derive `Branch.gateway_online`
+    for branches with ingest points from their tokens' `last_seen_at`
+    (`app.ingest.liveness`). Runs regardless of `simulator_enabled`. A no-op
+    on an instance without ingest points. Never raises.
+    """
+    try:
+        now = datetime.now(UTC)
+        async with SessionLocal() as db:
+            online, offline = await refresh_gateway_liveness(db, now=now)
+        if online or offline:
+            logger.info("gateway liveness: online=%d offline=%d", online, offline)
+    except Exception:
+        logger.exception("gateway liveness job failed")
+
+
 async def _run_session_purge_job() -> None:
     """Scheduler callback (Plan 9 Task 2d, spec §7.3): deletes `AuthSession`
     rows past `expires_at` (`app.services.auth.purge_expired_sessions`).
@@ -431,6 +463,106 @@ async def _run_session_purge_job() -> None:
         logger.info("session purge: deleted=%d", purged)
     except Exception:
         logger.exception("session purge job failed")
+
+
+def _register_jobs(scheduler: AsyncIOScheduler) -> None:
+    """Every scheduler job. The tick job always registers: with the simulator
+    off it runs the rules chain only (see `_run_tick_job`)."""
+    scheduler.add_job(
+        _run_tick_job,
+        "interval",
+        seconds=settings.tick_seconds,
+        max_instances=1,
+        coalesce=True,
+    )
+    scheduler.add_job(
+        _run_forecast_job,
+        "interval",
+        minutes=settings.forecast_minutes,
+        max_instances=1,
+        coalesce=True,
+    )
+    scheduler.add_job(
+        _run_notify_maintenance_job,
+        "interval",
+        minutes=settings.notify_maintenance_minutes,
+        max_instances=1,
+        coalesce=True,
+    )
+    scheduler.add_job(
+        _run_push_warning_batch_job,
+        "interval",
+        minutes=settings.push_warning_batch_minutes,
+        max_instances=1,
+        coalesce=True,
+    )
+    scheduler.add_job(
+        _run_score_snapshot_job,
+        CronTrigger(
+            hour=settings.score_snapshot_hour,
+            minute=settings.score_snapshot_minute,
+            timezone=IL_TZ,
+        ),
+        max_instances=1,
+        coalesce=True,
+    )
+    scheduler.add_job(
+        _run_daily_digest_job,
+        CronTrigger(
+            hour=settings.daily_digest_hour,
+            minute=settings.daily_digest_minute,
+            timezone=IL_TZ,
+        ),
+        max_instances=1,
+        coalesce=True,
+    )
+    scheduler.add_job(
+        _run_weekly_digest_job,
+        CronTrigger(
+            day_of_week=settings.weekly_digest_day_of_week,
+            hour=settings.weekly_digest_hour,
+            minute=settings.weekly_digest_minute,
+            timezone=IL_TZ,
+        ),
+        max_instances=1,
+        coalesce=True,
+    )
+    scheduler.add_job(
+        _run_insights_job,
+        CronTrigger(
+            hour=settings.insights_regenerate_hour,
+            minute=settings.insights_regenerate_minute,
+            timezone=IL_TZ,
+        ),
+        max_instances=1,
+        coalesce=True,
+    )
+    scheduler.add_job(
+        _run_session_purge_job,
+        CronTrigger(
+            hour=settings.session_purge_hour,
+            minute=settings.session_purge_minute,
+            timezone=IL_TZ,
+        ),
+        max_instances=1,
+        coalesce=True,
+    )
+    scheduler.add_job(
+        _run_gateway_liveness_job,
+        "interval",
+        minutes=settings.gateway_liveness_minutes,
+        max_instances=1,
+        coalesce=True,
+    )
+    # Re-seeding demo scenarios is simulator machinery (§5 scheduler split).
+    if settings.public_demo and settings.simulator_enabled:
+        scheduler.add_job(
+            _run_public_demo_reseed_job,
+            "interval",
+            hours=settings.public_demo_reseed_hours,
+            max_instances=1,
+            coalesce=True,
+        )
 
 
 @asynccontextmanager
@@ -459,14 +591,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     # Auto-populate demo scenarios so the dashboards show live content by
     # default (a fleet is healthy at rest -> empty feeds). Gated behind
-    # `should_start_scheduler()` (simulator enabled AND not a test run) so the
+    # `should_start_scheduler()` (not a test run) AND `simulator_enabled` so the
     # pytest suite / CI never auto-populate, and `settings.demo_autopopulate`
     # (checked inside `autopopulate_demo`) so a real deploy can opt out.
     # Idempotent — a restart on an already-populated DB is a no-op. Runs after
     # the threshold seed above (its findings need thresholds) and before the
     # scheduler starts. Wrapped in try/except like the seed above: a
     # populate failure must log and let startup continue, never crash boot.
-    if should_start_scheduler():
+    if should_start_scheduler() and settings.simulator_enabled:
         try:
             async with SessionLocal() as populate_db:
                 populated = await autopopulate_demo(populate_db)
@@ -495,93 +627,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # a test fixture set ENV=test, so os.environ is the source of truth here.
     if should_start_scheduler():
         scheduler = AsyncIOScheduler()
-        scheduler.add_job(
-            _run_tick_job,
-            "interval",
-            seconds=settings.tick_seconds,
-            max_instances=1,
-            coalesce=True,
-        )
-        scheduler.add_job(
-            _run_forecast_job,
-            "interval",
-            minutes=settings.forecast_minutes,
-            max_instances=1,
-            coalesce=True,
-        )
-        scheduler.add_job(
-            _run_notify_maintenance_job,
-            "interval",
-            minutes=settings.notify_maintenance_minutes,
-            max_instances=1,
-            coalesce=True,
-        )
-        scheduler.add_job(
-            _run_push_warning_batch_job,
-            "interval",
-            minutes=settings.push_warning_batch_minutes,
-            max_instances=1,
-            coalesce=True,
-        )
-        scheduler.add_job(
-            _run_score_snapshot_job,
-            CronTrigger(
-                hour=settings.score_snapshot_hour,
-                minute=settings.score_snapshot_minute,
-                timezone=IL_TZ,
-            ),
-            max_instances=1,
-            coalesce=True,
-        )
-        scheduler.add_job(
-            _run_daily_digest_job,
-            CronTrigger(
-                hour=settings.daily_digest_hour,
-                minute=settings.daily_digest_minute,
-                timezone=IL_TZ,
-            ),
-            max_instances=1,
-            coalesce=True,
-        )
-        scheduler.add_job(
-            _run_weekly_digest_job,
-            CronTrigger(
-                day_of_week=settings.weekly_digest_day_of_week,
-                hour=settings.weekly_digest_hour,
-                minute=settings.weekly_digest_minute,
-                timezone=IL_TZ,
-            ),
-            max_instances=1,
-            coalesce=True,
-        )
-        scheduler.add_job(
-            _run_insights_job,
-            CronTrigger(
-                hour=settings.insights_regenerate_hour,
-                minute=settings.insights_regenerate_minute,
-                timezone=IL_TZ,
-            ),
-            max_instances=1,
-            coalesce=True,
-        )
-        scheduler.add_job(
-            _run_session_purge_job,
-            CronTrigger(
-                hour=settings.session_purge_hour,
-                minute=settings.session_purge_minute,
-                timezone=IL_TZ,
-            ),
-            max_instances=1,
-            coalesce=True,
-        )
-        if settings.public_demo:
-            scheduler.add_job(
-                _run_public_demo_reseed_job,
-                "interval",
-                hours=settings.public_demo_reseed_hours,
-                max_instances=1,
-                coalesce=True,
-            )
+        _register_jobs(scheduler)
         scheduler.start()
     try:
         yield

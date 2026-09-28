@@ -39,8 +39,8 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.finding import Finding, FindingKind, FindingSeverity
 from app.core.config import settings
+from app.models.finding import Finding, FindingKind, FindingSeverity
 from app.models.fleet import Equipment, MonitoringPoint, PointSource
 from app.models.reading import Reading
 from app.models.threshold import ThresholdConfig
