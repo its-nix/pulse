@@ -137,6 +137,13 @@ Full rationale (constrained vs. unconstrained pick, migration cost, why not a
 custom dashboard): the `grafana-vs-custom-ops-dashboard` kb note on the
 `kb-bootstrap` branch (not yet merged to `main` as of this PR).
 
+## Public demo instance
+
+A separate, public, synthetic-data instance (`PUBLIC_DEMO=true`) with its
+own compose project, runbook and hosting recommendation:
+[`public-demo/README.md`](public-demo/README.md). This file's stack leaves
+`PUBLIC_DEMO` unset, so it is unaffected.
+
 ## Reset demo state
 Later plans add a snapshot-based reset; for now: `docker compose down -v && ` first-boot steps again.
 

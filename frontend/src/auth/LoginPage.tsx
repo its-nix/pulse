@@ -3,7 +3,7 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 import { apiFetch, ApiError } from "../api/client";
 import auniteLogo from "../assets/aunite-logo.png";
 import type { GoogleEnabledResponse, PasswordResetEnabled, SignupEnabled } from "../api/types";
-import { useAuth } from "./AuthContext";
+import { useAuth, type PublicDemoStatus } from "./AuthContext";
 
 /** Hebrew messages for `?auth_error=` landings from the Google OAuth callback (Plan 11 Task 3). */
 const AUTH_ERROR_MESSAGES: Record<string, string> = {
@@ -35,7 +35,7 @@ function GoogleIcon() {
 }
 
 export default function LoginPage() {
-  const { login } = useAuth();
+  const { login, demoLogin } = useAuth();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const [username, setUsername] = useState("");
@@ -46,6 +46,7 @@ export default function LoginPage() {
   const [googleEnabled, setGoogleEnabled] = useState(false);
   const [signupEnabled, setSignupEnabled] = useState(false);
   const [resetEnabled, setResetEnabled] = useState(false);
+  const [publicDemo, setPublicDemo] = useState(false);
   const [authErrorMessage, setAuthErrorMessage] = useState<string | null>(null);
 
   // Optional-feature pattern (same as push/VAPID): the button only renders when the backend has
@@ -97,6 +98,34 @@ export default function LoginPage() {
       cancelled = true;
     };
   }, []);
+
+  // Public demo instance only (backend PUBLIC_DEMO=true): a visitor who logged out gets a
+  // one-click way back in as the read-only demo account.
+  useEffect(() => {
+    let cancelled = false;
+    apiFetch<PublicDemoStatus>("/api/public-demo")
+      .then((result) => {
+        if (!cancelled) setPublicDemo(result.enabled);
+      })
+      .catch(() => {
+        if (!cancelled) setPublicDemo(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  async function onDemoLogin() {
+    setBusy(true);
+    setError(null);
+    try {
+      await demoLogin();
+    } catch {
+      setError("כניסת ההדגמה אינה זמינה כרגע");
+    } finally {
+      setBusy(false);
+    }
+  }
 
   // The OAuth callback (Plan 11 Task 3) redirects failures back here as `/?auth_error=denied|oidc`.
   // Surface the Hebrew message once, then strip the param so a refresh doesn't re-show it.
@@ -168,6 +197,12 @@ export default function LoginPage() {
                   className="w-full rounded bg-blue-700 p-2 text-white disabled:opacity-50">
             התחברות
           </button>
+          {publicDemo && (
+            <button type="button" onClick={onDemoLogin} disabled={busy}
+                    className="mt-3 w-full rounded border border-blue-700 p-2 text-blue-700 disabled:opacity-50">
+              כניסה להדגמה
+            </button>
+          )}
           {resetEnabled && (
             <div className="mt-3 text-center">
               <button

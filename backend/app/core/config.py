@@ -197,5 +197,20 @@ class Settings(BaseSettings):
     smtp_from: str = ""
     smtp_starttls: bool = True
 
+    # Public demo mode (VISION Phase 0 item 3; `app.api.public_demo`): a
+    # public, synthetic-data instance a prospect opens from a link. OFF by
+    # default, so the existing tailnet deploy is unchanged. When True:
+    #   * `POST /api/public-demo/login` signs any visitor in as
+    #     `public_demo_username`, which must be a read-only EXECUTIVE account
+    #     (refused otherwise — see that module);
+    #   * account admin (allowlist, audit) and every self-service / third-party
+    #     identity flow (signup, password reset, Google OAuth) answer 404;
+    #   * the demo state is re-seeded every `public_demo_reseed_hours`
+    #     (`app.demo.reset.reseed_demo`), so the fleet never drifts to a
+    #     flat, all-healthy picture.
+    public_demo: bool = False
+    public_demo_username: str = "galit.exec"
+    public_demo_reseed_hours: int = 6
+
 
 settings = Settings()

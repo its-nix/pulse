@@ -55,6 +55,8 @@ from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import Base
+from app.demo.autopopulate import autopopulate_demo
+from app.demo.variance import seed_fleet_variance
 from app.models.alert import Alert
 from app.models.finding import Finding
 from app.models.scenario import ScenarioRun
@@ -99,6 +101,19 @@ async def reset_demo_state(db: AsyncSession) -> dict[str, int]:
         findings_deleted,
         scenario_runs_deleted,
     )
+    return counts
+
+
+async def reseed_demo(db: AsyncSession) -> dict[str, int]:
+    """The documented re-seed workflow as one call: `reset_demo_state` ->
+    `autopopulate_demo` -> `seed_fleet_variance`. Used by the public demo
+    instance's periodic job (`app.main`, `settings.public_demo`) so the fleet
+    always shows a fresh, populated baseline. Both seeders keep their own
+    config flags (`demo_autopopulate`, `demo_variance`).
+    """
+    counts = await reset_demo_state(db)
+    counts["scenarios_triggered"] = await autopopulate_demo(db)
+    counts["variance_findings_seeded"] = await seed_fleet_variance(db)
     return counts
 
 
