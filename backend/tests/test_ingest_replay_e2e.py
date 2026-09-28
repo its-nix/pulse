@@ -34,6 +34,7 @@ from app.ingest import service as ingest_service
 from app.models.finding import Finding, FindingKind
 from app.models.fleet import Branch, BranchSize, Equipment, MonitoringPoint, Region
 from app.models.reading import Reading
+from app.simulator.backfill import _refresh_caggs
 
 FIXTURES = Path(__file__).parent / "fixtures" / "ingest"
 BODIES = FIXTURES / "compressor_bearing_14d.jsonl"
@@ -117,7 +118,12 @@ async def test_replayed_bearing_wear_opens_a_trend_finding_matching_ground_truth
         derived = await point_id(db, branch.id, phase)
         assert (await db.execute(count.where(Reading.point_id == derived))).scalar_one() == n_ts
 
-    # forecast over readings_hourly, exactly as for any other point
+    # forecast over readings_hourly, exactly as for any other point. In
+    # production the cagg refresh policy (3-day window) re-materializes late
+    # rows via TimescaleDB's invalidation log; here an earlier test may have
+    # already materialized past this fixture's dates, so refresh explicitly
+    # (same as tests/test_forecast.py).
+    await _refresh_caggs(db)
     await run_forecast(db, now=CLOCK)
     vib = await point_id(db, branch.id, "vibration_rms")
     finding = (
