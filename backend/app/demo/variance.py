@@ -80,7 +80,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.models.finding import Finding, FindingKind, FindingSeverity
-from app.models.fleet import Branch, BuildingSystem, Equipment, MonitoringPoint
+from app.models.fleet import Branch, BuildingSystem, Equipment, MonitoringPoint, PointSource
 
 logger = logging.getLogger(__name__)
 
@@ -163,6 +163,19 @@ async def _branches_with_open_findings(db: AsyncSession) -> set[int]:
     return set(rows)
 
 
+async def _branches_with_ingest_points(db: AsyncSession) -> set[int]:
+    """Branches with at least one non-`sim` point: never seeded."""
+    rows = (
+        await db.execute(
+            select(Equipment.branch_id)
+            .join(MonitoringPoint, MonitoringPoint.equipment_id == Equipment.id)
+            .where(MonitoringPoint.source != PointSource.SIM.value)
+            .distinct()
+        )
+    ).scalars().all()
+    return set(rows)
+
+
 async def seed_fleet_variance(db: AsyncSession) -> int:
     """Seed open `Finding` rows of varying severity across a deterministic
     spread of branches so the fleet score distribution looks realistic.
@@ -172,14 +185,17 @@ async def seed_fleet_variance(db: AsyncSession) -> int:
     `autopopulate_demo` and a re-run is a no-op). Returns the number of
     findings created.
     """
-    if not settings.demo_variance:
+    # Synthetic findings exist only where the simulator writes. With it off (a
+    # pilot instance) or on a branch with any replay/device point, a seeded
+    # finding would read as real evidence (ingestion spec §5).
+    if not settings.demo_variance or not settings.simulator_enabled:
         return 0
 
     branch_ids = (await db.execute(select(Branch.id).order_by(Branch.id))).scalars().all()
     if not branch_ids:
         return 0
 
-    skip = await _branches_with_open_findings(db)
+    skip = await _branches_with_open_findings(db) | await _branches_with_ingest_points(db)
     eligible = [b for b in branch_ids if b not in skip]
     if not eligible:
         return 0

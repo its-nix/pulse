@@ -18,7 +18,15 @@ from app.engine.seed_thresholds import DEFAULT_THRESHOLDS, seed_if_empty
 from app.models.alert import Alert, AlertStatus
 from app.models.audit import AuditLog
 from app.models.finding import Finding
-from app.models.fleet import Branch, BranchSize, BuildingSystem, Equipment, MonitoringPoint, Region
+from app.models.fleet import (
+    Branch,
+    BranchSize,
+    BuildingSystem,
+    Equipment,
+    MonitoringPoint,
+    PointSource,
+    Region,
+)
 from app.models.notification import MuteRule, NotificationDelivery, OutboxMessage
 from app.models.reading import Reading
 from app.models.scenario import ScenarioRun, ScenarioStatus
@@ -280,6 +288,44 @@ async def test_full_reset_deletion_scope(client, db):
     # --- demo-session audit rows themselves are KEPT (honesty) --------------
     all_audit = (await db.execute(select(func.count()).select_from(AuditLog))).scalar_one()
     assert all_audit > 1  # scenario_triggered, scenario_auto_recovery, demo_reset, etc. all survive
+
+
+@pytest.mark.asyncio
+async def test_reset_never_deletes_non_sim_readings(client, db):
+    """Ingestion spec §5: the demo reset is the one code path that deletes
+    readings, so it must never touch a `replay`/`device` point — even one on
+    equipment a scenario touched, inside the reset window."""
+    await login_as(client, db, Role.NATIONAL_MANAGER, username="national")
+    user_id = await user_id_for(db, "national")
+    mess = await build_scenario_mess(db, user_id=user_id)
+
+    evidence = MonitoringPoint(
+        equipment_id=mess["equipment"].id,
+        parameter="vibration_rms",
+        unit="mm/s",
+        nominal=2.2,
+        source=PointSource.DEVICE,
+        external_key="compressor-1/vibration_rms",
+    )
+    db.add(evidence)
+    await db.flush()
+    evidence_ts = NOW + timedelta(minutes=30)
+    db.add(Reading(ts=evidence_ts, point_id=evidence.id, value=3.1, quality=0))
+    await db.commit()
+
+    resp = await client.post("/api/demo/reset", json={})
+    assert resp.status_code == 200
+
+    sim_left = (
+        await db.execute(
+            select(func.count()).select_from(Reading).where(Reading.point_id == mess["point"].id)
+        )
+    ).scalar_one()
+    assert sim_left == 0
+    kept = (
+        await db.execute(select(Reading.ts).where(Reading.point_id == evidence.id))
+    ).scalars().all()
+    assert kept == [evidence_ts]
 
 
 @pytest.mark.asyncio

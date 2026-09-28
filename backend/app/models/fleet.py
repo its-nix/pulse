@@ -35,6 +35,22 @@ class BuildingSystem(enum.StrEnum):
     ENVIRONMENT = "environment"
 
 
+class PointSource(enum.StrEnum):
+    """Who is allowed to write a monitoring point's readings (ingestion spec §5).
+
+    Exactly one kind of writer per point, and it never changes (a DB trigger
+    rejects any UPDATE of `monitoring_points.source`): `sim` points are written
+    only by the simulator (`run_tick`/`backfill`), `replay` and `device` points
+    only through `POST /api/ingest/v1/readings` by a token of the same source.
+    Stored as a plain string, not a PG enum (project convention, memory
+    `alembic-enum-downgrade-pitfall`); a CHECK constraint closes the set.
+    """
+
+    SIM = "sim"
+    REPLAY = "replay"
+    DEVICE = "device"
+
+
 class Branch(Base):
     __tablename__ = "branches"
 
@@ -78,3 +94,16 @@ class MonitoringPoint(Base):
     parameter: Mapped[str] = mapped_column(String(32), index=True)
     unit: Mapped[str] = mapped_column(String(16))
     nominal: Mapped[float] = mapped_column(Float)
+    # Provenance (ingestion spec §5): see `PointSource`. Existing points were
+    # migrated to `sim`. Because a point's source never changes, `point_id`
+    # alone tells where every `readings` row came from — no per-row column on
+    # the compressed hypertable.
+    source: Mapped[str] = mapped_column(
+        String(8), default=PointSource.SIM.value, server_default=PointSource.SIM.value
+    )
+    # Branch-relative point key (`<equipment-key>/<parameter>`) that an ingest
+    # adapter addresses this point by; the branch comes from the token.
+    # NULL for `sim` points. Unique within a branch (app-enforced by
+    # `app.ingest.cli map-point`: the branch lives on `equipment`, so a plain
+    # column UNIQUE cannot express it).
+    external_key: Mapped[str | None] = mapped_column(String(64), default=None, index=True)

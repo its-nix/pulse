@@ -13,6 +13,8 @@ def test_catalog_covers_all_parameters():
         "phase_load_l3", "thd", "panel_temp", "ups_impedance", "ups_battery_temp",
         "comms_temp", "comms_humidity", "flood", "energy_kw", "hvac_runtime",
         "lobby_temp", "lobby_humidity", "water_flow", "lighting_kw",
+        # ingest-only main-panel current (ingestion spec §6.6)
+        "panel_current_l1", "panel_current_l2", "panel_current_l3",
     }
     assert set(PARAMS) == expected
 

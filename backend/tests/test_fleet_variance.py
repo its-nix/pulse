@@ -211,3 +211,60 @@ async def test_seed_respects_disabled_flag(db, monkeypatch):
     created = await seed_fleet_variance(db)
     assert created == 0
     assert await _open_finding_count(db) == 0
+
+
+@pytest.mark.asyncio
+async def test_seed_is_off_when_the_simulator_is_off(db, monkeypatch):
+    """A pilot instance runs with the simulator off and real branches fed by
+    ingest. Synthetic findings seeded there would read as real evidence."""
+    from app.demo import variance as variance_module
+
+    monkeypatch.setattr(variance_module.settings, "simulator_enabled", False)
+    await make_fleet(db, 40)
+
+    created = await seed_fleet_variance(db)
+    assert created == 0
+    assert await _open_finding_count(db) == 0
+
+
+@pytest.mark.asyncio
+async def test_seed_never_touches_a_branch_with_ingest_points(db):
+    """Even on a simulator instance (e.g. a labelled replay branch on the public
+    demo), a branch with any replay/device point gets no synthetic findings."""
+    from app.models.fleet import PointSource
+
+    branches = await make_fleet(db, 40)
+    ingest_branch_ids = set()
+    for branch, source in zip(
+        branches[:20], [PointSource.REPLAY, PointSource.DEVICE] * 10, strict=True
+    ):
+        eq = Equipment(
+            branch_id=branch.id, system=BuildingSystem.ELECTRICAL, kind="panel", label="ingest"
+        )
+        db.add(eq)
+        await db.flush()
+        db.add(
+            MonitoringPoint(
+                equipment_id=eq.id,
+                parameter="current",
+                unit="A",
+                nominal=10.0,
+                source=source.value,
+            )
+        )
+        ingest_branch_ids.add(branch.id)
+    await db.commit()
+
+    created = await seed_fleet_variance(db)
+    assert created > 0  # the sim-only half still gets its variance
+    touched = set(
+        (
+            await db.execute(
+                select(Equipment.branch_id)
+                .join(MonitoringPoint, MonitoringPoint.equipment_id == Equipment.id)
+                .join(Finding, Finding.monitoring_point_id == MonitoringPoint.id)
+                .where(Finding.closed_at.is_(None))
+            )
+        ).scalars()
+    )
+    assert touched.isdisjoint(ingest_branch_ids)

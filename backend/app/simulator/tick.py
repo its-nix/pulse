@@ -1,10 +1,10 @@
-"""One fleet tick: writes one Reading per MonitoringPoint of every online-gateway branch.
+"""One fleet tick: writes one Reading per `sim` MonitoringPoint of every online-gateway branch.
 
 Offline-gateway branches are skipped entirely — their points get no reading this
 tick (drives the "N/total online" KPI). Values via `signal.value_at` (batch form).
-Chunked multi-row INSERT (single VALUES-list statement per chunk, not
-executemany — see `run_tick` for why): at ~6.5k rows/tick, COPY would be
-overkill.
+Written through the shared `app.services.readings.insert_readings` (also
+used by HTTP ingest): chunked multi-row INSERT, see that module for why. At
+~6.5k rows/tick, COPY would be overkill.
 
 DUPLICATE-TICK ASSUMPTIONS:
   - readings PK is (ts, point_id); the insert uses ON CONFLICT DO NOTHING, so
@@ -30,21 +30,14 @@ used, just driven by the scenario instead of an operator.
 """
 
 from datetime import UTC, datetime
-from typing import cast
 
-from sqlalchemy import Table, select
-from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.engine import CursorResult
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.fleet import Branch, Equipment, MonitoringPoint
-from app.models.reading import Reading
+from app.models.fleet import Branch, Equipment, MonitoringPoint, PointSource
+from app.services.readings import ReadingRow, insert_readings
 from app.simulator.overlay import RunsByEquipment, scenario_value
 from app.simulator.signal import batch_values
-
-# 4 bind params per row; postgres wire protocol caps one Bind message at 32,767
-# params -> ceiling 8,191 rows per multi-row INSERT. 8,000 leaves margin.
-_INSERT_CHUNK = 8_000
 
 
 async def run_tick(
@@ -81,7 +74,12 @@ async def run_tick(
             )
             .join(Equipment, MonitoringPoint.equipment_id == Equipment.id)
             .join(Branch, Equipment.branch_id == Branch.id)
-            .where(Branch.gateway_online.is_(True))
+            .where(
+                Branch.gateway_online.is_(True),
+                # Provenance (ingestion spec §5): the simulator writes `sim`
+                # points only — `replay`/`device` points belong to ingest.
+                MonitoringPoint.source == PointSource.SIM.value,
+            )
         )
     ).all()
     points: list[tuple[int, str, float]] = [(r[0], r[1], r[2]) for r in point_rows]
@@ -99,28 +97,11 @@ async def run_tick(
                 point_rows, values, strict=True
             )
         ]
-    records = [
+    records: list[ReadingRow] = [
         {"ts": now, "point_id": point_id, "value": value, "quality": 0}
         for (point_id, _parameter, _nominal), value in zip(points, values, strict=True)
     ]
 
-    # NOTE: `.values(records[...])` builds one multi-row INSERT statement per
-    # chunk (not executemany). This is required for `result.rowcount` to be
-    # meaningful: the asyncpg SQLAlchemy dialect returns -1 for executemany
-    # (i.e. `db.execute(stmt, list_of_params)`), so ON CONFLICT DO NOTHING's
-    # actual-inserted count would be unrecoverable that way. Also uses the
-    # underlying Table (`Reading.__table__`), not the ORM-mapped `Reading`
-    # class, to avoid SQLAlchemy's ORM bulk-insert path (which returns an
-    # IteratorResult with no usable `.rowcount` at all).
-    readings_table = cast(Table, Reading.__table__)
-    written = 0
-    for i in range(0, len(records), _INSERT_CHUNK):
-        chunk = records[i : i + _INSERT_CHUNK]
-        stmt = insert(readings_table).values(chunk).on_conflict_do_nothing(
-            index_elements=["ts", "point_id"]
-        )
-        result = cast(CursorResult, await db.execute(stmt))
-        written += result.rowcount
-
+    written, _duplicates = await insert_readings(db, records)
     await db.commit()
     return written

@@ -1,6 +1,6 @@
 """Region-scoped branches read API (spec §7.4)."""
 
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
@@ -10,9 +10,26 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import CurrentUser
 from app.api.rbac import region_filter
 from app.core.db import get_db
-from app.models.fleet import Branch, Equipment, MonitoringPoint
+from app.models.fleet import Branch, Equipment, MonitoringPoint, PointSource
 
 router = APIRouter(prefix="/api")
+
+DataMode = Literal["simulated", "replay", "live", "mixed"]
+
+_MODE_BY_SOURCE: dict[str, DataMode] = {
+    PointSource.SIM.value: "simulated",
+    PointSource.REPLAY.value: "replay",
+    PointSource.DEVICE.value: "live",
+}
+
+
+def data_mode(sources: set[str]) -> DataMode:
+    """A branch's data mode from its points' provenance (ingestion spec §5):
+    one source -> that source's mode, several -> `mixed`. A branch with no
+    points yet reads as `simulated` (nothing real has been mapped)."""
+    if len(sources) > 1:
+        return "mixed"
+    return _MODE_BY_SOURCE[next(iter(sources), PointSource.SIM.value)]
 
 
 class BranchOut(BaseModel):
@@ -22,6 +39,7 @@ class BranchOut(BaseModel):
     size: str
     gateway_online: bool
     points: int
+    data_mode: DataMode
 
 
 class BranchPointOut(BaseModel):
@@ -32,6 +50,7 @@ class BranchPointOut(BaseModel):
     equipment_id: int
     equipment_label: str
     system: str
+    source: str
 
 
 @router.get("/branches", response_model=list[BranchOut])
@@ -40,8 +59,11 @@ async def list_branches(
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> list[BranchOut]:
     points_count = func.count(MonitoringPoint.id).label("points")
+    sources = func.array_remove(
+        func.array_agg(func.distinct(MonitoringPoint.source)), None
+    ).label("sources")
     stmt = (
-        select(Branch, points_count)
+        select(Branch, points_count, sources)
         .outerjoin(Equipment, Equipment.branch_id == Branch.id)
         .outerjoin(MonitoringPoint, MonitoringPoint.equipment_id == Equipment.id)
         .group_by(Branch.id)
@@ -60,8 +82,9 @@ async def list_branches(
             size=branch.size.value,
             gateway_online=branch.gateway_online,
             points=points,
+            data_mode=data_mode(set(branch_sources)),
         )
-        for branch, points in rows
+        for branch, points, branch_sources in rows
     ]
 
 
@@ -95,6 +118,7 @@ async def list_branch_points(
             equipment_id=equipment_id,
             equipment_label=label,
             system=system.value,
+            source=point.source,
         )
         for point, equipment_id, label, system in rows
     ]

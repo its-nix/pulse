@@ -57,7 +57,7 @@ from app.engine import seed_thresholds
 from app.models.alert import Alert
 from app.models.audit import AuditLog
 from app.models.finding import Finding
-from app.models.fleet import Branch, Equipment, MonitoringPoint
+from app.models.fleet import Branch, Equipment, MonitoringPoint, PointSource
 from app.models.notification import MuteRule, NotificationDelivery, OutboxMessage
 from app.models.reading import Reading
 from app.models.scenario import ScenarioRun, ScenarioStatus
@@ -783,7 +783,10 @@ async def perform_reset(
                 for row in (
                     await db.execute(
                         select(MonitoringPoint.id).where(
-                            MonitoringPoint.equipment_id.in_(touched_equipment_ids)
+                            MonitoringPoint.equipment_id.in_(touched_equipment_ids),
+                            # Ingestion spec §5: the ONE code path that deletes
+                            # readings must never destroy replay/device evidence.
+                            MonitoringPoint.source == PointSource.SIM.value,
                         )
                     )
                 ).all()
