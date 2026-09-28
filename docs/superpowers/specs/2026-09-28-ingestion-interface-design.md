@@ -364,5 +364,8 @@ adapter waits for A-Unite's answer.
 6. **Cadence:** is one value per minute acceptable to A-Unite's hardware and data
    plan (cellular?), or does it only report every 5 or 15 minutes? If it's
    coarser, the rule window and forecast minimums need a second look.
-7. **Demo replay branch:** is Lior OK showing a clearly labeled "replay" branch on
-   the public demo, or should replay stay in tests and staging only?
+7. ~~**Demo replay branch:** is Lior OK showing a clearly labeled "replay" branch on
+   the public demo, or should replay stay in tests and staging only?~~
+   **Resolved 2026-09-28 (Lior): yes.** One labelled replay branch, and no
+   per-branch "simulated" badges, just one "all data is simulated" line. Shipped
+   in #27.
