@@ -1,0 +1,9 @@
+{
+  "url": "https://pulse.example/api/ingest/v1/readings",
+  "channels": {
+    "ct1": {"point": "panel-main/current_l1", "unit": "A", "scale": 0.01},
+    "ct2": {"point": "panel-main/current_l2", "unit": "A", "scale": 0.01},
+    "ct3": {"point": "panel-main/current_l3", "unit": "A", "scale": 0.01},
+    "vib1": {"point": "compressor-1/vibration_rms", "unit": "mm/s"}
+  }
+}
