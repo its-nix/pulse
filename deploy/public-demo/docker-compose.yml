@@ -37,6 +37,16 @@ services:
       PUBLIC_DEMO: "true"
       PUBLIC_DEMO_USERNAME: ${PUBLIC_DEMO_USERNAME:-galit.exec}
       PUBLIC_DEMO_RESEED_HOURS: ${PUBLIC_DEMO_RESEED_HOURS:-6}
+      # Neutral branding and the one "all data is simulated" line
+      # (app/api/branding.py). The backend defaults are the private
+      # instance's branding, so these must stay set here.
+      BRAND_PRODUCT_NAME: ${BRAND_PRODUCT_NAME:-Pulse}
+      BRAND_ORG_NAME: ${BRAND_ORG_NAME:-בנק לדוגמה}
+      BRAND_PARTNER_LOGO: ${BRAND_PARTNER_LOGO:-false}
+      BRAND_DATA_NOTICE: ${BRAND_DATA_NOTICE:-כל הנתונים בהדגמה זו מדומים}
+      # Synthetic-only, enforced in code (ingestion spec §5): a `device`
+      # token or point can never be created here. Not overridable on purpose.
+      INGEST_ALLOWED_SOURCES: replay
     depends_on:
       db:
         condition: service_healthy
@@ -66,6 +76,46 @@ services:
     tmpfs:
       - /config
       - /tmp
+
+  # The labelled replay branch (README "Replay branch"): synth physics data
+  # posted through the real ingest path, POST /api/ingest/v1/readings with a
+  # `replay` token, like a live gateway. Off unless the `replay` profile is
+  # on (COMPOSE_PROFILES=replay in .env). Each run seeds the last 24 h, then
+  # sends one reading set a minute for a 14-day bearing-wear storyline; when
+  # it ends (or the backend stays down past the retry budget) the loop starts
+  # a fresh one, and the 24 h catch-up fills any gap.
+  replay:
+    profiles: ["replay"]
+    build:
+      context: ../../synth
+      dockerfile_inline: |
+        FROM python:3.12-slim
+        RUN pip install --no-cache-dir uv
+        WORKDIR /srv
+        COPY pyproject.toml uv.lock ./
+        RUN uv sync --frozen --no-dev --no-install-project
+        COPY synth ./synth
+        RUN useradd -r -u 10001 replay
+        USER replay
+    environment:
+      # Printed once by `python -m app.ingest.cli issue ... --source replay`.
+      PULSE_INGEST_TOKEN: ${REPLAY_INGEST_TOKEN:-}
+    command:
+      - sh
+      - -c
+      - |
+        while :; do
+          /srv/.venv/bin/python -m synth.replay \
+            --url http://backend:8000/api/ingest/v1/readings \
+            --instance compressor-00050 --seed 50 --start now-24h --days 14 \
+            --cadence 60 --speed realtime \
+            --equipment-key compressor-1 --panel-key panel-main
+          sleep 60
+        done
+    depends_on:
+      - backend
+    restart: always
+    read_only: true
 
 volumes:
   pgdata:

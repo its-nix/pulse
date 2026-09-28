@@ -7,6 +7,11 @@ mappings, with no UI. Runnable as `python -m app.ingest.cli <command> ...`.
     list
     map-point --branch ID --key EQUIPMENT-KEY/PARAM --parameter PARAM
               --source replay|device [--equipment ID] [--rated-current-a AMPS]
+    add-branch --name NAME --region REGION [--size small|medium|large]
+              [--address TEXT]
+              Creates an EMPTY branch (no simulated equipment) for ingest
+              points, e.g. the public demo's labelled replay branch; prints
+              its id on the last line.
 
 Same shape as `app.demo.cli`: each subcommand opens its own session, and any
 error exits nonzero with the reason on stderr. `issue`/`revoke` are
@@ -41,7 +46,15 @@ from app.core.config import settings
 from app.core.security import hash_token
 from app.ingest.service import DERIVED_PHASE_LOAD, TOKEN_PREFIX, allowed_sources
 from app.models.audit import AuditLog
-from app.models.fleet import Branch, BuildingSystem, Equipment, MonitoringPoint, PointSource
+from app.models.fleet import (
+    Branch,
+    BranchSize,
+    BuildingSystem,
+    Equipment,
+    MonitoringPoint,
+    PointSource,
+    Region,
+)
 from app.models.ingest import IngestToken
 from app.simulator.catalog import PARAMS
 
@@ -232,6 +245,31 @@ async def _cmd_map_point(args: argparse.Namespace, session_factory: SessionFacto
     return 0
 
 
+async def _cmd_add_branch(args: argparse.Namespace, session_factory: SessionFactory) -> int:
+    async with session_factory() as db:
+        taken = (await db.execute(select(Branch.id).where(Branch.name == args.name))).first()
+        if taken is not None:
+            return _err(f"a branch named {args.name!r} already exists (id {taken[0]})")
+        branch = Branch(
+            name=args.name, region=Region(args.region), size=BranchSize(args.size),
+            address=args.address,
+        )
+        db.add(branch)
+        await db.flush()
+        db.add(
+            AuditLog(
+                actor=None,
+                action="ingest_branch_created",
+                entity=f"branch:{branch.id}",
+                details={"branch_id": branch.id, "name": args.name},
+            )
+        )
+        await db.commit()
+        print(f"Created branch {args.name!r} ({args.region}) with no equipment. Its id:")
+        print(branch.id)
+    return 0
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m app.ingest.cli")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -253,6 +291,12 @@ def _build_parser() -> argparse.ArgumentParser:
     mp.add_argument("--source", choices=_INGEST_SOURCES, required=True)
     mp.add_argument("--equipment", type=int, default=None)
     mp.add_argument("--rated-current-a", type=float, default=None)
+
+    ab = sub.add_parser("add-branch", help="create an empty branch for ingest points")
+    ab.add_argument("--name", required=True)
+    ab.add_argument("--region", choices=[r.value for r in Region], required=True)
+    ab.add_argument("--size", choices=[s.value for s in BranchSize], default="small")
+    ab.add_argument("--address", default="")
     return parser
 
 
@@ -261,6 +305,7 @@ _COMMANDS = {
     "revoke": _cmd_revoke,
     "list": _cmd_list,
     "map-point": _cmd_map_point,
+    "add-branch": _cmd_add_branch,
 }
 
 

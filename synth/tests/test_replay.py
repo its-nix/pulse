@@ -203,3 +203,95 @@ def test_request_is_a_bearer_json_post():
     assert seen == {
         "method": "POST", "auth": "Bearer pulse_ingest_abc", "type": "application/json"
     }
+
+
+# --- paced sending: the public demo's live replay branch (spec §7, §12 step 5) ---
+
+NOW = datetime(2026, 9, 28, 10, 15, 42, tzinfo=UTC)
+
+
+def test_start_can_be_relative_to_now_floored_to_the_minute():
+    assert replay.parse_start("now", now=NOW) == datetime(2026, 9, 28, 10, 15, tzinfo=UTC)
+    assert replay.parse_start("now-24h", now=NOW) == datetime(2026, 9, 27, 10, 15, tzinfo=UTC)
+    with pytest.raises(ValueError):
+        replay.parse_start("now+2h", now=NOW)
+
+
+class _FakeClock:
+    def __init__(self, now: datetime):
+        self.now = now
+        self.slept: list[float] = []
+
+    def __call__(self) -> datetime:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.slept.append(seconds)
+        self.now += timedelta(seconds=seconds)
+
+
+def test_realtime_catches_up_past_stamps_then_tracks_the_clock():
+    """A --start in the past (a restart, or seeding a day of history) is sent
+    at once; after that each stamp goes out when the wall clock reaches it."""
+    clock = _FakeClock(NOW.replace(second=0))
+    start = clock.now - timedelta(minutes=3)
+    stamps = replay.timestamps(start, days=5 / 1440, cadence_s=60)  # -3 .. +2 min
+    due = replay.due_fn(start=start, speed=1.0, launched=clock.now)
+
+    groups = list(replay.paced_groups(stamps, due=due, now=clock, sleep=clock.sleep,
+                                      max_stamps=100))
+
+    assert groups == [stamps[:4], [stamps[4]], [stamps[5]]]
+    assert clock.slept == [60.0, 60.0]
+
+
+def test_catch_up_is_chunked_to_the_batch_limit():
+    clock = _FakeClock(NOW.replace(second=0))
+    start = clock.now - timedelta(minutes=3)
+    stamps = replay.timestamps(start, days=3 / 1440, cadence_s=60)  # -3 .. 0 min
+    due = replay.due_fn(start=start, speed=1.0, launched=clock.now)
+
+    groups = list(replay.paced_groups(stamps, due=due, now=clock, sleep=clock.sleep,
+                                      max_stamps=3))
+
+    assert groups == [stamps[:3], stamps[3:]]
+    assert clock.slept == []
+
+
+def test_a_speed_factor_paces_from_launch():
+    clock = _FakeClock(NOW)
+    stamps = replay.timestamps(START, days=2 / 1440, cadence_s=60)
+    due = replay.due_fn(start=START, speed=10.0, launched=clock.now)
+
+    groups = list(replay.paced_groups(stamps, due=due, now=clock, sleep=clock.sleep,
+                                      max_stamps=100))
+
+    assert groups == [[s] for s in stamps]
+    assert clock.slept == [pytest.approx(6.0), pytest.approx(6.0)]
+
+
+def test_realtime_main_sends_the_backlog_then_one_batch_per_cadence(monkeypatch):
+    clock = _FakeClock(NOW)
+    monkeypatch.setattr(replay, "_clock", clock)
+    monkeypatch.setattr(replay.time, "sleep", clock.sleep)
+    sent: list[dict] = []
+
+    def fake_post(url, token, body):
+        sent.append(body)
+        return {"accepted": len(body["readings"]), "duplicates": 0, "rejected": []}
+
+    monkeypatch.setattr(replay, "post_batch", fake_post)
+
+    code = replay.main([
+        "--url", "http://backend:8000/api/ingest/v1/readings", "--token", "tok",
+        "--instance", "compressor-00050", "--seed", "50", "--start", "now-1h",
+        "--days", str(3 / 24), "--cadence", "600", "--speed", "realtime",
+        "--equipment-key", "compressor-1",
+    ])
+
+    assert code == 0
+    # 7 past stamps (-60 .. 0 min) in one catch-up batch, then 12 live ones
+    assert [len(b["readings"]) for b in sent] == [7 * 4] + [4] * 12
+    assert clock.slept[0] == pytest.approx(600 - 42)  # waits for the next whole stamp
+    assert sent[0]["readings"][0]["ts"] == "2026-09-28T09:15:00Z"
+    assert sent[-1]["readings"][0]["ts"] == "2026-09-28T12:15:00Z"

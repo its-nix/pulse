@@ -10,8 +10,11 @@ contract every hardware adapter will (§8).
 * **Time mapping.** `ts = start + t_days` (synth is pure in `t_days`), sent
   as UTC. `--speed max` sends history as fast as accepted, in chunks of up to
   `--batch-size` (5,000) — mind the server's 48 h max age, which tests relax.
-  `--speed realtime` sends one timestamp per `--cadence` like a live gateway;
-  `--speed <x>` does the same `x` times faster.
+  `--speed realtime` sends each timestamp when the wall clock reaches it,
+  like a live gateway; any already in the past (`--start now-24h`) are
+  caught up at once first, so a restarted run resumes on the clock (the
+  public demo's replay branch, deploy/public-demo/README.md).
+  `--speed <x>` paces `x` times faster than real time from launch.
 * **Signals** (the spec's two first targets, physics-first per ADR 0003):
   `<equipment-key>/vibration_rms` from `vibration.vibration_rms_at`, and
   `<panel-key>/current_l1..l3` as the RMS of the composed panel aggregate
@@ -72,8 +75,22 @@ class IngestUnavailable(RuntimeError):
     """Gave up after `MAX_ATTEMPTS` retryable failures."""
 
 
-def parse_start(raw: str) -> datetime:
-    """An RFC 3339 instant with an explicit offset, as UTC."""
+def _clock() -> datetime:
+    return datetime.now(UTC)
+
+
+def parse_start(raw: str, now: datetime | None = None) -> datetime:
+    """An RFC 3339 instant with an explicit offset, as UTC — or `now` /
+    `now-<N>h` (floored to the minute), so a long-running replay can be
+    restarted without editing its command line."""
+    if raw == "now" or raw.startswith("now-"):
+        base = (now or _clock()).astimezone(UTC).replace(second=0, microsecond=0)
+        if raw == "now":
+            return base
+        hours = raw.removeprefix("now-")
+        if not hours.endswith("h"):
+            raise ValueError(f"--start relative to now must be now-<N>h: {raw!r}")
+        return base - timedelta(hours=float(hours[:-1]))
     ts = datetime.fromisoformat(raw)
     if ts.tzinfo is None:
         raise ValueError(f"--start needs an explicit offset (Z or +03:00): {raw!r}")
@@ -125,6 +142,41 @@ def readings_at(
             }
         )
     return rows
+
+
+def due_fn(*, start: datetime, speed: float, launched: datetime) -> Callable[[datetime], datetime]:
+    """When a paced run sends the readings stamped `ts`.
+
+    `realtime` (speed 1): at `ts` itself — a `--start` in the past is caught
+    up at once and the run then tracks the wall clock like a live gateway, so
+    a restarted run never lags. `<x>`: `launched + (ts - start) / x`.
+    """
+    if speed == 1.0:
+        return lambda ts: ts
+    return lambda ts: launched + (ts - start) / speed
+
+
+def paced_groups(
+    stamps: Sequence[datetime],
+    *,
+    due: Callable[[datetime], datetime],
+    now: Callable[[], datetime],
+    sleep: Callable[[float], Any],
+    max_stamps: int,
+) -> Iterator[list[datetime]]:
+    """Group `stamps` into sends: every stamp already due goes out together
+    (up to `max_stamps` per batch); otherwise sleep until the next one is."""
+    i = 0
+    while i < len(stamps):
+        wait = (due(stamps[i]) - now()).total_seconds()
+        if wait > 0:
+            sleep(wait)
+        cutoff = max(now(), due(stamps[i]))
+        group: list[datetime] = []
+        while i < len(stamps) and len(group) < max_stamps and due(stamps[i]) <= cutoff:
+            group.append(stamps[i])
+            i += 1
+        yield group
 
 
 def labels_row(instance: CompressorInstance, start: datetime, ts: datetime) -> dict[str, Any]:
@@ -278,10 +330,11 @@ def main(argv: list[str] | None = None) -> int:
             for batch in chunk(readings, args.batch_size):
                 send(batch)
         else:
-            for i, ts in enumerate(stamps):
-                if i:
-                    time.sleep(args.cadence / args.speed)
-                send(readings_for(ts))
+            due = due_fn(start=args.start, speed=args.speed, launched=_clock())
+            per_stamp = len(readings_for(stamps[0]))
+            for group in paced_groups(stamps, due=due, now=_clock, sleep=time.sleep,
+                                      max_stamps=max(1, args.batch_size // per_stamp)):
+                send([r for ts in group for r in readings_for(ts)])
     except (IngestRejected, IngestUnavailable) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

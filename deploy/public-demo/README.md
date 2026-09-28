@@ -27,6 +27,23 @@ future pilot instance.
 
 Without the flag, none of this is active and the tailnet deploy is unchanged.
 
+## Branding
+
+The public instance shows no client or partner branding. `docker-compose.yml`
+sets these backend settings, which the frontend reads from `GET /api/branding`
+at startup (same build as the private instance, so it's a settings change):
+
+| Setting | Public demo | Default (private instance) |
+|---|---|---|
+| `BRAND_PRODUCT_NAME` | `Pulse` | `בניין חכם` |
+| `BRAND_ORG_NAME` | `בנק לדוגמה` | `בנק הפועלים` |
+| `BRAND_PARTNER_LOGO` | `false` (no A.Unite logo) | `true` |
+| `BRAND_DATA_NOTICE` | `כל הנתונים בהדגמה זו מדומים` (one line above the header and on the login screen) | empty (no line) |
+
+They drive the header, the login screen and the page title. The static
+`index.html` title is just `בניין חכם`, so link previews never carry a bank
+name. The Nix favicon stays: it is our own mark, not a third party's.
+
 ## Where to host it (recommended: a separate small host + Caddy automatic TLS)
 
 | Option | For | Against |
@@ -58,8 +75,87 @@ Without the flag, none of this is active and the tailnet deploy is unchanged.
 7. Set `SIMULATOR_ENABLED=true` in `.env`, then run
    `docker compose up -d backend`. Startup auto-populates the scenarios.
 8. Check: `curl -s https://$DEMO_DOMAIN/api/public-demo` should return
-   `{"enabled":true}`. Open the URL in a private window: it should land on
-   the situation view as "גלית — הנהלה".
+   `{"enabled":true}`, and `curl -s https://$DEMO_DOMAIN/api/branding`
+   should show `"product_name":"Pulse"`. Open the URL in a private window: it
+   should land on the situation view as "גלית — הנהלה", with "Pulse" and
+   "בנק לדוגמה" in the header, no A.Unite logo, and the line
+   "כל הנתונים בהדגמה זו מדומים" above it.
+9. Set up the replay branch (next section).
 
 Updating is manual: `git pull`, rebuild the frontend, then
-`docker compose up -d --build backend caddy`. CI does not deploy this host.
+`docker compose up -d --build backend caddy` (add `replay` once the replay
+branch is set up). CI does not deploy this host.
+
+## Replay branch
+
+One branch on the public instance is fed through the real ingestion path
+(`POST /api/ingest/v1/readings` with a `replay` token), not by the simulator.
+A prospect can open it and see readings arrive the way a pilot gateway's
+would. Its name says it is replayed physics data:
+**סניף שידור חוזר — נתוני פיזיקה סינתטיים**.
+
+The data is `synth` physics (`synth/synth/replay.py`): one compressor's
+vibration and the panel's three phase currents, on a 14-day bearing-wear
+storyline (instance `compressor-00050`, seed 50, the same one the backend
+end-to-end test replays). Vibration climbs from about 2.2 to about 5 mm/s,
+so a trend finding opens partway through and a warning near the end.
+
+**How it stays alive.** The `replay` service in `docker-compose.yml` (under
+the `replay` profile) runs `synth.replay --speed realtime --start now-24h`
+in a loop, with `restart: always`. Each run first sends the last 24 hours at
+once, then one set of readings a minute. After 14 days the run ends and the
+loop starts a new storyline. If the container restarts (a reboot or a
+deploy), the new run re-sends the last 24 hours. Those readings already
+exist, so the server counts them as duplicates and keeps the originals. Any
+gap up to 24 hours is filled, and the storyline starts again from healthy.
+Nothing else is needed: no cron job, and no change to the reseed job.
+
+**Provenance (ingestion spec §5).** The branch's points have `source=replay`,
+so the simulator tick and backfill never write them, and demo reset never
+deletes their readings. Autopopulate and the variance seeder skip any branch
+with a replay point, so no scenario or synthetic finding is placed there.
+The 6-hourly reseed still clears *findings* fleet-wide, including this
+branch's. The real engine re-derives them from the readings (rules within a
+minute, the trend at the next forecast run). `INGEST_ALLOWED_SOURCES` is
+fixed to `replay` here, so a `device` token or point cannot be created on
+this host.
+
+**One-time setup**, after step 8 (the backend must be up with migrations
+applied). Run from `deploy/public-demo`:
+
+```
+cli() { docker compose exec -T backend uv run --no-sync python -m app.ingest.cli "$@"; }
+
+# 1. An empty branch (no simulated equipment). The last line printed is its id.
+cli add-branch --name "סניף שידור חוזר — נתוני פיזיקה סינתטיים" --region "מרכז"
+B=<that id>
+
+# 2. Its four ingest points. Mapping the phase currents also creates the
+#    derived %-load points; 80 A is the panel rating those percentages use.
+cli map-point --branch $B --key compressor-1/vibration_rms --parameter vibration_rms --source replay
+cli map-point --branch $B --key panel-main/current_l1 --parameter panel_current_l1 --source replay --rated-current-a 80
+cli map-point --branch $B --key panel-main/current_l2 --parameter panel_current_l2 --source replay
+cli map-point --branch $B --key panel-main/current_l3 --parameter panel_current_l3 --source replay
+
+# 3. A replay token. It is printed once, on the last line.
+cli issue --branch $B --name synth-replay --source replay
+```
+
+Put the token and the profile in `.env`:
+
+```
+COMPOSE_PROFILES=replay
+REPLAY_INGEST_TOKEN=pulse_ingest_...
+```
+
+Then run `docker compose up -d --build replay`. Check that it is working:
+
+- `docker compose logs replay` shows the catch-up
+  (`accepted=5000 … accepted=764`), then one `accepted=4` line a minute.
+- `cli list` shows the token's `last_seen` within the last minute.
+- The branch appears in the situation view (region מרכז) with fresh
+  readings. The gateway-liveness job marks it online within 5 minutes.
+
+To stop it, run `docker compose stop replay`. The branch and its history
+stay. To switch it off for good, also revoke the token (`cli revoke --id <id>`)
+and remove the two lines from `.env`.
