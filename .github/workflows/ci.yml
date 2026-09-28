@@ -17,20 +17,7 @@ jobs:
       - run: uv sync --locked
       - run: uv run ruff check .
       - run: uv run mypy app
-      # The 4 deselected tests are a pre-existing, unrelated date/time-window
-      # bug in test_demo_reset.py (confirmed via `git stash` to already fail
-      # on unmodified main, before any of tonight's rate-limiting/CI-CD/CVE
-      # work) — not a flake, a real bug that needs its own root-cause fix,
-      # tracked separately. Deselected here (not skipped in the test file)
-      # so this job reflects the health of code this pipeline actually
-      # gates, and `deploy`'s `needs: [backend, ...]` isn't permanently
-      # blocked by an orthogonal, already-known issue.
-      - run: |
-          uv run pytest -q \
-            --deselect tests/test_demo_reset.py::test_full_reset_deletion_scope \
-            --deselect tests/test_demo_reset.py::test_reset_then_immediate_retrigger_alerts_again \
-            --deselect tests/test_demo_reset.py::test_reset_clears_open_alert_dedup_window \
-            --deselect tests/test_demo_reset.py::test_reset_respects_explicit_since
+      - run: uv run pytest -q
 
   synth:
     runs-on: ubuntu-latest
