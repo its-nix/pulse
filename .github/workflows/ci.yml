@@ -1,9 +1,27 @@
 name: ci
 
+# Private repo on GitHub Free: every hosted minute counts against a monthly
+# quota. Docs-only changes skip CI entirely, a newer push to a PR cancels the
+# run it supersedes (main is never cancelled, so a deploy is never cut off),
+# and uv/npm caches are reused across runs.
 on:
   push:
     branches: [pdm_v0.1, main]
+    paths-ignore:
+      - "docs/**"
+      - "pulse-kb/**"
+      - ".claude/**"
+      - "**/*.md"
   pull_request:
+    paths-ignore:
+      - "docs/**"
+      - "pulse-kb/**"
+      - ".claude/**"
+      - "**/*.md"
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   backend:
@@ -14,6 +32,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v3
+        with:
+          enable-cache: true
       - run: uv sync --locked
       - run: uv run ruff check .
       - run: uv run mypy app
@@ -27,6 +47,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v3
+        with:
+          enable-cache: true
       - run: uv sync --locked
       - run: uv run ruff check .
       - run: uv run pytest -q
@@ -41,6 +63,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
       - run: npm ci
       - run: npm run lint
       - run: npx tsc -b --noEmit
@@ -52,12 +76,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v3
+        with:
+          enable-cache: true
       - name: backend dependency audit (pip-audit)
         working-directory: backend
         run: uv run --with pip-audit pip-audit
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
       - name: frontend dependency audit (npm audit)
         working-directory: frontend
         run: npm ci && npm audit --omit=dev
