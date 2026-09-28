@@ -89,6 +89,12 @@ Calibration scenario, pass conditions and recorded results live in
 `docs/research/2026-09-08-icp-persona-calibration.md`, which no agent is pointed
 at. Whoever runs a calibration reads that file; the personas never do.
 
+## First run
+
+The 2026-09-08 run did not support the narrative-dilution hypothesis. It pointed
+at computation the product already did but never showed. See
+[[icp-review-found-discarded-computation-not-narrative-dilution]].
+
 ## Rules for using them
 
 - **Never treat a persona verdict as a client fact.** It is a structured
