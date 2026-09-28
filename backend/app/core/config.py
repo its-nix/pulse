@@ -212,6 +212,15 @@ class Settings(BaseSettings):
     public_demo_username: str = "galit.exec"
     public_demo_reseed_hours: int = 6
 
+    # UI branding (`GET /api/branding`, `app.api.branding`). The defaults are
+    # today's branding, so an instance that sets nothing looks exactly as
+    # before. The public demo overrides them in deploy/public-demo (neutral
+    # product and bank name, no partner logo, one "all data is simulated"
+    # line). `brand_data_notice` empty means no notice is shown.
+    brand_product_name: str = "בניין חכם"
+    brand_org_name: str = "בנק הפועלים"
+    brand_partner_logo: bool = True
+    brand_data_notice: str = ""
 
     # Vendor-neutral ingestion (`POST /api/ingest/v1/readings`, ingestion
     # design spec 2026-09-28). `ingest_allowed_sources` is the per-instance

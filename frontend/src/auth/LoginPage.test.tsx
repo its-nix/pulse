@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { expect, test, vi } from "vitest";
 import { AuthProvider } from "./AuthContext";
+import { BrandingProvider } from "../branding/BrandingContext";
 import LoginPage from "./LoginPage";
 
 type RouteResponse = { status: number; body?: unknown };
@@ -246,4 +247,44 @@ test("does not render the demo sign-in button when public demo is off", async ()
   renderLogin();
   await screen.findByRole("button", { name: "התחברות" });
   expect(screen.queryByRole("button", { name: "כניסה להדגמה" })).not.toBeInTheDocument();
+});
+
+test("current branding by default: partner logo, product name and bank name", async () => {
+  mockFetchRoutes({ "/api/me": [{ status: 401, body: { detail: "not_authenticated" } }] });
+  renderLogin();
+  await screen.findByRole("button", { name: "התחברות" });
+  expect(screen.getByAltText("A.Unite Consulting")).toBeInTheDocument();
+  expect(screen.getByText("בניין חכם")).toBeInTheDocument();
+  expect(screen.getByText("ניטור חכם של מערכות הסניף — בנק הפועלים")).toBeInTheDocument();
+  expect(screen.queryByRole("note")).not.toBeInTheDocument();
+});
+
+test("public demo branding: neutral names, no partner logo, and the data notice", async () => {
+  mockFetchRoutes({
+    "/api/me": [{ status: 401, body: { detail: "not_authenticated" } }],
+    "/api/branding": [
+      {
+        status: 200,
+        body: {
+          product_name: "Pulse",
+          org_name: "בנק לדוגמה",
+          partner_logo: false,
+          data_notice: "כל הנתונים בהדגמה זו מדומים",
+        },
+      },
+    ],
+  });
+  render(
+    <MemoryRouter>
+      <BrandingProvider>
+        <AuthProvider>
+          <LoginPage />
+        </AuthProvider>
+      </BrandingProvider>
+    </MemoryRouter>,
+  );
+  expect(await screen.findByText("Pulse")).toBeInTheDocument();
+  expect(screen.getByText("ניטור חכם של מערכות הסניף — בנק לדוגמה")).toBeInTheDocument();
+  expect(screen.queryByAltText("A.Unite Consulting")).not.toBeInTheDocument();
+  expect(screen.getByRole("note")).toHaveTextContent("כל הנתונים בהדגמה זו מדומים");
 });
