@@ -36,11 +36,12 @@ from datetime import UTC, datetime, time, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.finding import Finding, FindingKind, FindingSeverity
-from app.models.fleet import Equipment, MonitoringPoint
+from app.core.config import settings
+from app.models.fleet import Equipment, MonitoringPoint, PointSource
 from app.models.reading import Reading
 from app.models.threshold import ThresholdConfig
 
@@ -171,8 +172,16 @@ async def _load_open_rule_findings(
 
 
 def _latest_readings_stmt(now: datetime):
-    """The minute's readings: latest reading per point in `(now - 90s, now]`."""
+    """The minute's readings: latest reading per point in `(now - 90s, now]`.
+
+    Ingest-fed (`replay`/`device`) points get `(now - ingest_rule_window_s,
+    now]` instead (ingestion spec §4.5): a 60 s gateway batch plus network
+    time can miss 90 s. Either way rules only see "now" — a late backlog is
+    stored and forecast, never alerted on as if it were live.
+    """
     window_start = now - timedelta(seconds=_TICK_WINDOW_S)
+    ingest_window_start = now - timedelta(seconds=settings.ingest_rule_window_s)
+    is_sim = MonitoringPoint.source == PointSource.SIM.value
     rn = (
         func.row_number()
         .over(partition_by=Reading.point_id, order_by=Reading.ts.desc())
@@ -189,7 +198,14 @@ def _latest_readings_stmt(now: datetime):
         )
         .join(MonitoringPoint, Reading.point_id == MonitoringPoint.id)
         .join(Equipment, MonitoringPoint.equipment_id == Equipment.id)
-        .where(Reading.ts > window_start, Reading.ts <= now)
+        .where(
+            Reading.ts > min(window_start, ingest_window_start),
+            Reading.ts <= now,
+            or_(
+                and_(is_sim, Reading.ts > window_start),
+                and_(~is_sim, Reading.ts > ingest_window_start),
+            ),
+        )
         .subquery()
     )
     return select(subq).where(subq.c.rn == 1)
