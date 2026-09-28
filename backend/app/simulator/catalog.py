@@ -32,6 +32,13 @@ PARAMS: dict[str, ParamSpec] = {
     "phase_load_l3": ParamSpec("%", 55.0, 2.0, 18.0, -8.0, 1),
     "thd": ParamSpec("%", 2.5, 0.2, 0.5, 0.0, 2),  # warning 5
     "panel_temp": ParamSpec("°C", 45.0, 1.5, 4.0, 0.0, 1),  # warning 60
+    # Main-panel current per phase from a clamp-on CT (ingestion spec §6.6,
+    # ADR 0003's first signal). Ingest-only today: no simulated topology uses
+    # them; ingest derives `phase_load_lN` (%) from them via the panel's
+    # `rated_current_a`, so the %-load rules fire unchanged.
+    "panel_current_l1": ParamSpec("A", 60.0, 2.0, 20.0, -8.0, 1),
+    "panel_current_l2": ParamSpec("A", 60.0, 2.0, 20.0, -8.0, 1),
+    "panel_current_l3": ParamSpec("A", 60.0, 2.0, 20.0, -8.0, 1),
     # UPS / emergency power
     "ups_impedance": ParamSpec("mΩ", 8.0, 0.05, 0.0, 0.0, 2),  # drifts only under scenarios
     "ups_battery_temp": ParamSpec("°C", 28.0, 0.5, 1.0, 0.0, 1),  # warning 35

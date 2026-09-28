@@ -213,4 +213,32 @@ class Settings(BaseSettings):
     public_demo_reseed_hours: int = 6
 
 
+    # Vendor-neutral ingestion (`POST /api/ingest/v1/readings`, ingestion
+    # design spec 2026-09-28). `ingest_allowed_sources` is the per-instance
+    # provenance guard (§5): a CSV subset of `replay,device`. The public demo
+    # keeps the default `replay`, so a `device` token cannot even be issued
+    # there (`app.ingest.cli issue` refuses) and a stray one is refused at
+    # request time — "the public demo is synthetic-only" enforced in code. The
+    # pilot instance sets `device` (plus `replay` on staging).
+    ingest_allowed_sources: str = "replay"
+    # §4.5: older readings are rejected `too_old`. 48 h stays inside both the
+    # 3-day compression horizon and `readings_hourly`'s 3-day refresh window.
+    ingest_max_age_hours: float = 48.0
+    # §4.6: `ts > server_now + this` is rejected `too_far_future`.
+    ingest_max_future_s: int = 300
+    # §4.6: `|sent_at - server_now|` above this is logged as a warning.
+    ingest_skew_warn_s: int = 30
+    # §4.5: rule window for ingest-fed (`replay`/`device`) points — a 60 s
+    # gateway batch plus network time can miss the simulator's 90 s window.
+    ingest_rule_window_s: int = 180
+    # §4.4: per-token rate limit (slowapi syntax). A gateway flushes every
+    # 60 s; a post-outage backlog is a handful of 5,000-reading chunks.
+    ingest_rate_limit: str = "120/minute"
+    # §5 liveness: every `gateway_liveness_minutes`, branches with ingest
+    # points get `gateway_online` derived from their tokens' `last_seen_at`,
+    # offline after `gateway_offline_minutes` of silence.
+    gateway_liveness_minutes: int = 5
+    gateway_offline_minutes: int = 10
+
+
 settings = Settings()
