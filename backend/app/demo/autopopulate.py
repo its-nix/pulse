@@ -58,7 +58,7 @@ from app.engine.forecast import run_forecast
 from app.engine.rules import evaluate_tick
 from app.insights.generate import regenerate as regenerate_insights
 from app.models.finding import Finding
-from app.models.fleet import Branch, BuildingSystem, Equipment, MonitoringPoint
+from app.models.fleet import Branch, BuildingSystem, Equipment, MonitoringPoint, PointSource
 from app.models.reading import Reading
 from app.models.scenario import ScenarioRun, ScenarioStatus
 from app.models.user import Role, User
@@ -206,7 +206,11 @@ async def _emit_scenario_readings(
                 Equipment.baseline,
             )
             .join(Equipment, MonitoringPoint.equipment_id == Equipment.id)
-            .where(Equipment.id.in_(equipment_ids))
+            .where(
+                Equipment.id.in_(equipment_ids),
+                # only the simulator's own points (ingestion spec §5)
+                MonitoringPoint.source == PointSource.SIM.value,
+            )
         )
     ).all()
 
@@ -253,8 +257,18 @@ async def autopopulate_demo(db: AsyncSession) -> int:
         logger.info("demo autopopulate skipped: no user to attribute scenario runs to")
         return 0
 
+    # Never a branch with any replay/device point (e.g. the public demo's
+    # labelled replay branch): its data comes only through ingest, and a demo
+    # storyline there would read as that data's finding (ingestion spec §5).
+    ingest_branches = (
+        select(Equipment.branch_id)
+        .join(MonitoringPoint, MonitoringPoint.equipment_id == Equipment.id)
+        .where(MonitoringPoint.source != PointSource.SIM.value)
+    )
     branches = (
-        await db.execute(select(Branch.id).order_by(Branch.id))
+        await db.execute(
+            select(Branch.id).where(Branch.id.not_in(ingest_branches)).order_by(Branch.id)
+        )
     ).scalars().all()
 
     # Flatten the plan into per-scenario (storyline, warp) instances, each

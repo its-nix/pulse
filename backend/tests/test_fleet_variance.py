@@ -235,8 +235,12 @@ async def test_seed_never_touches_a_branch_with_ingest_points(db):
 
     branches = await make_fleet(db, 40)
     ingest_branch_ids = set()
+    # Every other branch, not the first half: the recipe is `id % 25`, and 20
+    # consecutive sim-only ids can miss every non-green residue (21-24) and
+    # seed nothing, depending on where the id sequence stands. Alternate ids
+    # always hit one.
     for branch, source in zip(
-        branches[:20], [PointSource.REPLAY, PointSource.DEVICE] * 10, strict=True
+        branches[0::2], [PointSource.REPLAY, PointSource.DEVICE] * 10, strict=True
     ):
         eq = Equipment(
             branch_id=branch.id, system=BuildingSystem.ELECTRICAL, kind="panel", label="ingest"
