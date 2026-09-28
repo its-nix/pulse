@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, expect, test, vi } from "vitest";
 import { AuthProvider } from "../auth/AuthContext";
+import { BrandingProvider } from "../branding/BrandingContext";
 import Header from "./Header";
 
 function stubFetch(role = "national_manager") {
@@ -46,6 +47,51 @@ test("renders the verbatim title, subtitle and security badge", () => {
   expect(
     screen.getByText("רשת סלולרית נפרדת (APN פרטי) — מנותק מרשת הבנק"),
   ).toBeInTheDocument();
+});
+
+test("current branding: partner logo shown and no data notice", () => {
+  renderHeader();
+  expect(screen.getByAltText("A.Unite Consulting")).toBeInTheDocument();
+  expect(screen.queryByRole("note")).not.toBeInTheDocument();
+});
+
+// Public demo instance: neutral branding and one "all data is simulated" line, from settings.
+test("public demo branding: product and bank names swapped, no partner logo, one data notice", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const body = url.startsWith("/api/branding")
+        ? {
+            product_name: "Pulse",
+            org_name: "בנק לדוגמה",
+            partner_logo: false,
+            data_notice: "כל הנתונים בהדגמה זו מדומים",
+          }
+        : { username: "galit.exec", display_name: "גלית — הנהלה", role: "executive", region: null };
+      return Promise.resolve(
+        new Response(JSON.stringify(body), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+    }),
+  );
+  render(
+    <MemoryRouter>
+      <BrandingProvider>
+        <AuthProvider>
+          <Header />
+        </AuthProvider>
+      </BrandingProvider>
+    </MemoryRouter>,
+  );
+  expect(await screen.findByText("Pulse")).toBeInTheDocument();
+  expect(screen.getByText("ניטור חכם של מערכות הסניף · בנק לדוגמה")).toBeInTheDocument();
+  expect(screen.queryByText(/בנק הפועלים/)).not.toBeInTheDocument();
+  expect(screen.queryByText("בניין חכם")).not.toBeInTheDocument();
+  expect(screen.queryByAltText("A.Unite Consulting")).not.toBeInTheDocument();
+  expect(screen.getByRole("note")).toHaveTextContent("כל הנתונים בהדגמה זו מדומים");
 });
 
 test("renders the alerts bell button in the top bar", () => {

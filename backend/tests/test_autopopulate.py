@@ -165,3 +165,85 @@ async def test_autopopulate_no_op_without_users(db):
     triggered = await autopopulate_demo(db)
     assert triggered == 0
     assert await _open_finding_count(db) == 0
+
+
+@pytest.mark.asyncio
+async def test_autopopulate_never_lands_on_a_branch_with_ingest_points(db):
+    """The public demo's labelled replay branch (ingestion spec §5, §12 step 5):
+    its points are written only through ingest, so a demo storyline must never
+    be placed there — and its scenario readings must never overwrite a replay
+    point, even when that equipment also carries simulated points."""
+    from app.models.fleet import PointSource
+    from app.models.reading import Reading
+
+    await seed_if_empty(db)
+    branches = await make_fleet(db, 12)
+    await make_manager(db)
+    # branch[0] is first in line for bearing_wear (lowest id); give its
+    # compressor a replay vibration point next to the simulated one.
+    hvac = (
+        await db.execute(
+            select(Equipment).where(
+                Equipment.branch_id == branches[0].id, Equipment.system == BuildingSystem.HVAC
+            )
+        )
+    ).scalar_one()
+    replay_point = MonitoringPoint(
+        equipment_id=hvac.id, parameter="vibration_rms", unit="mm/s", nominal=2.2,
+        source=PointSource.REPLAY.value, external_key="compressor-1/vibration_rms",
+    )
+    db.add(replay_point)
+    await db.commit()
+
+    triggered = await autopopulate_demo(db)
+
+    assert triggered == 11  # the other 11 branches still carry the whole plan
+    runs_on_replay_branch = (
+        await db.execute(
+            select(func.count())
+            .select_from(ScenarioRun)
+            .where(ScenarioRun.branch_id == branches[0].id)
+        )
+    ).scalar_one()
+    assert runs_on_replay_branch == 0
+    written = (
+        await db.execute(
+            select(func.count()).select_from(Reading).where(Reading.point_id == replay_point.id)
+        )
+    ).scalar_one()
+    assert written == 0
+
+
+@pytest.mark.asyncio
+async def test_scenario_readings_never_touch_a_non_sim_point(db):
+    """Defense in depth below the branch filter: the scoped reading writer
+    itself only ever writes `sim` points (ingestion spec §5)."""
+    from datetime import UTC, datetime
+
+    from app.demo.autopopulate import _emit_scenario_readings
+    from app.models.fleet import PointSource
+    from app.models.reading import Reading
+
+    branches = await make_fleet(db, 1)
+    hvac = (
+        await db.execute(select(Equipment).where(Equipment.branch_id == branches[0].id,
+                                                 Equipment.system == BuildingSystem.HVAC))
+    ).scalar_one()
+    replay_point = MonitoringPoint(
+        equipment_id=hvac.id, parameter="vibration_rms", unit="mm/s", nominal=2.2,
+        source=PointSource.REPLAY.value, external_key="compressor-1/vibration_rms",
+    )
+    db.add(replay_point)
+    await db.commit()
+
+    now = datetime(2026, 9, 28, 10, 0, tzinfo=UTC)
+    await _emit_scenario_readings(db, [hvac.id], {}, [now], seed=1)
+
+    rows = (
+        await db.execute(
+            select(Reading.point_id)
+            .join(MonitoringPoint, MonitoringPoint.id == Reading.point_id)
+            .where(MonitoringPoint.equipment_id == hvac.id)
+        )
+    ).scalars().all()
+    assert rows and replay_point.id not in rows

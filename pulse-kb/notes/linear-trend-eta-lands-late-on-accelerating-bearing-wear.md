@@ -29,4 +29,4 @@ Implications:
 - The error goes in the less safe direction: late, not early. Worth
   revisiting (shorter window, or a convex fit) once pilot data exists.
 
-Related: [[iso-velocity-rms-cannot-see-early-bearing-defects]]
+Related: [[iso-velocity-rms-cannot-see-early-bearing-defects]], [[wall-clock-due-replay-self-heals-a-live-feed]]

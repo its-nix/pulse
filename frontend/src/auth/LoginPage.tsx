@@ -3,6 +3,7 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 import { apiFetch, ApiError } from "../api/client";
 import auniteLogo from "../assets/aunite-logo.png";
 import type { GoogleEnabledResponse, PasswordResetEnabled, SignupEnabled } from "../api/types";
+import { useBranding } from "../branding/BrandingContext";
 import { useAuth, type PublicDemoStatus } from "./AuthContext";
 
 /** Hebrew messages for `?auth_error=` landings from the Google OAuth callback (Plan 11 Task 3). */
@@ -36,6 +37,7 @@ function GoogleIcon() {
 
 export default function LoginPage() {
   const { login, demoLogin } = useAuth();
+  const { branding } = useBranding();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const [username, setUsername] = useState("");
@@ -172,15 +174,25 @@ export default function LoginPage() {
           </p>
         )}
         <form onSubmit={onSubmit}>
-          <img
-            src={auniteLogo}
-            alt="A.Unite Consulting"
-            className="mx-auto mb-3 h-20 w-auto"
-          />
-          <h1 className="text-center text-xl font-bold">בניין חכם</h1>
+          {branding.partner_logo && (
+            <img
+              src={auniteLogo}
+              alt="A.Unite Consulting"
+              className="mx-auto mb-3 h-20 w-auto"
+            />
+          )}
+          <h1 className="text-center text-xl font-bold">{branding.product_name}</h1>
           <p className="mb-4 mt-1 text-center text-sm text-slate-500">
-            ניטור חכם של מערכות הסניף — בנק הפועלים
+            ניטור חכם של מערכות הסניף — {branding.org_name}
           </p>
+          {branding.data_notice && (
+            <p
+              role="note"
+              className="mb-4 rounded border border-amber-200 bg-amber-50 p-2 text-center text-xs text-amber-900"
+            >
+              {branding.data_notice}
+            </p>
+          )}
           <label className="mb-2 block text-sm" htmlFor="username">אימייל</label>
           <input id="username" type="email" autoComplete="email" placeholder="name@example.com"
                  className="mb-3 w-full rounded border p-2" dir="ltr"

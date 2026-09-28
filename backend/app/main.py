@@ -21,6 +21,7 @@ from app.api.audit import router as audit_router
 from app.api.auth import router as auth_router
 from app.api.branch_detail import router as branch_detail_router
 from app.api.branches import router as branches_router
+from app.api.branding import router as branding_router
 from app.api.demo import router as demo_router
 from app.api.energy import router as energy_router
 from app.api.ingest import router as ingest_router
@@ -678,6 +679,7 @@ app.include_router(demo_router)
 app.include_router(insights_router)
 app.include_router(energy_router)
 app.include_router(public_demo_router)
+app.include_router(branding_router)
 app.include_router(ingest_router)
 
 

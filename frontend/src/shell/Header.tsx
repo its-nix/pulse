@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 import auniteLogo from "../assets/aunite-logo.png";
 import { useAuth } from "../auth/AuthContext";
+import { useBranding } from "../branding/BrandingContext";
 import { isManagerRole, NATIONAL_MANAGER_ROLE } from "../demo/roles";
 import AlertsBell from "./AlertsBell";
 import IsolationDetail from "./IsolationDetail";
@@ -19,6 +20,7 @@ interface HeaderProps {
 
 export default function Header({ alertsCount = 0 }: HeaderProps) {
   const { user, logout } = useAuth();
+  const { branding } = useBranding();
   const now = useClock();
   // ICP review 2026-09-08: all three buyer personas flagged this badge as an unverifiable
   // standing claim. It stays (the PRD mandates it) but now leads to its own scope.
@@ -26,17 +28,29 @@ export default function Header({ alertsCount = 0 }: HeaderProps) {
 
   return (
     <header className="fixed inset-x-0 top-0 z-20 border-b bg-white shadow-sm">
+      {/* Public demo instance: one line saying all data is simulated (`settings.brand_data_notice`).
+          Fixed height (h-6) so `ShellContent` can clear it exactly. */}
+      {branding.data_notice && (
+        <p
+          role="note"
+          className="flex h-6 items-center justify-center border-b border-amber-200 bg-amber-50 px-4 text-xs text-amber-900"
+        >
+          {branding.data_notice}
+        </p>
+      )}
       <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2">
         <div className="flex items-center gap-3">
-          <img
-            src={auniteLogo}
-            alt="A.Unite Consulting"
-            className="h-9 w-auto shrink-0 md:h-11"
-          />
+          {branding.partner_logo && (
+            <img
+              src={auniteLogo}
+              alt="A.Unite Consulting"
+              className="h-9 w-auto shrink-0 md:h-11"
+            />
+          )}
           <div>
-            <h1 className="text-base font-bold leading-tight md:text-lg">בניין חכם</h1>
+            <h1 className="text-base font-bold leading-tight md:text-lg">{branding.product_name}</h1>
             <p className="hidden text-xs text-slate-500 sm:block">
-              ניטור חכם של מערכות הסניף · בנק הפועלים
+              ניטור חכם של מערכות הסניף · {branding.org_name}
             </p>
           </div>
         </div>

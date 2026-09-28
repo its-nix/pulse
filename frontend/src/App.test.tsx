@@ -111,6 +111,34 @@ test("authenticated: renders the shell with display name, logout, and the situat
   expect(window.location.pathname).toBe("/situation");
 });
 
+test("public demo: a visitor lands signed in under the neutral branding with the data notice", async () => {
+  stubFetchByUrl({
+    "/api/me": { status: 401, body: { detail: "not_authenticated" } },
+    "/api/public-demo/login": {
+      status: 200,
+      body: { username: "galit.exec", display_name: "גלית — הנהלה", role: "executive", region: null },
+    },
+    "/api/public-demo": { status: 200, body: { enabled: true } },
+    "/api/branding": {
+      status: 200,
+      body: {
+        product_name: "Pulse",
+        org_name: "בנק לדוגמה",
+        partner_logo: false,
+        data_notice: "כל הנתונים בהדגמה זו מדומים",
+      },
+    },
+    "/api/situation": { status: 200, body: makeSituation() },
+    "/api/alerts/badge": { status: 200, body: { open: 0 } },
+  });
+  render(<App />);
+  expect(await screen.findByText("גלית — הנהלה")).toBeInTheDocument();
+  expect(screen.getByRole("note")).toHaveTextContent("כל הנתונים בהדגמה זו מדומים");
+  expect(screen.getByText("Pulse")).toBeInTheDocument();
+  expect(screen.queryByText(/בנק הפועלים/)).not.toBeInTheDocument();
+  expect(document.title).toBe("Pulse — בנק לדוגמה");
+});
+
 test("/branch?id=5 redirects to /situation?scope=branch:5", async () => {
   setInitialUrl("/branch?id=5");
   stubFetchByUrl({

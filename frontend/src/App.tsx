@@ -2,6 +2,7 @@ import { lazy, Suspense } from "react";
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useSearchParams } from "react-router-dom";
 import { AuthProvider, useAuth } from "./auth/AuthContext";
 import LoginPage from "./auth/LoginPage";
+import { BrandingProvider, useBranding } from "./branding/BrandingContext";
 import { NotificationsProvider, useNotifications } from "./notifications/NotificationsContext";
 import BottomNav from "./shell/BottomNav";
 import Header from "./shell/Header";
@@ -51,6 +52,9 @@ function RouteLoadingFallback() {
 
 function ShellContent() {
   const { badgeCount } = useNotifications();
+  // The public demo's data-notice line (h-6) sits above the fixed header, so clear it too.
+  const { branding } = useBranding();
+  const clearance = branding.data_notice ? "pt-22 md:pt-34" : "pt-16 md:pt-28";
   return (
     <div className="min-h-screen bg-white text-slate-900">
       <Header alertsCount={badgeCount} />
@@ -60,7 +64,7 @@ function ShellContent() {
       {/* Responsive clearance for the fixed header, which is TALLER on desktop (title/badge/clock
           row + tab row → pt-28) than on mobile (brand + hamburger only → pt-16). Mobile also needs
           pb-24 so content clears the fixed BottomNav; desktop has no bottom bar (pb-8). */}
-      <main className="px-4 pb-24 pt-16 md:pb-8 md:pt-28">
+      <main className={`px-4 pb-24 md:pb-8 ${clearance}`}>
         <Suspense fallback={<RouteLoadingFallback />}>
           <Routes>
             {/* Plan 10 Task 12: the situation view is now the primary screen — the three old
@@ -93,8 +97,10 @@ function ShellContent() {
 
 function Shell() {
   const { user, loading } = useAuth();
+  const { ready: brandingReady } = useBranding();
   const location = useLocation();
-  if (loading) return null;
+  // Wait for the branding too, so the public demo never flashes the default names first.
+  if (loading || !brandingReady) return null;
   // The sign-up and forgot-password flows must be reachable by a logged-OUT visitor, so they're
   // checked before the `!user` gate below rather than being `ShellContent`'s authenticated routes.
   if (location.pathname === "/signup" || location.pathname === "/reset-password") {
@@ -115,9 +121,11 @@ function Shell() {
 export default function App() {
   return (
     <BrowserRouter>
-      <AuthProvider>
-        <Shell />
-      </AuthProvider>
+      <BrandingProvider>
+        <AuthProvider>
+          <Shell />
+        </AuthProvider>
+      </BrandingProvider>
     </BrowserRouter>
   );
 }

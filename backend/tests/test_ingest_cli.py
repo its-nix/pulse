@@ -201,3 +201,35 @@ async def test_map_point_refuses_device_source_on_replay_only_instance(db, capsy
     )
     assert code == 1
     assert (await db.execute(select(MonitoringPoint))).scalars().all() == []
+
+
+# --- add-branch: an empty branch for ingest points (public demo replay branch) ---
+
+
+@pytest.mark.asyncio
+async def test_add_branch_creates_an_empty_branch_and_prints_its_id(db, capsys):
+    name = f"סניף שידור חוזר — {uuid4()}"
+    code = await run(db, "add-branch", "--name", name, "--region", "מרכז")
+    assert code == 0
+
+    branch = (await db.execute(select(Branch).where(Branch.name == name))).scalar_one()
+    assert branch.region == Region.CENTER
+    assert branch.size == BranchSize.SMALL
+    assert capsys.readouterr().out.strip().splitlines()[-1] == str(branch.id)
+    # no simulated equipment: every point it will ever get comes from map-point
+    assert (
+        await db.execute(select(Equipment).where(Equipment.branch_id == branch.id))
+    ).scalars().all() == []
+    audit = (
+        await db.execute(select(AuditLog).where(AuditLog.action == "ingest_branch_created"))
+    ).scalar_one()
+    assert audit.details == {"branch_id": branch.id, "name": name}
+
+
+@pytest.mark.asyncio
+async def test_add_branch_refuses_a_taken_name(db, capsys):
+    branch = await make_branch(db)
+    code = await run(db, "add-branch", "--name", branch.name, "--region", "מרכז")
+    assert code == 1
+    assert "already exists" in capsys.readouterr().err
+    assert len((await db.execute(select(Branch))).scalars().all()) == 1
