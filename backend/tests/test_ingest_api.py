@@ -394,3 +394,14 @@ def test_rate_limit_is_keyed_per_token_not_per_ip():
     b = ingest_api._token_rate_key(req("pulse_ingest_b"))
     assert a != b
     assert "pulse_ingest_a" not in a
+
+
+def test_openapi_documents_the_raw_body_contract():
+    from app.main import app
+
+    body = app.openapi()["paths"][URL]["post"]["requestBody"]
+    schema = body["content"]["application/json"]["schema"]
+    assert "$defs" not in json.dumps(schema)
+    assert set(schema["properties"]["readings"]["items"]["properties"]) == {
+        "point", "ts", "value", "unit", "quality",
+    }

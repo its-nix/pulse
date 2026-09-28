@@ -17,7 +17,7 @@ cap is enforced before parsing.
 
 import logging
 from datetime import UTC, datetime
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import ValidationError
@@ -56,13 +56,34 @@ def _token_rate_key(request: Request) -> str:
 _DB_DOWN = (OperationalError, InterfaceError, OSError, TimeoutError)
 
 
+def _inline_defs(schema: dict[str, Any]) -> dict[str, Any]:
+    """`schema` with pydantic's local `#/$defs/...` refs inlined, so the raw-body
+    route can still document its contract in the OpenAPI document."""
+    defs = schema.pop("$defs", {})
+
+    def walk(node: Any) -> Any:
+        if isinstance(node, dict):
+            ref = node.get("$ref", "")
+            if ref.startswith("#/$defs/"):
+                return walk(defs[ref.removeprefix("#/$defs/")])
+            return {k: walk(v) for k, v in node.items()}
+        if isinstance(node, list):
+            return [walk(v) for v in node]
+        return node
+
+    result: dict[str, Any] = walk(schema)
+    return result
+
+
 @router.post(
     "/readings",
     response_model=IngestResult,
     openapi_extra={
         "requestBody": {
             "required": True,
-            "content": {"application/json": {"schema": ReadingsBatch.model_json_schema()}},
+            "content": {
+                "application/json": {"schema": _inline_defs(ReadingsBatch.model_json_schema())}
+            },
         }
     },
 )
