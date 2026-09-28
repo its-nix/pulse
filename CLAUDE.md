@@ -3,6 +3,12 @@
 Predictive-maintenance smart-building system. Canonical domain terms:
 `CONTEXT.md`. Architecture decisions: `docs/adr/`.
 
+## Direction (`docs/VISION.md`)
+
+The vision and 12-month roadmap decide what gets worked on. Before starting a
+task, check it against the roadmap. If it serves no phase, or it is on the
+**Not now** list, say so and get Lior's go-ahead **before** starting it.
+
 ## Knowledgebase (`pulse-kb/`)
 
 The team's shared Obsidian vault of atomic notes — research, benchmarks,
