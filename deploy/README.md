@@ -128,10 +128,10 @@ proxying — Grafana itself runs as if mounted at root, so
    hand-authoring them blind (without the real table shapes in front of you)
    would just be guessing.
 
-**Exposure note:** this VPS is reachable from the open internet via
-`tailscale funnel` (see "VPS notes" below), so `/grafana/` is technically
-internet-reachable too, gated only by Grafana's own login — the same
-posture the product app itself already has. No anonymous access is enabled.
+**Exposure note:** if `tailscale funnel` is on (see "VPS notes" below),
+`/grafana/` is internet-reachable too, gated only by Grafana's own login, the
+same posture as the product app. No anonymous access is enabled. As of
+2026-09-28 Funnel appears to be **off** (see below).
 
 Full rationale (constrained vs. unconstrained pick, migration cost, why not a
 custom dashboard): the `grafana-vs-custom-ops-dashboard` kb note on the
@@ -167,6 +167,11 @@ re-running the reset) clears it.
   `tailscale serve` (Caddy stays bound to `127.0.0.1:8080` — never
   `0.0.0.0`; see the `docker-compose.yml` comment). It carries a real
   Let's Encrypt-backed cert for the `*.ts.net` name, not self-signed.
+  **Funnel state (checked 2026-09-28): appears OFF.** Public DNS
+  (Cloudflare DoH) returns NXDOMAIN for `nix.tailee691f.ts.net`, and a
+  Funnel-enabled `*.ts.net` name resolves publicly. This was checked from
+  outside only; `tailscale funnel status` on the VPS is authoritative. An
+  earlier version of this file said Funnel was enabled:
   **Public internet access is additionally enabled via `tailscale funnel`**
   (same URL, same cert) — `tailscale funnel status` on the VPS shows
   current state; `tailscale funnel reset` / `--https=443 off` disables it.
