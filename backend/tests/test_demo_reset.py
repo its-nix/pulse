@@ -36,7 +36,11 @@ from app.simulator.overlay import load_active_runs
 from app.simulator.tick import run_tick
 from tests.helpers import login_as
 
-NOW = datetime(2026, 7, 10, 12, 0, tzinfo=UTC)
+# Relative to the real clock, not a fixed date: reset clamps `since` to no
+# earlier than now - 7 days, so a pinned date silently falls outside the reset
+# window a week after it was written. Two days back at noon keeps NOW + 2h in
+# the past and NOW - 1d inside the floor at any time of day.
+NOW = (datetime.now(UTC) - timedelta(days=2)).replace(hour=12, minute=0, second=0, microsecond=0)
 
 
 async def make_branch(db, region: Region = Region.CENTER, name: str | None = None) -> Branch:
