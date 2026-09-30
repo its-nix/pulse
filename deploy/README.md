@@ -50,7 +50,7 @@ flow (local password+TOTP login is unaffected). To enable it:
 2. Under **Authorized redirect URIs** add the exact tailnet HTTPS callback —
    it must match `GOOGLE_OAUTH_REDIRECT_URI` character-for-character:
    `https://<your-tailnet-host>/api/auth/google/callback` (for this VPS:
-   `https://nix.tailee691f.ts.net/api/auth/google/callback`). Google requires
+   `https://nix-os.tailee691f.ts.net:8443/api/auth/google/callback`). Google requires
    HTTPS; the tailnet origin is served over HTTPS by Caddy/`tailscale serve`,
    so this works even though the app is not public.
 3. Configure the **OAuth consent screen** (External or Internal as
@@ -60,7 +60,7 @@ flow (local password+TOTP login is unaffected). To enable it:
    ```
    GOOGLE_OAUTH_CLIENT_ID=<client-id>.apps.googleusercontent.com
    GOOGLE_OAUTH_CLIENT_SECRET=<client-secret>
-   GOOGLE_OAUTH_REDIRECT_URI=https://nix.tailee691f.ts.net/api/auth/google/callback
+   GOOGLE_OAUTH_REDIRECT_URI=https://nix-os.tailee691f.ts.net:8443/api/auth/google/callback
    ```
 5. Recreate the backend so it picks up the new env:
    `docker compose up -d --force-recreate --no-deps backend`.
@@ -130,8 +130,8 @@ proxying — Grafana itself runs as if mounted at root, so
 
 **Exposure note:** if `tailscale funnel` is on (see "VPS notes" below),
 `/grafana/` is internet-reachable too, gated only by Grafana's own login, the
-same posture as the product app. No anonymous access is enabled. As of
-2026-09-28 Funnel appears to be **off** (see below).
+same posture as the product app. No anonymous access is enabled. Funnel is
+**off** (confirmed on the box 2026-09-30; see below).
 
 Full rationale (constrained vs. unconstrained pick, migration cost, why not a
 custom dashboard): the `grafana-vs-custom-ops-dashboard` kb note on the
@@ -163,18 +163,17 @@ re-running the reset) clears it.
   describe (Plan 9) was never actually applied on the live box, only
   documented as a plan. Treat that as an open follow-up, not done state.
 - Nightly backups: Plan 9.
-- Production access is `https://nix.tailee691f.ts.net`, served via
-  `tailscale serve` (Caddy stays bound to `127.0.0.1:8080` — never
-  `0.0.0.0`; see the `docker-compose.yml` comment). It carries a real
-  Let's Encrypt-backed cert for the `*.ts.net` name, not self-signed.
-  **Funnel state (checked 2026-09-28): appears OFF.** Public DNS
-  (Cloudflare DoH) returns NXDOMAIN for `nix.tailee691f.ts.net`, and a
-  Funnel-enabled `*.ts.net` name resolves publicly. This was checked from
-  outside only; `tailscale funnel status` on the VPS is authoritative. An
-  earlier version of this file said Funnel was enabled:
-  **Public internet access is additionally enabled via `tailscale funnel`**
-  (same URL, same cert) — `tailscale funnel status` on the VPS shows
-  current state; `tailscale funnel reset` / `--https=443 off` disables it.
+- **Production access (since 2026-09-30): `https://nix-os.tailee691f.ts.net:8443`**,
+  tailnet only. The machine was renamed from `nix` to `nix-os`, and the box's
+  default `:443` serve now belongs to another app (Paperclip, `127.0.0.1:3100`).
+  Pulse is served on its own port, from Caddy on `127.0.0.1:8080` (never
+  `0.0.0.0`; see the `docker-compose.yml` comment):
+  `tailscale serve --bg --https=8443 http://127.0.0.1:8080`
+  (`tailscale serve --https=8443 off` removes it). The cert is a real Let's
+  Encrypt-backed one for the `*.ts.net` name.
+  **Funnel is off** (checked 2026-09-30 on the box with `tailscale serve status`:
+  both entries are "tailnet only"). An earlier version of this file said it was
+  on.
   `ENV=prod` sets the session cookie `Secure`, so plain-http logins only
   work on `http://localhost` for dev.
 
