@@ -136,7 +136,16 @@ jobs:
             docker compose exec -T backend uv run --no-sync alembic upgrade head
           '
 
+      # Checked on the VPS itself, through Caddy on 127.0.0.1:8080. The public
+      # ts.net URL only answers a GitHub runner while Tailscale Funnel is on,
+      # and it is off (deploy/README.md, "Funnel state").
       - name: Verify live health endpoint
         run: |
-          sleep 5
-          curl -sf https://nix.tailee691f.ts.net/healthz
+          ssh -i ~/.ssh/deploy_key -o UserKnownHostsFile=~/.ssh/known_hosts root@${{ secrets.VPS_HOST }} '
+            for i in $(seq 1 12); do
+              curl -sf http://127.0.0.1:8080/healthz && exit 0
+              sleep 5
+            done
+            echo "healthz did not answer within 60s" >&2
+            exit 1
+          '
