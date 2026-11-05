@@ -20,14 +20,8 @@ datasets, engineering patterns, process knowledge.
   skill to record them as atomic notes on your task branch.
 - Full conventions and frontmatter schema: `pulse-kb/CLAUDE.md`. Never hand-edit `pulse-kb/index/`.
 
-## Company context
+## Company context and business assets
 
-Business context for this project — what Nix is, who the client is, what the
-current bet is — lives in the company knowledgebase at `~/Projects/nix`.
+The verified Nix company knowledgebase is [its-nix/knowledgebase](https://github.com/its-nix/knowledgebase/blob/main/START-HERE.md). Its [project ownership boundaries](https://github.com/its-nix/knowledgebase/blob/main/_meta/project-kb-boundary.md) and [Drive directory](https://github.com/its-nix/knowledgebase/blob/main/company/github-drive-directory.md) are the current cross-venture navigation; do not assume a local `~/Projects/nix` checkout or unpublished venture/client notes exist.
 
-- Venture note: `ventures/Pulse.md`
-- Client: `clients/Bank Hapoalim.md`, `clients/Poalim Center PdM PoC.md`
-- Company: `company/Nix.md`, `company/Current Bet.md`
-
-Do not duplicate that context here, and do not write project research there —
-see `~/Projects/nix/_meta/project-kb-boundary.md`.
+The [Pulse Drive asset bridge](pulse-kb/notes/drive-assets-and-kb-boundary.md) identifies the access-controlled business document folder. Technical/research notes remain in `pulse-kb/notes/`; product priority remains governed by `docs/VISION.md`. Cite permitted Drive assets by URL where useful, but do not mirror client records into Git or configure automatic two-way sync. Propose safely sourced transferable knowledge to the company KB through its reviewed workflow.
