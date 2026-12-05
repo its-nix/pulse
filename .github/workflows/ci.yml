@@ -1,9 +1,6 @@
 name: ci
 
-# Private repo on GitHub Free: every hosted minute counts against a monthly
-# quota. Docs-only changes skip CI entirely, a newer push to a PR cancels the
-# run it supersedes (main is never cancelled, so a deploy is never cut off),
-# and uv/npm caches are reused across runs.
+# Run required checks on every PR. Skip docs-only branch pushes.
 on:
   push:
     branches: [pdm_v0.1, main]
@@ -13,11 +10,6 @@ on:
       - ".claude/**"
       - "**/*.md"
   pull_request:
-    paths-ignore:
-      - "docs/**"
-      - "pulse-kb/**"
-      - ".claude/**"
-      - "**/*.md"
 
 concurrency:
   group: ci-${{ github.ref }}
